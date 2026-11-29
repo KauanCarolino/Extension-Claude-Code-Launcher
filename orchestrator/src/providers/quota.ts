@@ -18,8 +18,15 @@ export function quotaFixture(name: string): string {
 	return fs.readFileSync(path.join(FIXTURES_DIR, 'quota', name), 'utf8');
 }
 
+/**
+ * Fixtures embutidas pelo esbuild na CLI que vai dentro do `.vsix` (`scripts/build.cjs`), que não leva a
+ * pasta `fixtures/`. Na compilação do tsc (desenvolvimento e testes) não existe, e a leitura é do disco.
+ */
+declare const ORQUESTRA_EMBEDDED_QUOTA: Record<string, string[]> | undefined;
+
 /** Todas as fixtures `fixtures/quota/<provider>/*.txt`. Pasta vazia ou ausente: nada é cota. */
 export function loadQuotaFixtures(provider: string): string[] {
+	if (typeof ORQUESTRA_EMBEDDED_QUOTA !== 'undefined') return ORQUESTRA_EMBEDDED_QUOTA[provider] ?? [];
 	const dir = path.join(FIXTURES_DIR, 'quota', provider);
 	if (!fs.existsSync(dir)) return [];
 	return fs

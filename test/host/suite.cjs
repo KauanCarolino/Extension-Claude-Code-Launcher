@@ -151,6 +151,7 @@ exports.run = async () => {
     if (report.artifactSha256) {
       await require('./unsupported-resources.cjs').verifyUnsupportedResources(workspace, checks);
       await require('./encoding.cjs').verifyEncoding(workspace, checks);
+      await require('./orchestrator.cjs').verifyOrchestrator(extension, checks);
       const hookPath = path.join(extension.extensionPath, 'hooks/record-change.js');
       const installedHookSha256 = sha256(await fs.readFile(hookPath));
       assert.equal(installedHookSha256, process.env.LAUNCHER_HOST_HOOK_SHA256,

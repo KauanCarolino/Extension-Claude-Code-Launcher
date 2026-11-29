@@ -105,9 +105,29 @@ export async function discardChanges(cwd: string): Promise<void> {
 	await git(cwd, ['clean', '-fd', '--quiet']);
 }
 
+/** Teto do assunto do commit: o que `git log --oneline` e as telas de PR mostram sem cortar. */
+export const SUBJECT_MAX = 72;
+
+/**
+ * Mensagem do commit de um passo. Um título longo vira um assunto cortado na última palavra inteira,
+ * com "…", e o título completo vai para o corpo, para nada se perder no meio da frase.
+ */
+export function commitMessage(title: string, jobId: string, stepId: string): string {
+	const full = title.replace(/\s+/g, ' ').trim() || `Step ${stepId}`;
+	let subject = full;
+	if (full.length > SUBJECT_MAX) {
+		const head = full.slice(0, SUBJECT_MAX - 1);
+		const space = head.lastIndexOf(' ');
+		// Uma palavra única maior que o teto é cortada no meio; senão, o corte fica na última palavra inteira.
+		subject = `${(space > SUBJECT_MAX / 2 ? head.slice(0, space) : head).replace(/[\s,;:.-]+$/, '')}…`;
+	}
+	const body = subject === full ? '' : `${full}\n\n`;
+	return `${subject}\n\n${body}${JOB_TRAILER}: ${jobId}\n${STEP_TRAILER}: ${stepId}\n`;
+}
+
 export async function commitFiles(cwd: string, files: string[], title: string, jobId: string, stepId: string): Promise<string> {
 	await git(cwd, ['add', '-A', '--', ...files]);
-	const message = `${title}\n\n${JOB_TRAILER}: ${jobId}\n${STEP_TRAILER}: ${stepId}\n`;
+	const message = commitMessage(title, jobId, stepId);
 	await git(cwd, ['commit', '--quiet', '--no-verify', '-m', message]);
 	return head(cwd);
 }

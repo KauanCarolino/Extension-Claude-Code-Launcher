@@ -33,6 +33,25 @@ To check in a real remote environment, follow the list in [REFERENCE.md](REFEREN
 
 Hook compatibility is verified separately. Automatic mode requires the schema of the selected official extension to declare `command` with separate `args`. No minimum Claude version is assumed from that capability. See the [official hook contract](https://code.claude.com/docs/en/hooks#command-hook-fields).
 
+## Orchestrator
+
+The `orquestra` CLI has its own suite (`npm run test:orchestrator`, 94 tests), listed file by file in the [orchestrator README](../orchestrator/README.md#tests). It runs the whole flow (plan, steps, commits, test, repairs, push and PR to a bare repository in a temporary folder) with fake `claude`, `codex` and `gh` binaries, and covers the paths that stop a job: quota on one or both models, a denied file, files outside the step, a commit made by the worker, a planner that edits, a test that hangs, a stale lock and a dirty tree. `npm test` adds the tab's side and a contract run: the packaged `dist/orchestrator/cli.js` goes through a whole job, including a quota pause recognized from the texts embedded in the bundle, and the tab's code reads every state it writes. The package test checks that the VSIX carries the CLI and that it runs without `node_modules`. In `--vsix` mode, the host test runs the installed CLI on the editor's own Electron through a whole job.
+
+What this does not prove:
+
+- **Real models.** No test calls Claude or Codex. The adapters are tested against fakes that follow the flags and output of Claude Code 2.x and of `codex exec --json`; the startup check (version and a probe with a fake flag) is what refuses a CLI whose flags changed.
+- **Real quota messages.** The quota texts come from the Claude Code 2.1.331 binary and from the Codex source code, not from a captured run (`orchestrator/fixtures/quota/README.md`).
+- **Windows.** Locally, Windows is simulated: `process.platform` is set to `win32`, and `cmd.exe` and `taskkill` are replaced by scripts that record their arguments. That checks the exact command line, not how the real `cmd.exe` reads it. The real ones run only in the Windows CI.
+- **The interactive question** (`[y/N]`) is tested in a real terminal only on Linux, through `script`.
+- **The tab's page and controller** ([`src/orchestra-view.ts`](../src/orchestra-view.ts), `media/orchestra.js`) have no automated UI test beyond opening the tab command in the host test; their rules (CLI lookup, arguments, job reading, buttons per state, message validation) are tested in `test/orchestra.test.js`.
+
+Local run on 2026-11-28, Linux x64, runner Node 23.6.0, with a VSIX built from the working tree before the release:
+
+| Scenario | Editor | Result |
+| --- | --- | --- |
+| `test:orchestrator` (94 tests), `npm test` (419 tests), `test:package` | — | passed |
+| `test:host --vsix --download-version 1.94.0` (16 checks, 2 of them for the orchestrator) | VS Code 1.94.0, host Node 20.16.0 | passed, with `TMPDIR` in the home because `/tmp` had no trash |
+
 ## 1.0.0 record
 
 Local runs with the 1.0.0 VSIX (SHA-256 `2801856e2ab1cec8565d8ebe7beb7d788a1b2dba2cbf7b70961be4cd8ae4bbc8`), on 2026-11-20, Linux x64, runner Node 23.6.0:

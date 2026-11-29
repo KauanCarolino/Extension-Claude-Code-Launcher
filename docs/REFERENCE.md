@@ -15,8 +15,9 @@ Full description of the behavior, the local data and the validation. For a quick
 9. [Command capture](#command-capture)
 10. [Hooks and local data](#hooks-and-local-data)
 11. [Remote windows, WSL and containers](#remote-windows-wsl-and-containers)
-12. [Operational commands](#operational-commands)
-13. [Development and validation](#development-and-validation)
+12. [Orchestrator (experimental)](#orchestrator-experimental)
+13. [Operational commands](#operational-commands)
+14. [Development and validation](#development-and-validation)
 
 ## Requirements and compatibility
 
@@ -367,6 +368,27 @@ Two actions depend on the local machine and change in a remote window:
 
 What was verified and what was not is in [VERIFICATION.md](VERIFICATION.md#remote-environments). To check in a remote environment: open the remote window, install the extension there, turn on the change log, start a new conversation, ask for an edit and a command (`npm run format`, for example) and check the **Changes** panel and the capture diagnostics.
 
+## Orchestrator (experimental)
+
+The **Orchestrator** tab of the launcher view (**Show Orchestrator**) sends a request to the `orquestra` CLI and shows its jobs. The CLI does all the work: it plans, routes each step to Claude Code or Codex, commits, runs the project test and opens the PR. The models only edit the files of the step they are handed. The extension never runs `git` or `gh`, and the request goes to the CLI through standard input, never on a command line or through a shell. The commands, the job file and every safety check are in the [orchestrator README](../orchestrator/README.md).
+
+1. Pick the folder (in a multi-root workspace) and the **Planner model**, type the request and press **Plan**. The planner reads the project with no write tool and replies with a plan: a goal and steps, each with its files, a confidence and a risk.
+2. The plan shows up as a card. Nothing is edited yet and no branch exists. **Confirm and run** creates the `orquestra/<id>-<slug>` branch, runs each step and commits it, then runs the project test; with **Open a PR at the end** checked, it also pushes the branch and opens the PR with `gh`. **Discard plan** deletes the job.
+3. While a command runs, the tab shows the live log and **Stop**. Stop ends the CLI, and the CLI ends the model and the test it started. A stopped or paused job continues with **Resume**, or **Resume, discarding leftovers** to drop the half-done edit of an interrupted step first.
+
+A red test gets up to two repairs, the second one on the other model. When a model hits its quota, the step goes to the other one; with neither available, the job pauses (**paused: quota**) until you resume it. A step that touches a denied file, edits files outside its list or commits by itself stops the job (**needs you**), and nothing of it is committed.
+
+| File | What it is |
+| --- | --- |
+| `.orquestra/project.json` | The project's test command, base branch, deny list, remote and limits. It is meant to be committed. **Create** in the tab writes a starting one, with `npm test` when `package.json` has a test script, and opens it. Without it, the CLI uses `npm test` on `main` |
+| `.orquestra/jobs/<id>.json` | One job: request, plan, steps, test result, times. Local: the CLI adds `.orquestra/jobs/` to `.git/info/exclude`, so it never touches your `.gitignore`. The tab reads these files directly and redraws when they change |
+| `.orquestra/jobs/<id>.runs/` | Raw output of each failed model call, to diagnose it |
+| `~/.orquestra/calibration.json` | How often each confidence band passed the test on the first round, which decides between the short and the full path of a step (`$ORQUESTRA_HOME` moves it) |
+
+The tab looks for the CLI in this order: the `claudeCodeLauncher.orchestrator.cliPath` setting (machine scope only, so a project cannot point it at another program; a path that does not exist is an error, not a fallback), the build next to the extension in development (`orchestrator/out/src/cli.js`), the copy that comes in the VSIX (`dist/orchestrator/cli.js`) and `orquestra` on `PATH`. It runs the CLI with `node` from `PATH` or, without one, with the editor's own Electron as Node. Every log also goes to the **Orquestra** output channel.
+
+The models run with the login of the person at the editor: `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` and `CODEX_API_KEY` are removed from their environment unless `ORQUESTRA_ALLOW_API_KEY=1`. Before planning, the tab checks `claude`, `codex` and `gh` without calling a model. The orchestrator works only in local folders that are git repositories, with a clean working tree.
+
 ## Operational commands
 
 All commands are in the **Launcher for Claude Code** category of the palette, in addition to the actions in the views.
@@ -376,7 +398,7 @@ All commands are in the **Launcher for Claude Code** category of the palette, in
 | Open Chat in Sidebar / Open Chat in New Tab | Open the official integration |
 | New Conversation in Tab | Request a new conversation |
 | Install Claude Code | Install the official extension, through an explicit action |
-| Show Conversations and Changes / Skills / Rules / Agents / MCP Servers / Permissions / Hooks | Switch the tabs of the launcher view |
+| Show Conversations and Changes / Skills / Rules / Agents / MCP Servers / Permissions / Hooks / Orchestrator | Switch the tabs of the launcher view |
 | Show Claude's Changes | Open the larger panel |
 | Refresh Changes | Read the history and review state again |
 | Turn On / Turn Off Change Log | Manage the launcher's own hooks |
@@ -401,13 +423,14 @@ npm ci --ignore-scripts --no-audit --fund=false
 npm run typecheck
 npm run lint
 npm test
+npm run test:orchestrator
 npm run test:package
 npm audit --audit-level=moderate
 npm run package -- --out launcher-for-claude-code.vsix
 npm run verify:package -- launcher-for-claude-code.vsix
 ```
 
-`typecheck` checks the TypeScript in `src/` and also the JavaScript that ships without compilation: the hook (`tsconfig.hooks.json`, Node types) and the view pages (`tsconfig.webview.json`, DOM types and `types/webview.d.ts`). `lint` covers `src/`, `hooks/` and `media/`.
+`test:orchestrator` builds and tests the `orquestra` CLI in `orchestrator/`, which has its own `tsconfig.json` and is outside the extension's `typecheck` and `lint`; the tests and what they cover are in the [orchestrator README](../orchestrator/README.md#tests). `typecheck` checks the TypeScript in `src/` and also the JavaScript that ships without compilation: the hook (`tsconfig.hooks.json`, Node types) and the view pages (`tsconfig.webview.json`, DOM types and `types/webview.d.ts`). `lint` covers `src/`, `hooks/` and `media/`.
 
 ### README images
 
@@ -429,7 +452,7 @@ npm run compile && node scripts/l10n-check.cjs
 
 The command lists untranslated phrases, unused translations and different `{n}` placeholders; `test/l10n.test.js` fails in the same cases, so a Portuguese phrase changed without updating `l10n/en.json` fails the suite. The manifest uses `package.nls.json` (English, the default) and `package.nls.pt-br.json`.
 
-The `vscode:prepublish` script runs the build, which removes the previous output, compiles with `noEmitOnError` to `out/` (the modules the tests use) and only then bundles the extension into one file, `dist/extension.js`, with esbuild. The package carries only `dist/`: one file loads faster at activation than dozens of modules. `npm run watch` keeps both up to date for debugging (F5). The package tests use temporary trees, including one without output and another with stale output in `out/` and `dist/`. The verifier inspects the real VSIX, compares its bytes with the current runtime, computes the SHA-256 and rejects unexpected content. `docs/`, tests, scripts, local settings and development dependencies are excluded from the VSIX.
+The `vscode:prepublish` script runs the build, which removes the previous output, compiles with `noEmitOnError` to `out/` (the modules the tests use) and only then bundles the extension into one file, `dist/extension.js`, with esbuild. The same build bundles the `orquestra` CLI into `dist/orchestrator/cli.js`, built for Node 20 and with the quota texts of `orchestrator/fixtures/quota/` embedded, since the package does not carry that folder. The package carries only `dist/`: one file loads faster at activation than dozens of modules. `npm run watch` keeps both up to date for debugging (F5). The package tests use temporary trees, including one without output and another with stale output in `out/` and `dist/`. The verifier inspects the real VSIX, compares its bytes with the current runtime, computes the SHA-256 and rejects unexpected content. `docs/`, tests, scripts, local settings and development dependencies are excluded from the VSIX.
 
 ### Host tests
 
@@ -445,6 +468,8 @@ npm run test:host -- --editor cursor --vsix launcher-for-claude-code.vsix --repo
 The runner creates a temporary workspace, profile, extensions folder and Claude configuration. `--vsix` mode installs and exercises the package in that isolated profile, without changing the normal profile and without sending messages to Claude. `--keep` keeps the temporary profile, and failures also keep the folder. `--report-dir` creates a unique `run-*` subfolder for each run, with its reports and logs, keeping earlier runs. The scenario is a trusted synthetic workspace and is not a Restricted Mode test.
 
 The package's capture journey checks the hash of the installed hook against its entry in the VSIX, runs the before and after events with an external Node 22 or later, waits for ingestion through the editor's public lenses and checks a rejection in the document, on disk and in the persisted state. This synthetic file does not get events seeded directly into the log. The reports separate the external Node from the Extension Host's Node and tie the result to the VSIX hash. This procedure exercises the hook directly and is not equivalent to an authenticated conversation or to the hooks being run by Claude's official harness.
+
+In `--vsix` mode, the run also opens the Orchestrator tab command and runs the `orquestra` CLI installed from the VSIX on the editor's own Electron (`ELECTRON_RUN_AS_NODE`), the path the tab takes when there is no `node` on `PATH`: in a temporary git repository, with the fake `claude` of the orchestrator tests, it plans, runs, commits and gets a green test. No model, login or paid service is used; Codex and `gh` point to paths that do not exist.
 
 The create-rejection journey requires a trash on the workspace's file system, because the launcher never deletes permanently. On Linux, when the temporary folder has no trash (`gio` reports "system internal mounts"), point `TMPDIR` to a folder inside the home, for example `TMPDIR=$HOME/.cache/launcher-host npm run test:host -- ...`, and remove it at the end.
 

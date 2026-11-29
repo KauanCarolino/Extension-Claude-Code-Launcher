@@ -121,7 +121,7 @@
 	"Comando (stdio) ou URL (http) do servidor": "Server command (stdio) or URL (http)",
 	"Como ler as mudanças": "How to read the changes",
 	"Compartilhado pelo repositório (.mcp.json).": "Shared through the repository (.mcp.json).",
-	"Compile o orquestrador (cd orchestrator && npm run build), instale-o no PATH com npm link, ou indique o caminho do cli.js na configuração.": "Build the orchestrator (cd orchestrator && npm run build), put it on PATH with npm link, or set the path of cli.js in the settings.",
+	"A CLI vem com a extensão. Se ela não aparece, confira o caminho na configuração (ele precisa existir) ou deixe-a vazia; em desenvolvimento, rode npm run compile.": "The CLI comes with the extension. If it is not found, check the path in the setting (it must exist) or leave the setting empty; in development, run npm run compile.",
 	"Concluir limpeza…": "Finish cleanup…",
 	"Conferindo claude, codex e gh…": "Checking claude, codex and gh…",
 	"Conferir de novo": "Check again",

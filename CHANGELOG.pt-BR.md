@@ -2,6 +2,23 @@
 
 O projeto segue [Versionamento Semântico](https://semver.org/lang/pt-BR/) a partir da 1.0.0. [English version](https://github.com/KauanCarolino/Extension-Claude-Code-Launcher/blob/main/CHANGELOG.md).
 
+## Não publicado
+
+### Adicionado
+
+- **Aba Orquestrador (experimental).** Uma aba nova na view do launcher envia um pedido à CLI `orquestra`, que planeja, executa cada passo no Claude Code ou no Codex com o login de assinatura de quem roda, faz um commit por passo num branch `orquestra/<id>-<slug>`, roda o teste do projeto e, se pedido, abre o PR. O plano aparece como um card antes de qualquer edição: **Confirmar e executar** ou **Descartar plano**. Enquanto um comando roda, a aba mostra o log ao vivo e um botão **Parar**, e um job interrompido continua com **Retomar** ou **Retomar descartando sobras**. A extensão nunca roda `git` nem `gh`: só a CLI. O projeto é configurado em `.orquestra/project.json` (comando de teste, branch base, lista de bloqueio, remoto). Comando novo **Mostrar orquestrador**. Veja `orchestrator/README.md`.
+- O `.vsix` leva a CLI `orquestra` num arquivo só (`dist/orchestrator/cli.js`, gerado pelo esbuild, com os textos de cota embutidos), então a aba funciona sem clonar o repositório nem rodar `npm link`.
+- Configuração `claudeCodeLauncher.orchestrator.cliPath` (escopo da máquina) para apontar a aba para outra cópia da CLI. Vazia, a aba usa o orquestrador compilado ao lado da extensão (desenvolvimento), depois a CLI que vem na extensão e, por fim, o `orquestra` do PATH.
+
+### Interno
+
+- `orchestrator/`: a CLI `orquestra`, com testes próprios (`npm run test:orchestrator`) e binários falsos de `claude`, `codex` e `gh`, para nenhum teste gastar cota.
+- O assunto do commit de um passo tem no máximo 72 caracteres, cortado na última palavra inteira, e o título completo vai no corpo. O planner é instruído a escrever títulos desse tamanho.
+- O teste do pacote confere que o `.vsix` leva `dist/orchestrator/cli.js`, que a CLI roda sem `node_modules` e que o código-fonte do orquestrador fica de fora.
+- Testes do orquestrador: 45 novos em `orchestrator/test/` (`flow-edges`, `modules` e `platform`) para os caminhos que param um job, cada campo do `project.json`, processos e timeouts, busca dos binários, linhas de comando do Windows (simuladas) e a pergunta `[y/N]` num terminal de verdade. `test/orchestra-contract.test.js` roda a CLI empacotada em jobs inteiros que o código da aba depois lê. No modo `--vsix`, o teste de host roda a CLI instalada no Electron do editor (Node 20.16 no VS Code 1.94).
+- A mensagem da aba quando a CLI não é encontrada não pede mais para compilar o orquestrador nem rodar `npm link`: a CLI vem com a extensão, então ela aponta para a configuração.
+- Documentação: seção do Orquestrador nos READMEs, em `docs/REFERENCIA.md` e em `docs/VERIFICACAO.md`, e os comandos, a versão do Node e os testes em `orchestrator/README.md`.
+
 ## 1.3.0 — 2026-11-25
 
 ### Adicionado

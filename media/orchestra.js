@@ -77,7 +77,7 @@
 		}
 		if (!state.cli.found) {
 			const box = emptyState('rocket', t('CLI orquestra não encontrada'),
-				t('Compile o orquestrador (cd orchestrator && npm run build), instale-o no PATH com npm link, ou indique o caminho do cli.js na configuração.'));
+				t('A CLI vem com a extensão. Se ela não aparece, confira o caminho na configuração (ele precisa existir) ou deixe-a vazia; em desenvolvimento, rode npm run compile.'));
 			box.append(btn('btn-secondary', 'gear', t('Abrir configuração'), () => send('orchestra.settings')));
 			wrap.append(box);
 			return;

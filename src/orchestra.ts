@@ -18,7 +18,7 @@ export interface CliCommand {
 	/** Argumentos antes dos da ação (o caminho do `cli.js`, quando roda pelo node). */
 	prefix: string[];
 	/** De onde veio, para a mensagem de ajuda. */
-	source: 'setting' | 'workspace' | 'path';
+	source: 'setting' | 'workspace' | 'bundled' | 'path';
 	/** Rodar o Electron do editor como node (só quando não há `node` no PATH). */
 	electronAsNode?: boolean;
 }
@@ -47,7 +47,8 @@ function windowsShimTarget(shim: string, exists: (file: string) => boolean): str
 
 /**
  * A CLI que a aba usa, na ordem: a opção `claudeCodeLauncher.orchestrator.cliPath` (só da máquina), o
- * orquestrador compilado ao lado da extensão (desenvolvimento) e o `orquestra` do PATH. Nunca passa por shell.
+ * orquestrador compilado ao lado da extensão (desenvolvimento), a CLI que vai dentro do `.vsix`
+ * (`dist/orchestrator/cli.js`) e o `orquestra` do PATH. Nunca passa por shell.
  */
 export function resolveCli(lookup: CliLookup): CliCommand | undefined {
 	const exists = lookup.exists ?? ((file: string) => fs.existsSync(file));
@@ -62,6 +63,9 @@ export function resolveCli(lookup: CliLookup): CliCommand | undefined {
 	}
 	const bundled = path.join(lookup.extensionPath, 'orchestrator', 'out', 'src', 'cli.js');
 	if (exists(bundled)) { return viaNode(bundled, 'workspace'); }
+	// A do pacote vem antes da do PATH: é da mesma versão da extensão, então lê e grava o mesmo formato de job.
+	const packaged = path.join(lookup.extensionPath, 'dist', 'orchestrator', 'cli.js');
+	if (exists(packaged)) { return viaNode(packaged, 'bundled'); }
 	if (!lookup.onPath) { return undefined; }
 	let target = lookup.onPath;
 	try { target = realpath(lookup.onPath); } catch { /* fica o caminho do PATH */ }

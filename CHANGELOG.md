@@ -2,6 +2,23 @@
 
 The project follows [Semantic Versioning](https://semver.org/) from 1.0.0 on. [Versão em português](https://github.com/KauanCarolino/Extension-Claude-Code-Launcher/blob/main/CHANGELOG.pt-BR.md).
 
+## Unreleased
+
+### Added
+
+- **Orchestrator tab (experimental).** A new tab in the launcher view sends a request to the `orquestra` CLI, which plans it, runs each step on Claude Code or Codex with the subscription login of the person running it, commits one step at a time on an `orquestra/<id>-<slug>` branch, runs the project test and, optionally, opens the PR. The plan shows up as a card before any edit: **Confirm and run** or **Discard plan**. While a command runs, the tab shows the live log and a **Stop** button, and an interrupted job continues with **Resume** or **Resume, discarding leftovers**. The extension never runs `git` or `gh` itself; only the CLI does. The project is set up in `.orquestra/project.json` (test command, base branch, deny list, remote). New command **Show Orchestrator**. See `orchestrator/README.md`.
+- The `.vsix` carries the `orquestra` CLI as a single file (`dist/orchestrator/cli.js`, built by esbuild, with the quota texts embedded), so the tab works without cloning the repository or running `npm link`.
+- Setting `claudeCodeLauncher.orchestrator.cliPath` (machine scope) to point the tab at another copy of the CLI. Empty, the tab uses the orchestrator built next to the extension (development), then the CLI inside the extension, then `orquestra` on `PATH`.
+
+### Internal
+
+- `orchestrator/`: the `orquestra` CLI, with its own tests (`npm run test:orchestrator`) and fake `claude`, `codex` and `gh` binaries, so no test spends quota.
+- The subject of a step's commit is at most 72 characters, cut at the last whole word, and the full title goes in the body. The planner is asked for titles of that size.
+- The package test checks that the `.vsix` carries `dist/orchestrator/cli.js`, that the CLI runs without `node_modules` and that the orchestrator source stays out.
+- Orchestrator tests: 45 new ones in `orchestrator/test/` (`flow-edges`, `modules` and `platform`) for the paths that stop a job, every `project.json` field, processes and timeouts, binary lookup, Windows command lines (simulated) and the `[y/N]` question in a real terminal. `test/orchestra-contract.test.js` runs the packaged CLI through whole jobs that the tab's code then reads. In `--vsix` mode, the host test runs the installed CLI on the editor's Electron (Node 20.16 in VS Code 1.94).
+- The tab's message when the CLI is not found no longer asks you to build the orchestrator or run `npm link`: the CLI comes with the extension, so it points to the setting instead.
+- Documentation: an Orchestrator section in the READMEs, in `docs/REFERENCE.md` and in `docs/VERIFICATION.md`, and the commands, Node version and tests in `orchestrator/README.md`.
+
 ## 1.3.0 — 2026-11-25
 
 ### Added

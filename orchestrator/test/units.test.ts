@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { buildPacket, CAPS, estimateTokens, tailLines } from '../src/budget';
 import { bandIsDemoted, bandKey, isConfident, recordOutcome, type Calibration } from '../src/calibrate';
 import { newJob, slugify, transition, wallMs } from '../src/job';
+import { commitMessage, SUBJECT_MAX } from '../src/git';
 import { parsePlan } from '../src/plan';
 import { DEFAULT_DENY, isAllowed, isDenied, parseProject } from '../src/project';
 import { FakeProvider } from '../src/providers/fake';
@@ -189,4 +190,21 @@ test('job: slug, quota wait kept apart and the four times in status', () => {
 	assert.match(out, /model {3}claude 5s, codex 2m05s/);
 	assert.match(out, /test {4}3s/);
 	assert.match(out, /quota {3}1m00s/);
+});
+
+test('commit message: a long title is cut at a whole word and kept whole in the body', () => {
+	assert.equal(commitMessage('Fix add', 'j1', '1'), 'Fix add\n\nOrquestra-Job: j1\nOrquestra-Step: 1\n');
+	const title = 'Fix the gaps in the orquestra README: change the status heading from phases 0 to 4 so it covers phase 5 too';
+	const message = commitMessage(title, 'j1', '2');
+	const [subject, blank, body] = message.split('\n');
+	assert.ok(subject.length <= SUBJECT_MAX, subject);
+	assert.ok(subject.endsWith('…'));
+	assert.ok(title.startsWith(subject.slice(0, -1)), 'the subject ends on a whole word');
+	assert.equal(title[subject.length - 1], ' ', 'the cut falls on a space');
+	assert.equal(blank, '');
+	assert.equal(body, title);
+	assert.match(message, /\n\nOrquestra-Job: j1\nOrquestra-Step: 2\n$/);
+	const word = 'x'.repeat(100);
+	assert.equal(commitMessage(word, 'j1', '3').split('\n')[0], `${'x'.repeat(SUBJECT_MAX - 1)}…`);
+	assert.equal(commitMessage('  \n ', 'j1', '4').split('\n')[0], 'Step 4');
 });

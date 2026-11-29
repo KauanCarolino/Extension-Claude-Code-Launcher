@@ -24,6 +24,14 @@ test('cli lookup: machine setting, then the orchestrator next to the extension, 
 
 	assert.deepEqual(o.resolveCli({ ...base, exists: exists([bundled]) }), { file: '/usr/bin/node', prefix: [bundled], source: 'workspace' });
 
+	const packaged = path.join('/ext', 'dist', 'orchestrator', 'cli.js');
+	assert.deepEqual(o.resolveCli({ ...base, onPath: '/usr/bin/orquestra', exists: exists([packaged]), realpath: (f) => f }),
+		{ file: '/usr/bin/node', prefix: [packaged], source: 'bundled' }, 'the CLI inside the .vsix wins over PATH');
+	assert.deepEqual(o.resolveCli({ ...base, exists: exists([bundled, packaged]) }), { file: '/usr/bin/node', prefix: [bundled], source: 'workspace' },
+		'in development the freshly built orchestrator wins');
+	assert.deepEqual(o.resolveCli({ ...base, node: undefined, exists: exists([packaged]) }),
+		{ file: '/opt/Code/code', prefix: [packaged], source: 'bundled', electronAsNode: true });
+
 	const linked = o.resolveCli({ ...base, onPath: '/usr/bin/orquestra', exists: () => false, realpath: () => '/usr/lib/node_modules/orquestra/out/src/cli.js' });
 	assert.deepEqual(linked, { file: '/usr/bin/node', prefix: ['/usr/lib/node_modules/orquestra/out/src/cli.js'], source: 'path' });
 
@@ -36,6 +44,10 @@ test('cli lookup: machine setting, then the orchestrator next to the extension, 
 	assert.deepEqual(o.resolveCli({ ...base, node: undefined, exists: exists([bundled]) }),
 		{ file: '/opt/Code/code', prefix: [bundled], source: 'workspace', electronAsNode: true }, 'without node on PATH the editor runs as node');
 	assert.equal(o.resolveCli({ ...base, exists: () => false }), undefined);
+	assert.deepEqual(o.resolveCli({ ...base, onPath: '/usr/local/bin/orquestra', exists: () => false, realpath: () => '/opt/orquestra/bin/orquestra' }),
+		{ file: '/opt/orquestra/bin/orquestra', prefix: [], source: 'path' }, 'a binary on PATH that is not a script runs as itself');
+	assert.deepEqual(o.resolveCli({ ...base, onPath: '/usr/bin/orquestra', exists: () => false, realpath: () => { throw new Error('ENOENT'); } }),
+		{ file: '/usr/bin/orquestra', prefix: [], source: 'path' }, 'a broken symlink keeps the PATH entry');
 });
 
 test('actions: the request goes through stdin, ids never become options', () => {
@@ -85,6 +97,9 @@ test('jobs: only the fields the page shows, checked; PR links only over https', 
 	assert.equal(v.prUrl, 'https://github.com/o/r/pull/1');
 	assert.equal(o.jobView(job({ pr: { url: 'javascript:alert(1)' } })).prUrl, undefined);
 	assert.equal(o.jobView(job({ pr: { url: 'http://github.com/o/r/pull/1' } })).prUrl, undefined);
+	assert.equal(o.jobView(job({ pr: { url: 'not a url' } })).prUrl, undefined);
+	assert.equal(o.jobView(job({ pr: { url: `https://github.com/${'a'.repeat(2100)}` } })).prUrl, undefined, 'an overlong link is dropped');
+	assert.equal(o.jobView(job({ pr: { url: 42 } })).prUrl, undefined);
 	assert.equal(o.jobView(job({ version: 2 })), undefined);
 	assert.equal(o.jobView(job({ id: '--evil' })), undefined);
 	assert.equal(o.jobView(null), undefined);
@@ -109,7 +124,10 @@ test('jobs: read from .orquestra/jobs, newest first; broken or foreign files are
 	fs.writeFileSync(path.join(dir, 'c.json'), '{ not json');
 	fs.writeFileSync(path.join(dir, 'a.lock'), '123');
 	fs.mkdirSync(path.join(dir, 'a.runs'));
+	// Mais de 2 MB não é um job do orquestrador: nem é lido.
+	fs.writeFileSync(path.join(dir, 'huge.json'), JSON.stringify(job({ id: 'huge', request: 'x'.repeat(2.5 * 1024 * 1024) })));
 	assert.deepEqual((await o.readJobs(root)).map((j) => j.id), ['b', 'a']);
+	assert.deepEqual((await o.readJobs(root, 1)).map((j) => j.id), ['b'], 'the limit keeps the newest');
 	assert.deepEqual(await o.readJobs(path.join(root, 'nothing-here')), []);
 });
 
@@ -117,6 +135,8 @@ test('providers, errors and the project template', () => {
 	const p = o.parseProviders('{"providers":[{"id":"claude","ok":true},{"id":"codex","ok":false,"reason":"not logged in"}],"gh":{"ok":true},"defaultProvider":"claude"}\n');
 	assert.deepEqual(p, { providers: [{ id: 'claude', ok: true, reason: undefined }, { id: 'codex', ok: false, reason: 'not logged in' }], gh: { ok: true, reason: undefined }, defaultProvider: 'claude' });
 	assert.equal(o.parseProviders('garbage'), undefined);
+	assert.equal(o.parseProviders('{"providers":"claude"}'), undefined, 'a list is required');
+	assert.equal(o.parseProviders('log line\n{"providers":[],"gh":{}}').providers.length, 0, 'only the last line is JSON');
 	assert.equal(o.cliError('Planning with claude…\norquestra: The working tree has uncommitted changes (a.txt).\n'), 'The working tree has uncommitted changes (a.txt).');
 	assert.equal(o.cliError('just logs'), undefined);
 	assert.equal(JSON.parse(o.projectTemplate('{"scripts":{"test":"node --test"}}')).test, 'npm test');

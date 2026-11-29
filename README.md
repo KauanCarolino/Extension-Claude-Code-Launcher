@@ -15,6 +15,7 @@ Independent extension: it is not made or maintained by Anthropic. "Claude" and "
 - **Captures what commands changed.** Formatters, `npm install`, code generators and MCP tools change files without going through Claude's edit tools. At the end of each Claude reply, the launcher compares the project with how it was when you sent the request and lists those changes as **Changed by a command**, ready to review and reject.
 - **Copies a summary for your PR.** One click puts a Markdown summary of the changes, grouped by request, on the clipboard.
 - **Manages skills, rules, agents, MCP servers, permissions and hooks** in tabs of their own, including in multi-root workspaces.
+- **Orchestrator (experimental).** The **Orchestrator** tab takes a request and hands it to the `orquestra` CLI, which comes with the extension. The CLI plans it, shows you the plan, runs each step on Claude Code or Codex with your own subscription login, commits one step at a time on an `orquestra/…` branch, runs the project's test and, if you ask, opens the PR. Nothing is edited before you confirm the plan. The extension itself never runs `git` or `gh`. [How it works](https://github.com/KauanCarolino/Extension-Claude-Code-Launcher/blob/main/orchestrator/README.md).
 
 Chat, sign-in, models and permissions stay with the official **Claude Code** extension (`anthropic.claude-code`).
 
@@ -55,6 +56,7 @@ The launcher runs where your workspace is, like the official extension: in WSL, 
 - The official Claude Code extension.
 - Node.js 22 or later on the `PATH` of the machine where the workspace is, for the change log.
 - A trusted workspace. The launcher stays off in Restricted Mode.
+- For the Orchestrator tab only: `git`, the Claude Code CLI (`claude`) or the Codex CLI (`codex`) signed in with a subscription, and `gh` signed in to open PRs. The tab checks each one before it calls a model.
 
 ## Settings
 
@@ -69,11 +71,13 @@ The launcher runs where your workspace is, like the official extension: in WSL, 
 | `claudeCodeLauncher.manageEditorGroups` | `false` | Lets the launcher keep file tabs out of the chat's editor group |
 | `claudeCodeLauncher.showStatusBarItem` | `true` | Shows the **Claude** item in the status bar |
 | `claudeCodeLauncher.hookExecutionMode` | `auto` | How the hook is registered; `disabled` turns it off |
+| `claudeCodeLauncher.orchestrator.cliPath` | empty | Another copy of the `orquestra` CLI for the Orchestrator tab. Empty uses the one that comes with the extension. Machine setting: a project cannot change it |
 
 ## Learn more
 
 - [Full reference](https://github.com/KauanCarolino/Extension-Claude-Code-Launcher/blob/main/docs/REFERENCE.md): review semantics, command capture, capture diagnostics, local data, remote windows, recovery and development.
 - [What the tests prove](https://github.com/KauanCarolino/Extension-Claude-Code-Launcher/blob/main/docs/VERIFICATION.md).
+- [The orchestrator](https://github.com/KauanCarolino/Extension-Claude-Code-Launcher/blob/main/orchestrator/README.md): commands, `.orquestra/project.json`, safety checks and tests.
 - [Changelog](https://github.com/KauanCarolino/Extension-Claude-Code-Launcher/blob/main/CHANGELOG.md).
 
 Licensed under MIT.

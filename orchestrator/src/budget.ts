@@ -35,6 +35,7 @@ const PLANNER_RULES = [
 	'Reply with JSON only, no prose, in exactly this shape:',
 	'{"goal":"","steps":[{"id":"1","title":"","files":[],"doneWhen":"","confidence":0.0,"risk":"low"}]}',
 	'risk is one of low, medium, high. confidence is from 0 to 1. files are paths relative to the repository root.',
+	'title becomes the commit subject: one line, imperative, at most 72 characters. Put the details in doneWhen.',
 ].join('\n');
 
 export interface PacketInput {
