@@ -277,11 +277,11 @@
 			className: 'new-chat',
 			icon: 'add',
 			label: t('Nova conversa'),
-			command: 'newTab',
-			title: t('Abre uma conversa nova numa aba do editor'),
-			focusKey: 'newTab',
+			command: 'newSidebar',
+			title: t('Abre uma conversa nova na barra lateral'),
+			focusKey: 'newSidebar',
 		});
-		node.append(el('span', 'new-chat-hint', t('em aba')));
+		node.append(el('span', 'new-chat-hint', t('na lateral')));
 		return node;
 	}
 

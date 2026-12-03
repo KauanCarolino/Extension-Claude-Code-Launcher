@@ -192,6 +192,17 @@ test('the sidebar action keeps the official sidebar where the editor shows it ou
   }
 });
 
+test('the home "new conversation" button starts a new session in the official sidebar', async t => {
+  const f = fixture({ available: [...OFFICIAL, SECONDARY_CONTAINER, 'claude-vscode.newConversation'] }); t.after(() => f.dispose());
+  await f.createView().receive({ command: 'newSidebar' });
+  assert.deepEqual(f.calls.map(call => call[0]), ['claude-vscode.sidebar.open', 'claude-vscode.newConversation']);
+  assert.equal(f.errors.length, 0);
+  // Onde a lateral cairia no Explorer, a conversa nova vai para uma aba, mesmo com outra já aberta.
+  const cursor = fixture({ version: '1.128.0', available: OFFICIAL, existingTab: true }); t.after(() => cursor.dispose());
+  await cursor.createView().receive({ command: 'newSidebar' });
+  assert.deepEqual(cursor.calls.map(call => call[0]).filter(name => name.startsWith('claude-vscode.')), ['claude-vscode.editor.open']);
+});
+
 test('home validates untrusted messages before calling official commands', async t => {
   const f = fixture(); t.after(() => f.dispose()); const view = f.createView();
   for (const value of [null, { command: 'openSession' }, { command: 'openSession', id: {} }, { command: 'unknown' }]) {
