@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import { newJob } from '../src/job';
 import { parsePrUrl, prBody, prTitle, TITLE_MAX } from '../src/pr';
 import type { ProcResult } from '../src/proc';
-import { buildArgs, codexEnv, CodexProvider, parseCodexOutput, PROBE_FLAG, probeArgs } from '../src/providers/codex';
+import { buildArgs, codexEnv, CodexProvider, parseCodexOutput, PROBE_FLAG, probeArgs, sandboxArgs } from '../src/providers/codex';
 import type { Job, WorkPacket } from '../src/types';
 import { addBareRemote, bugRepo, cleanEnv, fakeBin, git, logLines, runCli } from './helpers';
 
@@ -33,12 +33,23 @@ function readJob(cwd: string): Job {
 // ---------------------------------------------------------------- fase 3: Codex
 
 test('codex args: read-only sandbox for the planner, workspace-write for the worker, prompt from stdin', () => {
-	assert.deepEqual(buildArgs({ readOnly: true }), ['exec', '--json', '--ephemeral', '--color', 'never', '--sandbox', 'read-only', '-c', 'approval_policy=never', '-']);
-	const worker = buildArgs({ readOnly: false });
+	assert.deepEqual(buildArgs({ readOnly: true }, 'linux'), ['exec', '--json', '--ephemeral', '--color', 'never', '--sandbox', 'read-only', '-c', 'approval_policy=never', '-']);
+	const worker = buildArgs({ readOnly: false }, 'darwin');
 	assert.equal(worker[worker.indexOf('--sandbox') + 1], 'workspace-write');
 	assert.equal(worker.at(-1), '-', 'the prompt never goes in argv');
-	assert.ok(!worker.some((a) => a.includes('danger')), 'never the full-access sandbox');
+	assert.ok(!worker.some((a) => a.includes('danger')), 'never the full-access sandbox outside Windows');
 	assert.equal(probeArgs().at(-2), PROBE_FLAG, 'the fake flag comes after every real one');
+});
+
+test('codex args on Windows: automatic approval review, since approval_policy=never there rejects every shell command', () => {
+	for (const readOnly of [true, false]) {
+		const args = buildArgs({ readOnly }, 'win32');
+		assert.ok(args.includes('--approve-for-me'));
+		assert.ok(!args.includes('--sandbox'), 'codex refuses --sandbox together with --approve-for-me');
+		assert.ok(!args.includes('approval_policy=never'));
+		assert.ok(!args.some((a) => a.includes('danger')), 'never the full-access sandbox');
+	}
+	assert.deepEqual(sandboxArgs(true, 'linux'), ['--sandbox', 'read-only', '-c', 'approval_policy=never']);
 });
 
 test('codex output: success with usage, failed turn, no JSON and timeout', () => {
@@ -115,7 +126,7 @@ test('codex run: prompt through stdin, the real limit text is quota, other error
 	const [call] = logLines<{ args: string[]; prompt: string; apiKey: boolean }>(log);
 	assert.equal(call.prompt, prompt);
 	assert.equal(call.apiKey, false);
-	assert.ok(call.args.includes('workspace-write'));
+	assert.ok(call.args.includes(process.platform === 'win32' ? '--approve-for-me' : 'workspace-write'));
 
 	const limited = new CodexProvider({ bin, timeoutMs: 30_000, env: cleanEnv({ FAKE_CODEX_MODE: 'quota' }) });
 	const hit = await limited.run(packet(cwd));

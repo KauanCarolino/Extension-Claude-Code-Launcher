@@ -83,21 +83,27 @@ export function findCodex(env: NodeJS.ProcessEnv = process.env): string | undefi
 }
 
 /**
- * O planner roda com sandbox só leitura; o worker, com escrita só na pasta do repositório e sem rede.
+ * Fora do Windows, o planner roda com sandbox só leitura; o worker, com escrita só na pasta do repositório e sem rede.
+ * No Windows, com `approval_policy=never`, o `codex exec` recusa todo comando de shell ("blocked by policy"): o
+ * modelo não lê nenhum arquivo e termina sem editar. Lá os dois rodam com `--approve-for-me`: sandbox
+ * `workspace-write`, e o pedido para sair dele passa pela revisão automática do Codex em vez de ser recusado
+ * (a flag não aceita `--sandbox` nem `approval_policy` junto). No planner, a árvore é conferida depois da leitura.
  * O `codex exec` não tem teto de turnos: o limite de cada chamada é o timeout do projeto.
  * O Codex também não filtra comandos por padrão como o `allowBash` do Claude: o shell dele fica preso ao sandbox.
  */
-export function buildArgs(packet: Pick<WorkPacket, 'readOnly' | 'model'>): string[] {
+export function sandboxArgs(readOnly: boolean | undefined, platform: NodeJS.Platform = process.platform): string[] {
+	if (platform === 'win32') return ['--approve-for-me'];
+	return ['--sandbox', readOnly ? 'read-only' : 'workspace-write', '-c', 'approval_policy=never'];
+}
+
+export function buildArgs(packet: Pick<WorkPacket, 'readOnly' | 'model'>, platform: NodeJS.Platform = process.platform): string[] {
 	return [
 		'exec',
 		'--json',
 		'--ephemeral',
 		'--color',
 		'never',
-		'--sandbox',
-		packet.readOnly ? 'read-only' : 'workspace-write',
-		'-c',
-		'approval_policy=never',
+		...sandboxArgs(packet.readOnly, platform),
 		...(packet.model ? ['--model', packet.model] : []),
 		'-',
 	];
@@ -105,7 +111,7 @@ export function buildArgs(packet: Pick<WorkPacket, 'readOnly' | 'model'>): strin
 
 /** Todas as flags que o adapter usa, mais uma inexistente antes do prompt: o parser cita só ela se aceitou as outras. */
 export function probeArgs(): string[] {
-	return ['exec', '--json', '--ephemeral', '--color', 'never', '--sandbox', 'workspace-write', '-c', 'approval_policy=never', '--model', 'gpt-5-codex', PROBE_FLAG, '-'];
+	return ['exec', '--json', '--ephemeral', '--color', 'never', ...sandboxArgs(false), '--model', 'gpt-5-codex', PROBE_FLAG, '-'];
 }
 
 export function parseVersion(text: string): string | undefined {

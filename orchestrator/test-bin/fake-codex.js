@@ -29,7 +29,7 @@ if (args[0] !== 'exec') {
 }
 
 const WITH_VALUE = new Set(['--color', '--sandbox', '-c', '--model']);
-const BOOL = new Set(['--json', '--ephemeral']);
+const BOOL = new Set(['--json', '--ephemeral', '--approve-for-me']);
 const opts = {};
 let prompt;
 for (let i = 1; i < args.length; i++) {
@@ -44,6 +44,12 @@ for (let i = 1; i < args.length; i++) {
 	}
 	if (WITH_VALUE.has(a)) opts[a] = args[++i];
 	else opts[a] = true;
+}
+
+// Como o codex real: a revisão automática já escolhe o sandbox.
+if (opts['--approve-for-me'] && opts['--sandbox']) {
+	process.stderr.write(`error: the argument '--sandbox <SANDBOX_MODE>' cannot be used with '--approve-for-me'\n`);
+	process.exit(2);
 }
 
 const input = prompt === '-' ? fs.readFileSync(0, 'utf8') : '';
@@ -81,7 +87,8 @@ if (mode === 'garbage') {
 	process.exit(0);
 }
 
-if (opts['--sandbox'] === 'read-only') {
+// No Windows o planner não leva `--sandbox read-only`: o prompt é que diz que ele só planeja.
+if (opts['--sandbox'] === 'read-only' || input.startsWith('You are planning only.')) {
 	const plan = {
 		goal: 'add() returns the sum',
 		steps: [{ id: '1', title: 'Fix add in math.js', files: ['math.js'], doneWhen: 'node --test passes', confidence: 0.9, risk: 'low' }],

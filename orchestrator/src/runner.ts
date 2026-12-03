@@ -444,7 +444,8 @@ export async function planJob(ctx: Context, job: Job): Promise<Outcome> {
 		// O planner é só leitura. A árvore ainda é o branch da pessoa, então nada é desfeito aqui.
 		const touched = await g.changedFiles(ctx.cwd);
 		if (touched.length) {
-			// O planner não tem ferramenta de escrita (Claude) nem sandbox gravável (Codex): quem mudou foi, quase sempre, a pessoa.
+			// O planner não tem ferramenta de escrita (Claude) nem sandbox gravável (Codex fora do Windows; no Windows ele
+			// roda com `--approve-for-me`, e o prompt o proíbe de escrever): quem mudou foi, quase sempre, a pessoa.
 			return stopForHuman(ctx, job, `files changed while the planner was reading (${touched.join(', ')}); the planner cannot write, so they are probably yours: commit, stash or revert them, then resume`, { code: 'planner_edited' });
 		}
 		if (hitQuota(provider, result, plannerReplied(ctx, result))) {
