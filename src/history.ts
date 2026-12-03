@@ -491,7 +491,7 @@ const CHANGES_COMMANDS = new Set([
 	'release', 'recover', 'releaseWriter', 'recoverWriter', 'clearAllReviewData', 'openScm', 'newChat', 'openWalkthrough', 'acceptRequest', 'copySummary',
 ]);
 const CATALOG_ACTIONS = ['refresh', 'open', 'reveal', 'toggle', 'delete', 'create'];
-const HOME_COMMANDS = new Set(['ready', 'install', 'newTab', 'openSidebar', 'refresh', 'openSession', 'focusTab', 'closeTab', 'showPanel',
+const HOME_COMMANDS = new Set(['ready', 'install', 'newTab', 'newSidebar', 'openSidebar', 'refresh', 'openSession', 'focusTab', 'closeTab', 'showPanel',
 	...['skills', 'rules', 'agents', 'mcp', 'permissions', 'hooks'].flatMap((kind) => CATALOG_ACTIONS.map((action) => `${kind}.${action}`))]);
 export function validateMessage(value: unknown, surface: 'changes' | 'home' = 'changes'): HistoryMessage | undefined {
 	if (!object(value) || typeof value.command !== 'string'

@@ -8,6 +8,7 @@ docs/**
 tsconfig.json
 tsconfig.*.json
 types/**
+orchestrator/**
 eslint.config.mjs
 **/*.ts
 **/*.map
