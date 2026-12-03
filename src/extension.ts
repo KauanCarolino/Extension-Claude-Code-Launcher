@@ -14,6 +14,7 @@ import { randomBytes } from 'crypto';
 const CLAUDE_EXTENSION_ID = 'anthropic.claude-code';
 const SIDEBAR_COMMAND = 'claude-vscode.sidebar.open';
 const TAB_COMMAND = 'claude-vscode.editor.open';
+const NEW_CONVERSATION_COMMAND = 'claude-vscode.newConversation';
 
 type OpenTarget = 'sidebar' | 'tab';
 
@@ -56,6 +57,9 @@ class LauncherViewProvider implements vscode.WebviewViewProvider, vscode.Disposa
 						break;
 					case 'newTab':
 						await openClaude('tab');
+						break;
+					case 'newSidebar':
+						await openClaude('sidebar', undefined, true);
 						break;
 					case 'openSession':
 						await openSession(message.id);
@@ -342,7 +346,7 @@ function isClaudeInstalled(): boolean {
 	return Boolean(vscode.extensions.getExtension(CLAUDE_EXTENSION_ID));
 }
 
-async function openClaude(target: OpenTarget, sessionId?: string): Promise<void> {
+async function openClaude(target: OpenTarget, sessionId?: string, fresh = false): Promise<void> {
 	try {
 		if (!isClaudeInstalled()) {
 			const installed = await promptInstall();
@@ -361,7 +365,7 @@ async function openClaude(target: OpenTarget, sessionId?: string): Promise<void>
 		}
 
 		if (target === 'sidebar') {
-			await openClaudeSidebar();
+			await openClaudeSidebar(fresh);
 			return;
 		}
 
@@ -404,17 +408,27 @@ async function showClaudeTab(): Promise<void> {
 	await openClaudeTab();
 }
 
-async function openClaudeSidebar(): Promise<void> {
+/**
+ * Abre o chat na barra lateral (a secundária, à direita, quando o editor tem uma). Com `fresh`,
+ * começa uma conversa nova ali: `claude-vscode.newConversation` vale para a superfície de chat
+ * focada por último, que passa a ser a lateral logo depois de recebê-la.
+ */
+async function openClaudeSidebar(fresh = false): Promise<void> {
 	const available = new Set(await vscode.commands.getCommands(true));
 	// `claude-vscode.sidebar.open` também grava `claudeCode.preferredLocation: "sidebar"`, e o botão
 	// "✻ Claude Code" da oficial passaria a abrir no Explorer. Nesse caso o chat fica em aba.
 	if (sidebarLandsInExplorer(available)) {
-		await showClaudeTab();
+		await (fresh ? openClaudeTab() : showClaudeTab());
 		return;
 	}
 	for (const command of SIDEBAR_FALLBACKS) {
 		if (available.has(command)) {
 			await bounded(vscode.commands.executeCommand(command), 10000, 'commandTimeout');
+			if (fresh && available.has(NEW_CONVERSATION_COMMAND)) {
+				// A view recém-criada só entra na lista de superfícies de chat da oficial depois de resolvida.
+				await delay(300);
+				await bounded(vscode.commands.executeCommand(NEW_CONVERSATION_COMMAND), 10000, 'commandTimeout');
+			}
 			await keepNewSessionsInTabs();
 			return;
 		}
