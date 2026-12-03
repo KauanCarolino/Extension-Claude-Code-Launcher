@@ -39,7 +39,7 @@ function stepWriter(write: (call: number) => Record<string, string | null>): Fak
 
 const checkA = ['node', '-e', "process.exit(require('fs').readFileSync('a.txt','utf8')==='ok'?0:1)"];
 
-test('a failing short check discards the step and retries it with the reason in the prompt', async () => {
+test('a failing short check is fixed in place, on top of the edits, with the reason and the diff in the prompt', async () => {
 	const cwd = makeRepo();
 	const claude = new FakeProvider({ id: 'claude', script: stepWriter((n) => ({ 'a.txt': n === 1 ? 'bad' : 'ok' })) });
 	const ctx = context(cwd, [claude], project(['a.txt=ok'], { check: checkA }));
@@ -49,10 +49,33 @@ test('a failing short check discards the step and retries it with the reason in 
 	assert.equal(job.state, 'passed', job.reason);
 	const steps = kinds(claude, 'step');
 	assert.equal(steps.length, 2);
-	assert.match(steps[1].prompt, /Previous attempt failed: short check failed \(exit 1\)/);
+	assert.match(steps[1].prompt, /the step is not done: short check failed \(exit 1\)/);
+	assert.match(steps[1].prompt, /Uncommitted edits of this step:[\s\S]*\+bad/, 'the fix sees the edits of the first call');
+	assert.doesNotMatch(steps[1].prompt, /Previous attempt failed/, 'nothing was discarded');
+	assert.equal(job.steps[0].attempts, 0, 'the fix is part of the same attempt');
+	assert.match(job.events.map((e) => e.note).join('\n'), /step 1 committed \S+ after fixing in place/);
 	const commits = await stepCommits(cwd, job.branch, job.baseCommit, job.id);
 	assert.equal(commits.length, 1, 'the rejected attempt is never committed');
 	assert.equal(read(cwd, 'a.txt'), 'ok');
+});
+
+test('quota during the fix in place pauses the job and leaves a clean tree', async () => {
+	const cwd = makeRepo();
+	let n = 0;
+	const claude = new FakeProvider({
+		id: 'claude',
+		script: (p) => (p.kind === 'plan' ? { output: oneStep } : ++n === 1 ? { files: { 'a.txt': 'bad' }, usage: { inputTokens: 50, outputTokens: 5 } } : { quota: true, usage: { inputTokens: 7, outputTokens: 1 } }),
+	});
+	const ctx = context(cwd, [claude], project(['a.txt=ok'], { check: checkA }));
+
+	const job = await runJob(ctx, await createJob(ctx, 'write a'));
+
+	assert.equal(job.state, 'blocked_quota', job.reason);
+	assert.equal(kinds(claude, 'step').length, 2);
+	assert.equal(job.steps[0].status, 'pending');
+	assert.equal(job.budget.discardedInputTokens, 57, 'the call and its fix both went to waste');
+	assert.equal(read(cwd, 'a.txt'), null);
+	assert.equal(git(cwd, 'status', '--porcelain'), '');
 });
 
 test('a short check that keeps failing stops for a person with a clean tree', async () => {

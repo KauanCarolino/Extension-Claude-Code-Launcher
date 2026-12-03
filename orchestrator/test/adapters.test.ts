@@ -254,10 +254,11 @@ test('cli: a worker out of turns retries with twice the turns, and the live prog
 	assert.equal(run.code, 1);
 	assert.match(run.stdout, /needs_human — step 1 failed 2 times: worker failed: claude error_max_turns/);
 	const workers = logLines<{ args: string[] }>(log).filter((c) => !c.args.includes('Read,Glob,Grep'));
-	assert.deepEqual(workers.map((c) => c.args[c.args.indexOf('--max-turns') + 1]), ['4', '8']);
+	// O worker falso só lê: sem edição na árvore, não há o que corrigir no lugar, e a tentativa seguinte dobra.
+	assert.deepEqual(workers.map((c) => c.args[c.args.indexOf('--max-turns') + 1]), ['6', '12']);
 	assert.ok(workers.every((c) => c.args.includes('stream-json') && c.args.includes('--verbose')));
-	assert.match(run.stderr, /^ {2}turn 1\/4 · Read math\.js$/m);
-	assert.match(run.stderr, /^ {2}turn 1\/8 · Read math\.js$/m);
+	assert.match(run.stderr, /^ {2}turn 1\/6 · Read math\.js$/m);
+	assert.match(run.stderr, /^ {2}turn 1\/12 · Read math\.js$/m);
 	assert.match(run.stderr, /^Running the project test on the base commit, before any edit: node --test$/m);
 	const [job] = JSON.parse((await runCli(cwd, ['list', '--json'], env)).stdout) as Job[];
 	assert.equal(job.reasonCode, 'max_turns');

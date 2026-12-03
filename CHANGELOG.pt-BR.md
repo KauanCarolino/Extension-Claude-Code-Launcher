@@ -2,6 +2,14 @@
 
 O projeto segue [Versionamento Semântico](https://semver.org/lang/pt-BR/) a partir da 1.0.0. [English version](https://github.com/KauanCarolino/Extension-Claude-Code-Launcher/blob/main/CHANGELOG.md).
 
+## Não publicado
+
+### Alterado
+
+- **Orquestrador: um passo é corrigido no lugar em vez de refeito.** Quando a checagem curta falha, ou o modelo fica sem turnos depois de já ter editado arquivos, o mesmo modelo recebe mais uma chamada com as edições não commitadas e o que falta, e as termina em vez de começar de novo. Só se essa chamada também falhar as mudanças são descartadas (com cópia, como antes) e o passo é tentado de novo.
+- **Orquestrador: arquivos fora do passo são revertidos, não o passo inteiro.** O orquestrador devolve esses arquivos ao que eram (uma cópia vai para `.orquestra/jobs/<id>.runs/`) e mantém o resto do trabalho do passo. O passo só falha quando não sobra nada depois disso.
+- **Orquestrador: tetos de turnos.** O caminho curto agora começa com 6 turnos em vez de 4. O teto de cada caminho também aprende com os turnos que passos reais do Claude usaram (o percentil 90, a partir de 8 passos, nunca abaixo do teto fixo), guardados em `~/.orquestra/calibration.json`.
+
 ## 1.4.0 — 2026-12-03
 
 ### Adicionado

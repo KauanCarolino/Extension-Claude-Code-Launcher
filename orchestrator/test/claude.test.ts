@@ -127,7 +127,7 @@ test('phase 1: one command takes a bug with a test from the request to a green t
 	assert.ok(calls[0].args.includes('Read,Glob,Grep'), 'the planner gets read-only tools');
 	assert.match(calls[0].prompt, /fix add so the test passes/);
 	assert.match(calls[1].prompt, /Current step 1: Fix add in math\.js/);
-	assert.ok(calls[1].args.includes('4'), 'confident small step takes the cheap path (4 turns)');
+	assert.ok(calls[1].args.includes('6'), 'confident small step takes the cheap path (6 turns)');
 
 	const branch = git(cwd, 'rev-parse', '--abbrev-ref', 'HEAD');
 	assert.match(branch, /^orquestra\//);

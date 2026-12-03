@@ -2,6 +2,14 @@
 
 The project follows [Semantic Versioning](https://semver.org/) from 1.0.0 on. [Versão em português](https://github.com/KauanCarolino/Extension-Claude-Code-Launcher/blob/main/CHANGELOG.pt-BR.md).
 
+## Unreleased
+
+### Changed
+
+- **Orchestrator: a step is fixed in place instead of redone.** When the short check fails, or the model runs out of turns after it already edited files, the same model gets one more call with the uncommitted edits and what is missing, and finishes them instead of starting over. Only if that call fails too are the changes discarded (with a copy, as before) and the step retried.
+- **Orchestrator: files outside a step are reverted, not the whole step.** The orchestrator puts those files back the way they were (a copy goes to `.orquestra/jobs/<id>.runs/`) and keeps the rest of the step's work. The step only fails when nothing is left after that.
+- **Orchestrator: turn caps.** The short path now starts at 6 turns instead of 4. The cap of each path also learns from the turns that real Claude steps took (the 90th percentile, after 8 steps, never lower than the fixed cap), saved in `~/.orquestra/calibration.json`.
+
 ## 1.4.0 — 2026-12-03
 
 ### Added

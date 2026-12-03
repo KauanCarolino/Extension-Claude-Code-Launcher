@@ -5,7 +5,8 @@ import type { DialogEntry, PacketKind, Plan, PlanStep, RoutePath, WorkPacket } f
 export const CAPS: Record<RoutePath, { maxTurns: number; maxTokens: number }> = {
 	// Uma chamada só leitura. Os turnos são as leituras de arquivo de que ele precisa para listar os arquivos certos.
 	plan: { maxTurns: 8, maxTokens: 4000 },
-	cheap: { maxTurns: 4, maxTokens: 3000 },
+	// Ler dois ou três arquivos, editar e responder: com quatro turnos a chamada acabava antes e a tentativa ia fora.
+	cheap: { maxTurns: 6, maxTokens: 3000 },
 	full: { maxTurns: 10, maxTokens: 12000 },
 	repair: { maxTurns: 10, maxTokens: 10000 },
 };
@@ -91,6 +92,11 @@ export interface PacketInput {
 	testTail?: string;
 	/** Nota de uma tentativa anterior que falhou, para o modelo não repetir o erro. */
 	retryNote?: string;
+	/**
+	 * Correção no lugar: a chamada anterior deste passo deixou edições na árvore (vão no `diff`), mas o passo não
+	 * terminou. O texto diz o que faltou; o worker corrige em cima delas em vez de começar de novo.
+	 */
+	fix?: string;
 	/** Teto de turnos desta chamada. Ausente: o do caminho. */
 	maxTurns?: number;
 	model?: string;
@@ -133,7 +139,14 @@ function render(input: PacketInput, doneTitles: string[], diff: string | undefin
 	if (input.context?.length) parts.push('', 'Read for context (do not edit):', ...input.context.map((f) => `- ${f}`));
 	parts.push('', 'Deny list:', ...input.deny.map((d) => `- ${d}`));
 	if (input.retryNote) parts.push('', `Previous attempt failed: ${input.retryNote}`);
-	if (diff) parts.push('', 'Branch diff so far:', '```diff', diff, '```');
+	if (input.fix) {
+		parts.push(
+			'',
+			`Your previous call already edited files for this step (the diff below, not committed yet), but the step is not done: ${input.fix}`,
+			'Do not start over and do not undo the parts that are right: fix or finish the work in place.',
+		);
+	}
+	if (diff) parts.push('', input.fix ? 'Uncommitted edits of this step:' : 'Branch diff so far:', '```diff', diff, '```');
 	if (testTail) parts.push('', `Last ${TEST_TAIL_LINES} lines of the test output:`, '```', testTail, '```');
 	return parts.join('\n');
 }

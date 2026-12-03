@@ -401,8 +401,8 @@ test('the CLI says when a replan gave the previous plan back; --no-pr drops a pu
 });
 
 test('turns keep doubling up to the ceiling, and the reason says when it is reached', async () => {
-	assert.equal(stepTurns('cheap', { files: ['a'], turnLimitHits: 3 }), 32);
-	assert.equal(stepTurns('cheap', { files: ['a'], turnLimitHits: 4 }), 40);
+	assert.equal(stepTurns('cheap', { files: ['a'], turnLimitHits: 2 }), 24);
+	assert.equal(stepTurns('cheap', { files: ['a'], turnLimitHits: 3 }), 40);
 	const cwd = makeRepo();
 	const claude = new FakeProvider({ id: 'claude', script: (p) => (p.kind === 'plan' ? { output: planJson([step('1', ['a.txt'])]) } : { hitTurnLimit: true }) });
 	const ctx = context(cwd, [claude], project(['a.txt=A']));

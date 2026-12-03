@@ -1,6 +1,6 @@
 // Roteador: escolhe o modelo e o caminho de cada passo por confiança, risco, cota e histórico local.
 import { CAPS } from './budget';
-import { isConfident, type Calibration } from './calibrate';
+import { isConfident, learnedTurns, type Calibration } from './calibrate';
 import type { Job, PlanStep, Provider, ProviderId, RoutePath, Step } from './types';
 
 export const CHEAP_MAX_FILES = 3;
@@ -13,12 +13,24 @@ export function choosePath(step: PlanStep, cal: Calibration, threshold?: number)
 	return confident && step.risk === 'low' && small ? 'cheap' : 'full';
 }
 
+type TurnShape = Readonly<{ files: Step['files']; context?: Step['context']; turnLimitHits?: Step['turnLimitHits'] }>;
+
+/** Turnos que o tamanho do passo acrescenta: dois por arquivo editável além do segundo e um por referência (até cinco). */
+export function stepExtraTurns(step: TurnShape): number {
+	return 2 * Math.max(0, step.files.length - 2) + Math.min(step.context?.length ?? 0, 5);
+}
+
+/** Teto-base do caminho: o fixo, ou o que os passos de verdade pediram (`learnedTurns`), se for maior. */
+export function baseTurns(path: RoutePath, cal?: Calibration): number {
+	return Math.min(Math.max(CAPS[path].maxTurns, learnedTurns(cal, path) ?? 0), MAX_TURNS);
+}
+
 /**
- * Teto de turnos de um passo: o do caminho, mais dois por arquivo editável além do segundo e um por referência
- * (até cinco). Cada vez que o passo bateu no teto, o seguinte dobra, até `MAX_TURNS`.
+ * Teto de turnos de um passo: o teto-base do caminho mais os turnos do tamanho do passo. Cada vez que o passo
+ * bateu no teto, o seguinte dobra, até `MAX_TURNS`.
  */
-export function stepTurns(path: RoutePath, step: Readonly<{ files: Step['files']; context?: Step['context']; turnLimitHits?: Step['turnLimitHits'] }>): number {
-	const base = CAPS[path].maxTurns + 2 * Math.max(0, step.files.length - 2) + Math.min(step.context?.length ?? 0, 5);
+export function stepTurns(path: RoutePath, step: TurnShape, cal?: Calibration): number {
+	const base = baseTurns(path, cal) + stepExtraTurns(step);
 	return Math.min(base * 2 ** Math.min(step.turnLimitHits ?? 0, 6), MAX_TURNS);
 }
 

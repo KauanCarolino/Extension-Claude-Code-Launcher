@@ -259,3 +259,43 @@ export async function diffSince(cwd: string, baseCommit: string): Promise<string
 	// `--no-ext-diff` e `--no-textconv`: nenhum programa de diff configurado roda aqui.
 	return (await git(cwd, ['diff', '--no-color', '--no-ext-diff', '--no-textconv', `${baseCommit}..HEAD`])).stdout;
 }
+
+/** Teto de um arquivo novo no diff da árvore: acima dele, só o nome. */
+export const NEW_FILE_DIFF_BYTES = 64 * 1024;
+
+/**
+ * O que ainda não foi commitado, contra o HEAD, com os arquivos novos por inteiro: é o que o worker vê quando
+ * corrige no lugar a própria tentativa. Sem `git add -N`, para não mexer no índice da pessoa.
+ */
+export async function workingDiff(cwd: string): Promise<string> {
+	const parts = [(await git(cwd, ['diff', '--no-color', '--no-ext-diff', '--no-textconv', 'HEAD'])).stdout.trimEnd()];
+	const untracked = (await git(cwd, ['ls-files', '--others', '--exclude-standard', '-z'])).stdout.split('\0').filter((f) => f && !isOrquestraLocal(f));
+	for (const rel of untracked) {
+		let body: string;
+		try {
+			const stat = fs.lstatSync(path.join(cwd, rel));
+			if (!stat.isFile()) continue;
+			const data = stat.size > NEW_FILE_DIFF_BYTES ? undefined : fs.readFileSync(path.join(cwd, rel));
+			body = !data
+				? `(new file of ${stat.size} bytes, not shown)`
+				: data.includes(0)
+					? '(new binary file, not shown)'
+					: `@@ -0,0 +1 @@\n${data.toString('utf8').replace(/\n$/, '').split('\n').map((l) => `+${l}`).join('\n')}`;
+		} catch {
+			continue;
+		}
+		parts.push(`diff --git a/${rel} b/${rel}\nnew file\n--- /dev/null\n+++ b/${rel}\n${body}`);
+	}
+	return parts.filter(Boolean).join('\n');
+}
+
+/** Devolve só estes arquivos ao HEAD: os que o HEAD tem voltam ao conteúdo dele, os novos saem. O resto fica. */
+export async function revertFiles(cwd: string, files: string[]): Promise<void> {
+	if (!files.length) return;
+	const inHead = new Set(
+		(await git(cwd, ['--literal-pathspecs', 'ls-tree', '-r', '-z', '--name-only', '--full-tree', 'HEAD', '--', ...files])).stdout.split('\0').filter(Boolean),
+	);
+	const tracked = files.filter((f) => inHead.has(f));
+	if (tracked.length) await git(cwd, ['--literal-pathspecs', 'checkout', 'HEAD', '--', ...tracked]);
+	for (const rel of files.filter((f) => !inHead.has(f))) fs.rmSync(path.join(cwd, rel), { force: true });
+}

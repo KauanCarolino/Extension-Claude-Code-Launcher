@@ -2,13 +2,13 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { buildPacket, CAPS } from './budget';
-import { calibrationFile, loadCalibration, recordOutcome, saveCalibration, type Calibration } from './calibrate';
+import { calibrationFile, loadCalibration, recordOutcome, recordTurns, saveCalibration, type Calibration } from './calibrate';
 import * as g from './git';
 import { acquireLock, acquireRepoLock, jobsDir, loadJob, newJob, saveJob, transition, type Lock, type StopDetail } from './job';
 import { parsePlannerReply } from './plan';
 import type { Publisher } from './pr';
 import { commandLabel, isAllowed, isDenied } from './project';
-import { choosePath, MAX_TURNS, otherProvider, pickProvider, stepTurns } from './router';
+import { choosePath, MAX_TURNS, otherProvider, pickProvider, stepExtraTurns, stepTurns } from './router';
 import { firstTextLine } from './text';
 import type { Job, PlanStep, ProjectConfig, Provider, ProviderId, ReasonCode, RoutePath, RunResult, Step, WorkPacket } from './types';
 import { runCommand, verify } from './verify';
@@ -363,7 +363,7 @@ export function summaryOf(output: string): string | undefined {
 
 function routeFor(ctx: Context, step: PlanStep, cal: Calibration): Step['route'] {
 	const route = choosePath(step, cal);
-	return { path: route, maxTurns: stepTurns(route, step), ceiling: MAX_TURNS };
+	return { path: route, maxTurns: stepTurns(route, step, cal), ceiling: MAX_TURNS };
 }
 
 /**
@@ -544,10 +544,30 @@ interface Failure {
 	retry?: string;
 }
 
+/** Falhas que uma segunda chamada corrige em cima das edições da primeira, em vez de jogá-las fora. */
+const FIXABLE: ReadonlySet<ReasonCode> = new Set<ReasonCode>(['check_failed', 'max_turns']);
+
+/**
+ * Guarda na calibração quantos turnos-base o passo pediu (só o Claude conta turnos). Relê o arquivo antes de
+ * gravar, para não apagar o que outra tarefa gravou nele, e devolve a calibração nova.
+ */
+function learnTurns(ctx: Context, route: RoutePath, step: Step, turns: number): Calibration | undefined {
+	if ((route !== 'cheap' && route !== 'full') || !(turns > 0)) return undefined;
+	try {
+		const file = ctx.calibrationPath ?? calibrationFile();
+		const cal = recordTurns(loadCalibration(file), route, turns - stepExtraTurns(step));
+		saveCalibration(cal, file);
+		return cal;
+	} catch {
+		// Falhar ao gravar a calibração nunca para a tarefa.
+		return undefined;
+	}
+}
+
 async function executeSteps(ctx: Context, job: Job): Promise<Outcome> {
-	const cal = loadCalibration(ctx.calibrationPath ?? calibrationFile());
+	let cal = loadCalibration(ctx.calibrationPath ?? calibrationFile());
 	const retryNotes = new Map<string, string>();
-	for (;;) {
+	steps: for (;;) {
 		const step = job.steps.find((s) => s.status === 'pending');
 		if (!step) return 'continue';
 		const pick = await pickProvider(job, ctx.providers, { sticky: step.attempts > 0 ? step.provider : undefined });
@@ -563,9 +583,9 @@ async function executeSteps(ctx: Context, job: Job): Promise<Outcome> {
 		// O caminho mostrado no plano é o que roda; a calibração pode ter mudado desde então.
 		const route = step.route?.path === 'cheap' || step.route?.path === 'full' ? step.route.path : choosePath(step, cal);
 		const model = modelFor(ctx, provider.id, route);
-		const packet = buildPacket({
+		const input = {
 			jobId: job.id,
-			kind: 'step',
+			kind: 'step' as const,
 			cwd: ctx.cwd,
 			path: route,
 			goal: job.plan?.goal ?? job.request,
@@ -574,84 +594,123 @@ async function executeSteps(ctx: Context, job: Job): Promise<Outcome> {
 			allowedFiles: step.files,
 			context: step.context,
 			deny: ctx.project.deny,
-			// O motivo da última falha também volta depois de uma retomada, guardado no passo.
-			retryNote: retryNotes.get(step.id) ?? step.lastFailure,
-			maxTurns: stepTurns(route, step),
+			maxTurns: stepTurns(route, step, cal),
 			model,
-		});
+		};
+		// O motivo da última falha também volta depois de uma retomada, guardado no passo.
+		const packet = buildPacket({ ...input, retryNote: retryNotes.get(step.id) ?? step.lastFailure });
 		const live = job.steps.filter((s) => s.status !== 'skipped');
 		const position = `${live.indexOf(step) + 1}/${live.length}`;
 		log(ctx, `Step ${step.id} (${position}) "${step.title}" on ${provider.id}${model ? ` (${model})` : ''} (${route}, ${packet.maxTurns} turns, ~${packet.estimatedTokens} tokens)…`);
-		const result = await callProvider(ctx, job, provider, packet);
-		// Só o Claude conta turnos de ferramenta; com o Codex, um número velho do Claude ficaria no card.
-		step.turns = provider.id === 'claude' ? result.turns : undefined;
-		step.model = result.model ?? model ?? step.model;
-
-		const moved = (await gitTouched(ctx, guard)) ?? (await checkoutMoved(ctx, job, before));
-		if (moved) {
-			step.status = 'pending';
-			return stopForHuman(ctx, job, `${moved.text} (step ${step.id}, ${provider.id})`, { code: moved.code, step: step.id });
-		}
-
-		if (hitQuota(provider, result, (await g.changedFiles(ctx.cwd)).length > 0)) {
-			discardUsage(job, result);
-			await discard(ctx, job, `step-${step.id}`);
-			step.status = 'pending';
-			blockForQuota(ctx, job, provider, result, `step ${step.id}`);
-			save(ctx, job);
-			continue;
-		}
-
-		const changed = await g.changedFiles(ctx.cwd);
-		const denied = changed.filter((f) => isDenied(f, ctx.project.deny));
-		if (denied.length) {
-			discardUsage(job, result);
-			await discard(ctx, job, `step-${step.id}`);
-			step.status = 'pending';
-			return stopForHuman(ctx, job, `step ${step.id} touched denied files (${denied.join(', ')}); changes discarded`, { code: 'denied_files', step: step.id });
-		}
-
+		let result = await callProvider(ctx, job, provider, packet);
+		// Todas as chamadas desta tentativa: se ela for descartada, o uso de todas conta como descartado.
+		const results = [result];
+		let fixed = false;
 		let failure: Failure | undefined;
-		if (result.error || result.exitCode !== 0) {
-			if (result.hitTurnLimit) {
-				const next = stepTurns(route, { ...step, turnLimitHits: (step.turnLimitHits ?? 0) + 1 });
-				failure = {
-					code: 'max_turns',
-					text: `worker failed: ${firstLine(result)} (it used all ${packet.maxTurns} turns; ${next > packet.maxTurns ? `the next attempt gets ${next}` : 'that is the ceiling: split the step or try the other model'})`,
-					retry: `you ran out of turns (${packet.maxTurns}) before finishing. Read only what this step needs and edit directly.`,
-				};
-			} else {
-				failure = { code: 'worker_failed', text: `worker failed: ${firstLine(result)}` };
+		let changed: string[] = [];
+		for (;;) {
+			// Só o Claude conta turnos de ferramenta; com o Codex, um número velho do Claude ficaria no card.
+			step.turns = provider.id === 'claude' && results.some((r) => r.turns !== undefined) ? results.reduce((n, r) => n + (r.turns ?? 0), 0) : undefined;
+			step.model = result.model ?? model ?? step.model;
+
+			const moved = (await gitTouched(ctx, guard)) ?? (await checkoutMoved(ctx, job, before));
+			if (moved) {
+				step.status = 'pending';
+				return stopForHuman(ctx, job, `${moved.text} (step ${step.id}, ${provider.id})`, { code: moved.code, step: step.id });
 			}
-		} else if (!changed.length) failure = { code: 'no_change', text: 'worker changed no files' };
-		else {
-			const outside = step.files.length ? changed.filter((f) => !isAllowed(f, step.files)) : [];
-			if (outside.length) failure = { code: 'outside_files', text: `changed files outside the step: ${outside.join(', ')}` };
+
+			// Na correção, a árvore já tinha as edições da primeira chamada: só a resposta dela diz se houve entrega.
+			const usable = fixed ? !result.error && result.exitCode === 0 : (await g.changedFiles(ctx.cwd)).length > 0;
+			if (hitQuota(provider, result, usable)) {
+				for (const r of results) discardUsage(job, r);
+				await discard(ctx, job, `step-${step.id}`);
+				step.status = 'pending';
+				blockForQuota(ctx, job, provider, result, `step ${step.id}`);
+				save(ctx, job);
+				continue steps;
+			}
+
+			changed = await g.changedFiles(ctx.cwd);
+			const denied = changed.filter((f) => isDenied(f, ctx.project.deny));
+			if (denied.length) {
+				for (const r of results) discardUsage(job, r);
+				await discard(ctx, job, `step-${step.id}`);
+				step.status = 'pending';
+				return stopForHuman(ctx, job, `step ${step.id} touched denied files (${denied.join(', ')}); changes discarded`, { code: 'denied_files', step: step.id });
+			}
+
+			failure = undefined;
+			const callTurns = fixed ? input.maxTurns : packet.maxTurns;
+			if (result.error || result.exitCode !== 0) {
+				if (result.hitTurnLimit) {
+					const next = stepTurns(route, { ...step, turnLimitHits: (step.turnLimitHits ?? 0) + 1 }, cal);
+					failure = {
+						code: 'max_turns',
+						text: `worker failed: ${firstLine(result)} (it used all ${callTurns} turns; ${next > callTurns ? `the next attempt gets ${next}` : 'that is the ceiling: split the step or try the other model'})`,
+						retry: `you ran out of turns (${callTurns}) before finishing. Read only what this step needs and edit directly.`,
+					};
+				} else {
+					failure = { code: 'worker_failed', text: `worker failed: ${firstLine(result)}` };
+				}
+			} else if (!changed.length) failure = { code: 'no_change', text: 'worker changed no files' };
 			else {
-				const check = await shortCheck(ctx);
-				if (check) failure = { code: 'check_failed', text: check };
+				// Arquivo fora do passo volta ao que era (com cópia), e o resto do trabalho segue: descartar tudo e
+				// refazer o passo daria, na melhor hipótese, o mesmo resultado pelo dobro da cota.
+				const outside = step.files.length ? changed.filter((f) => !isAllowed(f, step.files)) : [];
+				if (outside.length) {
+					const saved = backupFiles(ctx, job, `outside-${step.id}`, outside);
+					await g.revertFiles(ctx.cwd, outside);
+					note(ctx, job, `step ${step.id}: reverted the changes outside the step (${outside.join(', ')})${saved.dir ? `; a copy is in ${saved.dir}/` : ''}`);
+					if (saved.skipped.length) note(ctx, job, `discarded without a copy: ${saved.skipped.slice(0, 20).join(', ')}${saved.skipped.length > 20 ? ', …' : ''}`);
+					changed = await g.changedFiles(ctx.cwd);
+				}
+				if (!changed.length) failure = { code: 'outside_files', text: `changed only files outside the step: ${outside.join(', ')}` };
 				else {
-					const extra = (await g.changedFiles(ctx.cwd)).filter((f) => !changed.includes(f));
-					if (!(await g.changedFiles(ctx.cwd)).length) {
-						// A checagem (um formatador) desfez o que o worker mudou: nada a commitar.
-						failure = { code: 'no_change', text: 'worker changed no files (the short check undid the change)' };
-					} else if (extra.length) {
-						// Sem isso, o que a checagem gera entraria como mudança do passo seguinte, ou no commit dele.
-						discardUsage(job, result);
-						await discard(ctx, job, `step-${step.id}`);
-						step.status = 'pending';
-						return stopForHuman(ctx, job, `the short check leaves files behind (${extra.join(', ')}); add them to .gitignore (or .git/info/exclude), then resume; the changes of step ${step.id} were discarded`, { code: 'test_dirty', step: step.id });
+					const check = await shortCheck(ctx);
+					if (check) failure = { code: 'check_failed', text: check };
+					else {
+						const extra = (await g.changedFiles(ctx.cwd)).filter((f) => !changed.includes(f));
+						if (!(await g.changedFiles(ctx.cwd)).length) {
+							// A checagem (um formatador) desfez o que o worker mudou: nada a commitar.
+							failure = { code: 'no_change', text: 'worker changed no files (the short check undid the change)' };
+						} else if (extra.length) {
+							// Sem isso, o que a checagem gera entraria como mudança do passo seguinte, ou no commit dele.
+							for (const r of results) discardUsage(job, r);
+							await discard(ctx, job, `step-${step.id}`);
+							step.status = 'pending';
+							return stopForHuman(ctx, job, `the short check leaves files behind (${extra.join(', ')}); add them to .gitignore (or .git/info/exclude), then resume; the changes of step ${step.id} were discarded`, { code: 'test_dirty', step: step.id });
+						}
 					}
 				}
 			}
+
+			// Uma correção por tentativa, em cima do que já está na árvore. Só se ela também falhar a tentativa vai fora.
+			if (failure && !fixed && FIXABLE.has(failure.code) && (await g.changedFiles(ctx.cwd)).length) {
+				fixed = true;
+				note(ctx, job, `step ${step.id} on ${provider.id}: ${failure.text}; fixing the edits in place`);
+				const fixPacket = buildPacket({
+					...input,
+					fix: failure.code === 'max_turns' ? 'you ran out of turns before finishing it.' : failure.text,
+					diff: await g.workingDiff(ctx.cwd),
+				});
+				log(ctx, `Fixing step ${step.id} in place on ${provider.id} (${fixPacket.maxTurns} turns, ~${fixPacket.estimatedTokens} tokens)…`);
+				result = await callProvider(ctx, job, provider, fixPacket);
+				results.push(result);
+				continue;
+			}
+			break;
 		}
 
 		if (failure) {
-			discardUsage(job, result);
+			for (const r of results) discardUsage(job, r);
 			await discard(ctx, job, `step-${step.id}`);
 			step.status = 'pending';
 			step.attempts += 1;
-			if (failure.code === 'max_turns') step.turnLimitHits = (step.turnLimitHits ?? 0) + 1;
+			if (failure.code === 'max_turns') {
+				step.turnLimitHits = (step.turnLimitHits ?? 0) + 1;
+				// Precisava de mais do que teve: entra na calibração com um quarto a mais do que as chamadas da tentativa tiveram.
+				if (provider.id === 'claude') cal = learnTurns(ctx, route, step, Math.ceil((packet.maxTurns + (fixed ? input.maxTurns : 0)) * 1.25)) ?? cal;
+			}
 			retryNotes.set(step.id, failure.retry ?? failure.text);
 			step.lastFailure = failure.retry ?? failure.text;
 			note(ctx, job, `step ${step.id} failed on ${provider.id}: ${failure.text}`);
@@ -667,7 +726,8 @@ async function executeSteps(ctx: Context, job: Job): Promise<Outcome> {
 		const toCommit = (await g.changedFiles(ctx.cwd)).filter((f) => changed.includes(f));
 		step.commit = await g.commitFiles(ctx.cwd, toCommit, step.title, job.id, step.id, step.summary);
 		step.status = 'done';
-		note(ctx, job, `step ${step.id} committed ${step.commit.slice(0, 8)}${step.summary ? `: ${step.summary}` : ''}`);
+		if (provider.id === 'claude' && step.turns) cal = learnTurns(ctx, route, step, step.turns) ?? cal;
+		note(ctx, job, `step ${step.id} committed ${step.commit.slice(0, 8)}${fixed ? ' after fixing in place' : ''}${step.summary ? `: ${step.summary}` : ''}`);
 		save(ctx, job);
 	}
 }

@@ -131,9 +131,10 @@ test('a step that runs out of turns gets twice the turns, and the hit is kept ac
 	const cwd = makeRepo();
 	const plan = planJson([step('1', ['a.txt'], { confidence: 0.5 })]);
 	let n = 0;
+	// Quatro chamadas sem turnos: cada tentativa é a chamada e a correção no lugar, que também acaba sem turnos.
 	const claude = new FakeProvider({
 		id: 'claude',
-		script: (p) => (p.kind === 'plan' ? { output: plan } : ++n <= 2 ? { hitTurnLimit: true, files: { 'a.txt': 'half' }, usage: { inputTokens: 100, outputTokens: 10 } } : { files: { 'a.txt': 'A' } }),
+		script: (p) => (p.kind === 'plan' ? { output: plan } : ++n <= 4 ? { hitTurnLimit: true, files: { 'a.txt': 'half' }, usage: { inputTokens: 100, outputTokens: 10 } } : { files: { 'a.txt': 'A' } }),
 	});
 	const ctx = context(cwd, [claude], project(['a.txt=A']));
 
@@ -142,20 +143,45 @@ test('a step that runs out of turns gets twice the turns, and the hit is kept ac
 	assert.equal(stopped.reasonCode, 'max_turns');
 	assert.equal(stopped.reasonStep, '1');
 	assert.match(stopped.reason ?? '', /it used all 20 turns; the next attempt gets 40/);
-	assert.match(stepCalls(claude)[1].prompt, /Previous attempt failed: you ran out of turns \(10\) before finishing/);
-	assert.equal(stopped.budget.discardedInputTokens, 200, 'both attempts went to waste');
+	assert.match(stepCalls(claude)[1].prompt, /the step is not done: you ran out of turns before finishing it/);
+	assert.match(stepCalls(claude)[2].prompt, /Previous attempt failed: you ran out of turns \(10\) before finishing/);
+	assert.equal(stopped.budget.discardedInputTokens, 400, 'both attempts, with their fixes, went to waste');
 	assert.equal(read(cwd, 'a.txt'), null, 'the half edit was discarded');
 
 	const job = await resumeJob(ctx, stopped.id);
 	assert.equal(job.state, 'passed', job.reason);
-	assert.deepEqual(stepCalls(claude).map((c) => c.maxTurns), [10, 20, 40]);
+	assert.deepEqual(stepCalls(claude).map((c) => c.maxTurns), [10, 10, 20, 20, 40]);
 	assert.equal(job.steps[0].turnLimitHits, 2);
+});
+
+test('a step out of turns with edits in the tree is finished in place, without starting over', async () => {
+	const cwd = makeRepo();
+	const plan = planJson([step('1', ['a.txt'], { confidence: 0.5 })]);
+	let n = 0;
+	const claude = new FakeProvider({
+		id: 'claude',
+		script: (p) => (p.kind === 'plan' ? { output: plan } : ++n === 1 ? { hitTurnLimit: true, turns: 11, files: { 'a.txt': 'half' } } : { turns: 3, files: { 'a.txt': 'A' } }),
+	});
+	const ctx = context(cwd, [claude], project(['a.txt=A']));
+
+	const job = await runJob(ctx, await createJob(ctx, 'x'));
+	assert.equal(job.state, 'passed', job.reason);
+	const calls = stepCalls(claude);
+	assert.equal(calls.length, 2);
+	assert.match(calls[1].prompt, /Uncommitted edits of this step:[\s\S]*\+half/);
+	assert.deepEqual(calls.map((c) => c.maxTurns), [10, 10], 'the fix gets the turns of the step, not twice them');
+	assert.equal(job.steps[0].attempts, 0);
+	assert.equal(job.steps[0].turnLimitHits, undefined, 'the attempt did not fail');
+	assert.equal(job.steps[0].turns, 14, 'the turns of both calls');
+	assert.equal(job.budget.discardedInputTokens, undefined);
+	const cal = JSON.parse(fs.readFileSync(ctx.calibrationPath as string, 'utf8')) as { turns: Record<string, number[]> };
+	assert.deepEqual(cal.turns.full, [14], 'what the step really took goes to the calibration');
 });
 
 test('turns grow with the files of the step and its references, and never pass the ceiling', () => {
 	const files = (n: number) => Array.from({ length: n }, (_, i) => `f${i}.ts`);
-	assert.equal(stepTurns('cheap', { files: files(1) }), 4);
-	assert.equal(stepTurns('cheap', { files: files(3) }), 6);
+	assert.equal(stepTurns('cheap', { files: files(1) }), 6);
+	assert.equal(stepTurns('cheap', { files: files(3) }), 8);
 	assert.equal(stepTurns('full', { files: files(6) }), 18);
 	assert.equal(stepTurns('full', { files: files(2), context: files(4) }), 14);
 	assert.equal(stepTurns('full', { files: files(2), context: files(9) }), 15, 'references add at most five');
@@ -269,12 +295,13 @@ test('what is discarded is copied first, so a file saved by the person during a 
 	const ctx = context(cwd, [claude], project(['a.txt=A']));
 	const job = await runJob(ctx, await createJob(ctx, 'x'));
 	assert.equal(job.state, 'passed', job.reason);
-	assert.equal(read(cwd, 'notes.txt'), null, 'the tree went back to the commit');
+	assert.equal(read(cwd, 'notes.txt'), null, 'the file outside the step went back to the commit');
+	assert.equal(stepCalls(claude).length, 1, 'the work inside the step was kept');
 	const runs = path.join(cwd, '.orquestra', 'jobs', `${job.id}.runs`);
 	const [copy] = fs.readdirSync(runs).filter((d) => d.startsWith('discarded-'));
-	assert.match(copy, /^discarded-\d{3}-step-1$/);
+	assert.match(copy, /^discarded-\d{3}-outside-1$/);
 	assert.equal(fs.readFileSync(path.join(runs, copy, 'notes.txt'), 'utf8'), 'mine');
-	assert.equal(fs.readFileSync(path.join(runs, copy, 'a.txt'), 'utf8'), 'A');
+	assert.equal(fs.existsSync(path.join(runs, copy, 'a.txt')), false, 'only what was reverted is copied');
 
 	const cwd2 = makeRepo();
 	const sneaky = new FakeProvider({ id: 'claude', script: (p) => (p.kind === 'plan' ? { output: plan } : { files: { 'a.txt': 'A', 'conf/.env': 'SECRET=1' } }) });

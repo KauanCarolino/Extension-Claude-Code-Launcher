@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { buildPacket, CAPS, estimateTokens, tailLines } from '../src/budget';
-import { bandIsDemoted, bandKey, isConfident, recordOutcome, type Calibration } from '../src/calibrate';
+import { bandIsDemoted, bandKey, isConfident, learnedTurns, recordOutcome, recordTurns, TURN_SAMPLES, type Calibration } from '../src/calibrate';
 import { newJob, slugify, transition, wallMs } from '../src/job';
 import { commitMessage, SUBJECT_MAX } from '../src/git';
 import { parsePlan } from '../src/plan';
@@ -9,7 +9,7 @@ import { DEFAULT_DENY, isAllowed, isDenied, parseProject } from '../src/project'
 import { FakeProvider } from '../src/providers/fake';
 import { PendingProvider } from '../src/providers/pending';
 import { loadQuotaFixtures, matchesQuotaFixtures, quotaFixture } from '../src/providers/quota';
-import { choosePath, pickProvider } from '../src/router';
+import { baseTurns, choosePath, MAX_TURNS, pickProvider, stepTurns } from '../src/router';
 import { formatStatus } from '../src/status';
 import { step } from './helpers';
 
@@ -48,8 +48,33 @@ test('router: cheap path only for confident, low-risk, small steps', () => {
 	assert.equal(choosePath(step('1', []), cal), 'full');
 	for (let i = 0; i < 8; i++) recordOutcome(cal, [0.9], false);
 	assert.equal(choosePath(step('1', ['a']), cal), 'full', 'a demoted band loses the cheap path');
-	assert.equal(CAPS.cheap.maxTurns, 4);
+	assert.equal(CAPS.cheap.maxTurns, 6);
 	assert.equal(CAPS.full.maxTurns, 10);
+});
+
+test('router: the base turns of a path follow what real steps took, never below the fixed cap', () => {
+	const cal = empty();
+	for (let i = 0; i < 7; i++) recordTurns(cal, 'cheap', 12);
+	assert.equal(learnedTurns(cal, 'cheap'), undefined, 'fewer than eight samples teach nothing');
+	assert.equal(baseTurns('cheap', cal), CAPS.cheap.maxTurns);
+	recordTurns(cal, 'cheap', 12);
+	assert.equal(learnedTurns(cal, 'cheap'), 12);
+	assert.equal(stepTurns('cheap', { files: ['a', 'b', 'c'] }, cal), 14, 'the learned base plus the size of the step');
+
+	const low = empty();
+	for (let i = 0; i < 10; i++) recordTurns(low, 'full', 2);
+	assert.equal(baseTurns('full', low), CAPS.full.maxTurns, 'quick steps never shrink the cap');
+
+	const spread = empty();
+	for (const n of [3, 4, 4, 5, 5, 5, 6, 6, 9, 30]) recordTurns(spread, 'full', n);
+	assert.equal(learnedTurns(spread, 'full'), 9, 'the 90th percentile: one slow outlier does not set the cap');
+
+	const capped = empty();
+	for (let i = 0; i < 60; i++) recordTurns(capped, 'full', 99);
+	assert.equal(capped.turns?.full?.length, TURN_SAMPLES);
+	assert.equal(baseTurns('full', capped), MAX_TURNS);
+	assert.equal(learnedTurns({ version: 1, bands: {}, turns: { full: 'junk' as unknown as number[] } }, 'full'), undefined, 'a broken file teaches nothing');
+	assert.equal(learnedTurns(cal, 'plan'), undefined, 'only the step paths learn');
 });
 
 test('router: skips a model with quota and one that is unavailable', async () => {

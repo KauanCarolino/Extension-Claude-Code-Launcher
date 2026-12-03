@@ -258,19 +258,34 @@ test('a worker that touches a denied file or commits by itself is stopped and no
 	assert.match(job2.reason ?? '', /did not create/);
 });
 
-test('files outside the step are a task failure, not a commit', async () => {
+test('files outside the step are reverted, never committed, and the rest of the step is kept', async () => {
 	const cwd = makeRepo();
 	const plan = planJson([step('1', ['a.txt'])]);
-	let n = 0;
 	const claude = new FakeProvider({
 		id: 'claude',
-		script: (p) => (p.kind === 'plan' ? { output: plan } : ++n === 1 ? { files: { 'a.txt': 'A', 'other.txt': 'x' } } : { files: { 'a.txt': 'A' } }),
+		script: (p) => (p.kind === 'plan' ? { output: plan } : { files: { 'a.txt': 'A', 'other.txt': 'x', 'README.md': 'changed' } }),
 	});
 	const ctx = context(cwd, [claude], project(['a.txt=A']));
 	const job = await runJob(ctx, await createJob(ctx, 'x'));
 	assert.equal(job.state, 'passed', job.reason);
-	assert.equal(read(cwd, 'other.txt'), null);
-	assert.match(stepCalls(claude)[1].prompt, /outside the step: other\.txt/);
+	assert.equal(stepCalls(claude).length, 1, 'no second call for what the orchestrator can undo itself');
+	assert.equal(read(cwd, 'other.txt'), null, 'a new file outside the step is removed');
+	assert.equal(read(cwd, 'README.md'), 'test repo\n', 'a tracked file outside the step is back to the commit');
+	assert.deepEqual(git(cwd, 'show', '--name-only', '--format=', 'HEAD').split('\n'), ['a.txt']);
+	assert.ok(job.events.some((e) => /step 1: reverted the changes outside the step \(other\.txt, README\.md\)|step 1: reverted the changes outside the step \(README\.md, other\.txt\)/.test(e.note ?? '')));
+
+	// Só arquivos fora do passo: depois de revertê-los não sobra nada, e a tentativa falha com o motivo.
+	const cwd2 = makeRepo();
+	let n = 0;
+	const stray = new FakeProvider({
+		id: 'claude',
+		script: (p) => (p.kind === 'plan' ? { output: plan } : ++n === 1 ? { files: { 'other.txt': 'x' } } : { files: { 'a.txt': 'A' } }),
+	});
+	const ctx2 = context(cwd2, [stray], project(['a.txt=A']));
+	const second = await runJob(ctx2, await createJob(ctx2, 'x'));
+	assert.equal(second.state, 'passed', second.reason);
+	assert.equal(read(cwd2, 'other.txt'), null);
+	assert.match(stepCalls(stray)[1].prompt, /Previous attempt failed: changed only files outside the step: other\.txt/);
 });
 
 test('two runs of the same job cannot hold the lock at once', () => {

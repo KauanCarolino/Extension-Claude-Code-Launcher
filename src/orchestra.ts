@@ -371,12 +371,12 @@ export function stopHint(job: JobView): string | undefined {
 				: t('O passo {0} acabou no teto de turnos. Retomar dá o dobro de turnos; também dá para tentar com o outro modelo.', step);
 		case 'no_change': return skip ? t('O modelo não mudou nenhum arquivo no passo {0}. Se não havia nada a mudar, pule o passo.', step)
 			: t('O modelo não mudou nenhum arquivo no passo {0}. Se não havia nada a mudar, arquive a tarefa: ele é o único passo que sobrou no plano.', step);
-		case 'outside_files': return step ? t('O passo {0} mudou arquivos fora da lista dele. As mudanças foram descartadas, com uma cópia em .orquestra/jobs.', step)
+		case 'outside_files': return step ? t('O passo {0} só mudou arquivos fora da lista dele. Eles foram revertidos, com uma cópia em .orquestra/jobs.', step)
 			: t('Um reparo mudou arquivos fora do plano. As mudanças foram descartadas, com uma cópia em .orquestra/jobs.');
 		case 'denied_files': return step ? t('O passo {0} tocou arquivos protegidos pela deny list. As mudanças foram descartadas.', step)
 			: t('Um reparo tocou arquivos protegidos pela deny list. As mudanças foram descartadas.');
 		case 'git_touched': return t('O modelo mexeu na configuração ou nos hooks do git enquanto trabalhava. Nada foi descartado: confira o .git/config e os hooks antes de rodar qualquer comando git neste repositório. Depois, retome pelo terminal com orquestra resume.');
-		case 'check_failed': return t('A checagem curta falhou depois do passo {0}. As mudanças foram descartadas.', step);
+		case 'check_failed': return t('A checagem curta ainda falhou depois do passo {0} e da correção no lugar. As mudanças foram descartadas.', step);
 		case 'worker_failed': return t('O modelo falhou no passo {0}.', step);
 		case 'foreign_commit': return t('Apareceu no branch da tarefa um commit que o orquestrador não criou. Revise o branch antes de retomar.');
 		case 'checkout_changed': return t('O checkout mudou de branch enquanto o modelo trabalhava. Nada foi descartado: confira a árvore, volte ao branch da tarefa e retome.');
