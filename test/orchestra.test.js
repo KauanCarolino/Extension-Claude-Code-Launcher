@@ -65,7 +65,8 @@ test('cli lookup on Windows: a .cmd in the setting runs the script behind the np
 });
 
 test('repository root: the first folder up with .git, as git finds it; the folder itself without one', () => {
-	const exists = (dirs) => (file) => dirs.some((d) => file === path.join(d, '.git'));
+	// repoRootOf resolve o caminho: no Windows, '/r' vira 'C:\r', então os diretórios do teste também são resolvidos.
+	const exists = (dirs) => (file) => dirs.some((d) => file === path.join(path.resolve(d), '.git'));
 	assert.equal(o.repoRootOf(path.join('/r', 'packages', 'app'), exists(['/r'])), path.resolve('/r'));
 	assert.equal(o.repoRootOf(path.join('/r', 'sub'), exists(['/r', path.join('/r', 'sub')])), path.resolve('/r/sub'), 'a submodule has its own .git');
 	assert.equal(o.repoRootOf('/nowhere/x', exists([])), path.resolve('/nowhere/x'));
