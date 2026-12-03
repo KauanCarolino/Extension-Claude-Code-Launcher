@@ -623,7 +623,7 @@
     "watch": "node scripts/build.cjs --watch",
     "test": "npm run compile && node --test \"test/*.test.js\"",
     "vscode:prepublish": "npm run compile",
-    "package": "vsce package",
+    "package": "node scripts/package-vsix.cjs",
     "verify:package": "node scripts/verify-package.cjs",
     "test:package": "node --test test/package/*.test.cjs",
     "test:host": "node scripts/test-host.cjs",

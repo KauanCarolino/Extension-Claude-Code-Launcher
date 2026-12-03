@@ -307,14 +307,30 @@ export class OrchestraController implements vscode.Disposable {
 		const cli = await this.findCli();
 		const running = this.running;
 		const ready = this.readyProviders();
+		let project: Record<string, unknown> | null = null;
+		let projectError: string | null = null;
+		if (folder) {
+			try {
+				const file = path.join(folder.root, '.orquestra', 'project.json');
+				project = JSON.parse(fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : projectTemplate(undefined)) as Record<string, unknown>;
+				if (!project || typeof project !== 'object' || Array.isArray(project)) { throw new Error('project.json must be an object'); }
+			} catch (error) { projectError = error instanceof Error ? error.message : String(error); }
+		}
 		this.postToView({
 			type: 'orchestra',
 			folders: folders.map((f) => f.name),
 			folderIndex: folders.length ? Math.min(this.folderIndex, folders.length - 1) : 0,
 			hasFolder: !!folder,
 			hasProject: folder ? fs.existsSync(path.join(folder.root, '.orquestra', 'project.json')) : false,
+			project: project ? {
+				models: project.models && typeof project.models === 'object' ? project.models : {},
+				defaultProvider: project.defaultProvider === 'codex' ? 'codex' : 'claude',
+				modelTimeoutSec: project.modelTimeoutSec ?? 1800,
+				maxRepairCycles: project.maxRepairCycles ?? 2,
+			} : null,
+			projectError,
 			cli: cli ? { found: true, source: cli.source } : { found: false },
-			providers: this.providers ?? null,
+			providers: this.providers ? { ...this.providers, defaultProvider: project?.defaultProvider === 'codex' ? 'codex' : 'claude' } : null,
 			checkingProviders: this.checkingProviders,
 			running: running ? { label: running.label, kind: running.kind, jobId: running.jobId, startedAt: running.startedAt, log: running.log.slice(-LOG_LINES), stopping: running.stopping } : null,
 			lastError: this.lastError ?? null,
@@ -433,7 +449,8 @@ export class OrchestraController implements vscode.Disposable {
 					return;
 				}
 				case 'orchestra.log': this.output.show(true); return;
-				case 'orchestra.createProject': await this.createProject(); return;
+				case 'orchestra.createProject': if (!this.running) { await this.createProject(); } return;
+				case 'orchestra.saveProject': if (!this.running && text) { await this.saveProject(text); } return;
 				case 'orchestra.settings': await vscode.commands.executeCommand('workbench.action.openSettings', SETTING); return;
 			}
 		} catch (error) {
@@ -465,6 +482,45 @@ export class OrchestraController implements vscode.Disposable {
 			await fs.promises.writeFile(file, projectTemplate(pkg), { flag: 'wx' });
 		}
 		await vscode.window.showTextDocument(vscode.Uri.file(file));
+		this.schedulePost(0);
+	}
+
+	/** Atualiza apenas as opções expostas na aba; preserva teste, branch, regras e opções de PR. */
+	private async saveProject(text: string): Promise<void> {
+		const folder = this.folder();
+		if (!folder) { return; }
+		const input = JSON.parse(text) as Record<string, unknown>;
+		if (!input || typeof input !== 'object' || Array.isArray(input)) { throw new Error('Invalid project settings'); }
+		const models = input.models as Record<string, unknown>;
+		if (!models || typeof models !== 'object' || Array.isArray(models)) { throw new Error('Invalid models'); }
+		const routes = ['plan', 'cheap', 'full', 'repair'];
+		const modelName = /^[A-Za-z0-9][A-Za-z0-9._:/[\]-]{0,99}$/;
+		const chosen: Record<string, Record<string, string>> = {};
+		for (const provider of ['claude', 'codex']) {
+			const byRoute = models[provider] as Record<string, unknown>;
+			if (!byRoute || typeof byRoute !== 'object' || Array.isArray(byRoute)) { throw new Error(`Invalid ${provider} models`); }
+			chosen[provider] = {};
+			for (const route of routes) {
+				const value = byRoute[route];
+				if (typeof value !== 'string' || (value && !modelName.test(value))) { throw new Error(`Invalid ${provider} model for ${route}`); }
+				if (value) { chosen[provider][route] = value; }
+			}
+		}
+		if (!['claude', 'codex'].includes(input.defaultProvider as string)) { throw new Error('Invalid default provider'); }
+		if (!Number.isInteger(input.modelTimeoutSec) || (input.modelTimeoutSec as number) < 1 || (input.modelTimeoutSec as number) > 86400) { throw new Error('Invalid model timeout'); }
+		if (!Number.isInteger(input.maxRepairCycles) || (input.maxRepairCycles as number) < 0 || (input.maxRepairCycles as number) > 2) { throw new Error('Invalid repair cycles'); }
+		const file = path.join(folder.root, '.orquestra', 'project.json');
+		const original = fs.existsSync(file) ? JSON.parse(await fs.promises.readFile(file, 'utf8')) as Record<string, unknown> : JSON.parse(projectTemplate(undefined)) as Record<string, unknown>;
+		if (!original || typeof original !== 'object' || Array.isArray(original)) { throw new Error('project.json must be an object'); }
+		const existingModels = original.models && typeof original.models === 'object' && !Array.isArray(original.models) ? original.models as Record<string, unknown> : {};
+		const nextModels = { ...existingModels };
+		for (const [provider, byRoute] of Object.entries(chosen)) {
+			if (Object.keys(byRoute).length) { nextModels[provider] = byRoute; } else { delete nextModels[provider]; }
+		}
+		const next = { ...original, defaultProvider: input.defaultProvider, modelTimeoutSec: input.modelTimeoutSec,
+			maxRepairCycles: input.maxRepairCycles, models: nextModels };
+		await fs.promises.mkdir(path.dirname(file), { recursive: true });
+		await fs.promises.writeFile(file, `${JSON.stringify(next, null, 2)}\n`, 'utf8');
 		this.schedulePost(0);
 	}
 }

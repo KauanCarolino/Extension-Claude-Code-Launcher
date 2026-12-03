@@ -1,5 +1,7 @@
 /* Aba do orquestrador dentro da view do launcher. Prefixo oq- evita colisão com home.css e skills.css. */
 .oq { display: flex; flex-direction: column; gap: 10px; }
+.oq[hidden] { display: none; }
+.oq button[aria-pressed="true"] { background: var(--surface-strong); color: var(--accent); }
 .oq-field { display: flex; align-items: center; gap: 6px; }
 .oq-label { font-size: var(--text-sm); color: var(--muted); }
 .oq-select { flex: none; min-width: 0; padding: 4px 6px; color: var(--vscode-dropdown-foreground); background: var(--vscode-dropdown-background); border: 1px solid var(--vscode-dropdown-border, var(--border-subtle)); border-radius: var(--radius); font: inherit; font-size: var(--text-sm); }
@@ -14,13 +16,23 @@
 .oq-chip.off { color: var(--muted); }
 .oq-chip.off .oq-dot { background: var(--del-fg, var(--vscode-testing-iconFailed)); }
 
-.oq-hint, .oq-error { display: flex; align-items: center; gap: 6px; padding: 6px 8px; border-radius: var(--radius); font-size: var(--text-sm); background: var(--surface-strong); }
-.oq-hint > span:nth-child(2), .oq-error > span:nth-child(2) { flex: 1; min-width: 0; }
+.oq-error { display: flex; align-items: center; gap: 6px; padding: 6px 8px; border-radius: var(--radius); font-size: var(--text-sm); background: var(--surface-strong); }
+.oq-error > span:nth-child(2) { flex: 1; min-width: 0; }
 .oq-error { color: var(--del-fg, var(--vscode-errorForeground)); }
 
 .oq-form { display: flex; flex-direction: column; gap: 6px; }
+.oq-config-field { display: flex; flex-direction: column; gap: 3px; }
+.oq-config-field .oq-select { width: 100%; }
 .oq-request { width: 100%; box-sizing: border-box; min-height: 64px; resize: vertical; padding: 6px 8px; color: var(--vscode-input-foreground); background: var(--vscode-input-background); border: 1px solid var(--vscode-input-border, var(--border-subtle)); border-radius: var(--radius); font: inherit; }
 .oq-request:focus { border-color: var(--focus); outline: none; }
+/* Depois de .oq-request e mais específico: campo de uma linha, da altura dos selects. */
+.oq-request.oq-config-input { min-height: 0; height: 28px; padding: 4px 6px; resize: none; font-size: var(--text-sm); }
+.oq-request.oq-config-input[aria-invalid="true"] { border-color: var(--vscode-inputValidation-errorBorder, var(--del-fg, var(--vscode-errorForeground))); }
+.oq-config-group { display: flex; flex-direction: column; gap: 6px; padding-top: 8px; border-top: 1px solid var(--border-subtle); }
+.oq-config-group > .oq-form[hidden] { display: none; }
+.oq-tabs { display: flex; gap: 4px; }
+.oq-field-error { font-size: var(--text-xs); color: var(--del-fg, var(--vscode-errorForeground)); }
+.oq-field-error[hidden], .oq-form-actions > button[hidden] { display: none; }
 .oq-options { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .oq-check { display: inline-flex; align-items: center; gap: 4px; font-size: var(--text-sm); cursor: pointer; }
 .oq-form-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }

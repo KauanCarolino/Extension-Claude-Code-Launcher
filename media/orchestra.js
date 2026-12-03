@@ -159,35 +159,337 @@
 			}
 		}
 		if (JSON.stringify(wait) !== before) { setPending(wait); }
+		const busy = !!state.running;
+		if (state.folders.length > 1) { wrap.append(folderPicker(state, send, busy)); }
+		const nav = el('div', 'oq-form-actions');
+		const tasks = el('div', 'oq');
+		const config = configuration(state, send, busy);
+		const tasksButton = btn('btn-ghost btn-sm', 'list-unordered', t('Tarefas'), () => select(false));
+		const configButton = btn('btn-ghost btn-sm', 'gear', t('Configurações do orquestrador'), () => select(true));
+		tasksButton.setAttribute('aria-controls', 'oq-tasks');
+		configButton.setAttribute('aria-controls', 'oq-config');
+		tasks.id = 'oq-tasks';
+		config.id = 'oq-config';
+		function select(showConfig) {
+			tasks.hidden = showConfig;
+			config.hidden = !showConfig;
+			tasksButton.setAttribute('aria-pressed', String(!showConfig));
+			configButton.setAttribute('aria-pressed', String(showConfig));
+			memo.set('showConfig', showConfig ? true : undefined);
+		}
+		nav.append(tasksButton, configButton);
+		wrap.append(nav, tasks, config);
+		select(memo.get('showConfig') === true);
 		if (!state.hasFolder) {
-			wrap.append(emptyState('folder', t('Abra uma pasta'), t('O orquestrador trabalha num repositório git aberto no editor.')));
+			tasks.append(emptyState('folder', t('Abra uma pasta'), t('O orquestrador trabalha num repositório git aberto no editor.')));
 			return;
 		}
 		if (!state.cli.found) {
 			const box = emptyState('rocket', t('CLI orquestra não encontrada'),
 				t('A CLI vem com a extensão. Se ela não aparece, confira o caminho na configuração (ele precisa existir) ou deixe-a vazia; em desenvolvimento, rode npm run compile.'));
 			box.append(btn('btn-secondary', 'gear', t('Abrir configuração'), () => send('orchestra.settings')));
-			wrap.append(box);
+			tasks.append(box);
 			return;
 		}
-		const busy = !!state.running;
-		if (state.folders.length > 1) { wrap.append(folderPicker(state, send, busy)); }
-		wrap.append(providerBar(state, send));
-		if (!state.hasProject) {
-			const hint = el('div', 'oq-hint');
-			hint.append(icon('info'), el('span', null, t('Sem .orquestra/project.json: o teste usado é npm test, na branch base main.')));
-			hint.append(btn('btn-ghost btn-sm', null, t('Criar'), () => send('orchestra.createProject')));
-			wrap.append(hint);
-		}
-		wrap.append(requestForm(state, send, busy));
-		if (state.running) { wrap.append(runningBox(state.running, send)); }
+		tasks.append(providerBar(state, send), requestForm(state, send, busy));
+		if (state.running) { tasks.append(runningBox(state.running, send)); }
 		if (state.lastError && !state.running) {
 			const err = el('div', 'oq-error');
 			err.append(icon('error'), el('span', null, state.lastError));
-			wrap.append(err);
+			tasks.append(err);
 		}
-		wrap.append(jobList(state, send, busy));
+		tasks.append(jobList(state, send, busy));
 	};
+
+	const MODEL_ROUTES = [
+		['plan', t('Planejamento'), t('Modelo que cria e ajusta o plano')],
+		['cheap', t('Passos curtos'), t('Tarefas simples de baixo risco')],
+		['full', t('Passos completos'), t('Tarefas maiores ou de maior risco')],
+		['repair', t('Reparos'), t('Correções após falhas nos testes')],
+	];
+	const PROVIDER_IDS = ['claude', 'codex'];
+	const PROVIDER_NAMES = { claude: 'Claude', codex: 'Codex' };
+	const CLAUDE_TIERS = [['haiku', 'Haiku'], ['sonnet', 'Sonnet'], ['opus', 'Opus']];
+	/** O mesmo formato que a CLI aceita em `models` (orchestrator/src/project.ts). */
+	const MODEL_NAME = /^[A-Za-z0-9][A-Za-z0-9._:/[\]-]{0,99}$/;
+	const MAX_TIMEOUT_SEC = 86400;
+	/** Aba de modelos aberta nas configurações; vazia segue o provedor padrão. */
+	let modelTab = '';
+
+	/** Valores do formulário, todos como texto e na mesma ordem: assim rascunho e arquivo se comparam com JSON. */
+	function formValues(source) {
+		const s = source && typeof source === 'object' ? source : {};
+		const routes = (models) => Object.fromEntries(MODEL_ROUTES.map(([key]) => [key, String((models && models[key]) || '').trim()]));
+		return {
+			claude: routes(s.claude), codex: routes(s.codex),
+			defaultProvider: s.defaultProvider === 'codex' ? 'codex' : 'claude',
+			modelTimeoutSec: String(s.modelTimeoutSec ?? 1800).trim(),
+			maxRepairCycles: String(s.maxRepairCycles ?? 2).trim(),
+		};
+	}
+
+	function projectValues(project) {
+		const models = project.models && typeof project.models === 'object' ? project.models : {};
+		return formValues({ claude: models.claude, codex: models.codex, defaultProvider: project.defaultProvider,
+			modelTimeoutSec: project.modelTimeoutSec, maxRepairCycles: project.maxRepairCycles });
+	}
+
+	function sameValues(a, b) { return JSON.stringify(formValues(a)) === JSON.stringify(formValues(b)); }
+
+	/** Erros por campo (`modelTimeoutSec`, `codex:plan`…), com as mesmas regras da extensão e da CLI. */
+	function fieldErrors(values) {
+		const errors = {};
+		const timeout = String(values.modelTimeoutSec).trim();
+		if (!/^\d+$/.test(timeout) || Number(timeout) < 1 || Number(timeout) > MAX_TIMEOUT_SEC) {
+			errors.modelTimeoutSec = t('Use um número inteiro de 1 a {0}.', String(MAX_TIMEOUT_SEC));
+		}
+		for (const id of PROVIDER_IDS) {
+			for (const [key] of MODEL_ROUTES) {
+				const name = String(values[id][key]).trim();
+				if (name && !MODEL_NAME.test(name)) { errors[id + ':' + key] = t('Nome de modelo inválido: use letras, números e . _ : / - [ ], sem espaços.'); }
+			}
+		}
+		return errors;
+	}
+
+	function configuration(state, send, busy) {
+		const panel = el('div', 'oq');
+		const project = el('section', 'oq-form');
+		project.append(el('h3', 'oq-questions-title', t('Projeto')));
+		if (state.hasFolder) {
+			if (state.projectError) { project.append(el('p', 'oq-error', state.projectError)); }
+			if (state.project) { project.append(projectSettings(state, send, busy, redraw)); }
+			const file = el('div', 'oq-config-group');
+			if (!state.hasProject) {
+				file.append(el('p', 'oq-tip', t('Sem .orquestra/project.json: o teste usado é npm test, na branch base main.')));
+			}
+			file.append(el('p', 'oq-tip', t('Testes, branch base, permissões e pull request ficam no arquivo do projeto.')));
+			const actions = el('div', 'oq-form-actions');
+			const label = state.hasProject ? t('Abrir configuração do projeto') : t('Criar configuração do projeto');
+			actions.append(btn('btn-secondary btn-sm', 'file-code', label, () => send('orchestra.createProject'), busy));
+			file.append(actions);
+			project.append(file);
+		} else {
+			project.append(el('p', 'oq-tip', t('Abra uma pasta para configurar o projeto.')));
+		}
+		const local = el('section', 'oq-form');
+		const actions = el('div', 'oq-form-actions');
+		actions.append(btn('btn-secondary btn-sm', 'gear', t('Abrir configuração'), () => send('orchestra.settings')));
+		local.append(el('h3', 'oq-questions-title', t('Caminho da CLI')),
+			el('p', 'oq-tip', t('Deixe o caminho vazio para usar a CLI incluída na extensão.')), actions);
+		panel.append(project, local);
+		/** Descartar volta ao arquivo: o painel é refeito no lugar, sem esperar um estado novo da extensão. */
+		function redraw() {
+			const fresh = configuration(state, send, busy);
+			fresh.id = panel.id;
+			fresh.hidden = panel.hidden;
+			panel.replaceWith(fresh);
+		}
+		return panel;
+	}
+
+	/**
+	 * Provedor, modelos por etapa e limites, gravados em `.orquestra/project.json` pela extensão. O rascunho fica na
+	 * memória da página até o arquivo trazer os mesmos valores; "Salvar" só liga com mudança e sem campo inválido.
+	 */
+	function projectSettings(state, send, busy, redraw) {
+		const box = el('div', 'oq-form');
+		const draftKey = 'projectDraft:' + state.folderIndex;
+		const savingKey = 'projectSaving:' + state.folderIndex;
+		const savedKey = 'projectSavedAt:' + state.folderIndex;
+		const current = projectValues(state.project);
+		const saving = memo.get(savingKey);
+		if (saving && sameValues(saving, current)) {
+			// O arquivo voltou com o que foi enviado: a gravação deu certo.
+			memo.set(savingKey, undefined);
+			memo.set(savedKey, Date.now());
+		}
+		/** @type {any} */
+		let saved = memo.get(draftKey);
+		// Rascunho do formato antigo (sem modelos por provedor) ou igual ao arquivo: não há nada pendente.
+		if (saved && (typeof saved !== 'object' || typeof saved.claude !== 'object' || typeof saved.codex !== 'object' || sameValues(saved, current))) {
+			memo.set(draftKey, undefined); saved = undefined;
+		}
+		const values = saved ? formValues(saved) : formValues(current);
+		const savedAt = Number(memo.get(savedKey)) || 0;
+		const justSaved = Date.now() - savedAt < 60000;
+		if (savedAt && !justSaved) { memo.set(savedKey, undefined); }
+		if (!PROVIDER_IDS.includes(modelTab)) { modelTab = values.defaultProvider; }
+
+		const inputs = new Map();
+		const errorNodes = new Map();
+		function errorFor(key, input) {
+			const node = el('span', 'oq-field-error');
+			node.id = 'oq-error-' + key.replace(':', '-');
+			node.dataset.focusKey = node.id;
+			node.setAttribute('role', 'alert');
+			node.hidden = true;
+			input.setAttribute('aria-describedby', node.id);
+			inputs.set(key, input); errorNodes.set(key, node);
+			return node;
+		}
+		function changed() {
+			memo.set(draftKey, values);
+			memo.set(savedKey, undefined);
+			refresh();
+		}
+
+		// Provedor primeiro: ele decide quais modelos a pessoa está vendo logo abaixo.
+		const providerRow = el('label', 'oq-config-field');
+		providerRow.append(el('span', 'oq-questions-title', t('Provedor padrão')),
+			el('span', 'oq-tip', t('Usado nas tarefas que não escolhem outro provedor.')));
+		const providerSelect = el('select', 'oq-select');
+		for (const id of PROVIDER_IDS) {
+			const option = el('option', null, PROVIDER_NAMES[id]);
+			option.value = id; providerSelect.append(option);
+		}
+		providerSelect.value = values.defaultProvider;
+		providerSelect.dataset.focusKey = 'oq-defaultProvider';
+		providerSelect.disabled = busy;
+		providerSelect.addEventListener('change', () => {
+			values.defaultProvider = providerSelect.value;
+			showTab(values.defaultProvider);
+			changed();
+		});
+		providerRow.append(providerSelect);
+		box.append(providerRow);
+
+		const models = el('div', 'oq-config-group');
+		models.append(el('span', 'oq-questions-title', t('Modelos por etapa')),
+			el('p', 'oq-tip', t('Cada provedor tem os seus. Etapa sem modelo usa o padrão da CLI do provedor.')));
+		const tabs = el('div', 'oq-tabs');
+		tabs.setAttribute('role', 'group');
+		tabs.setAttribute('aria-label', t('Provedor dos modelos'));
+		const tabButtons = {};
+		const groups = {};
+		for (const id of PROVIDER_IDS) {
+			tabButtons[id] = btn('btn-ghost btn-sm', null, PROVIDER_NAMES[id], () => showTab(id));
+			tabButtons[id].dataset.focusKey = 'oq-model-tab-' + id;
+			tabs.append(tabButtons[id]);
+			groups[id] = el('div', 'oq-form');
+		}
+		models.append(tabs);
+		for (const [key, label, hint] of MODEL_ROUTES) {
+			// Claude: os níveis que o CLI entende. Um nome exato vindo do arquivo continua na lista até ser trocado.
+			const claudeRow = el('label', 'oq-config-field');
+			claudeRow.append(el('span', 'oq-questions-title', label), el('span', 'oq-tip', hint));
+			const modelSelect = el('select', 'oq-select');
+			for (const [model, name] of [['', t('Padrão da CLI')], ...CLAUDE_TIERS]) {
+				const option = el('option', null, name);
+				option.value = model; modelSelect.append(option);
+			}
+			if (values.claude[key] && !CLAUDE_TIERS.some(([tier]) => tier === values.claude[key])) {
+				const custom = el('option', null, values.claude[key]);
+				custom.value = values.claude[key]; modelSelect.append(custom);
+			}
+			modelSelect.value = values.claude[key];
+			modelSelect.dataset.focusKey = 'oq-model-' + key;
+			modelSelect.disabled = busy;
+			modelSelect.addEventListener('change', () => { values.claude[key] = modelSelect.value; changed(); });
+			claudeRow.append(modelSelect);
+			groups.claude.append(claudeRow);
+
+			// Codex: sem lista fixa de modelos, o nome é digitado e conferido com a regra da CLI.
+			const codexRow = el('label', 'oq-config-field');
+			codexRow.append(el('span', 'oq-questions-title', label), el('span', 'oq-tip', hint));
+			const modelInput = el('input', 'oq-request oq-config-input');
+			modelInput.type = 'text';
+			modelInput.value = values.codex[key];
+			modelInput.placeholder = t('Padrão da CLI');
+			modelInput.maxLength = 100;
+			modelInput.spellcheck = false;
+			modelInput.autocomplete = 'off';
+			modelInput.dataset.focusKey = 'oq-codex-model-' + key;
+			modelInput.disabled = busy;
+			modelInput.addEventListener('input', () => { values.codex[key] = modelInput.value; changed(); });
+			codexRow.append(modelInput, errorFor('codex:' + key, modelInput));
+			groups.codex.append(codexRow);
+		}
+		for (const id of PROVIDER_IDS) { models.append(groups[id]); }
+		box.append(models);
+		function showTab(id) {
+			modelTab = id;
+			for (const other of PROVIDER_IDS) {
+				groups[other].hidden = other !== id;
+				tabButtons[other].setAttribute('aria-pressed', String(other === id));
+			}
+		}
+		showTab(modelTab);
+
+		const limits = el('div', 'oq-config-group');
+		limits.append(el('span', 'oq-questions-title', t('Execução')));
+		const timeoutRow = el('label', 'oq-config-field');
+		timeoutRow.append(el('span', 'oq-questions-title', t('Tempo limite por chamada (segundos)')),
+			el('span', 'oq-tip', t('Quanto uma chamada ao modelo pode durar antes de ser interrompida.')));
+		const timeoutInput = el('input', 'oq-request oq-config-input');
+		timeoutInput.type = 'number'; timeoutInput.min = '1'; timeoutInput.max = String(MAX_TIMEOUT_SEC); timeoutInput.step = '1';
+		timeoutInput.inputMode = 'numeric';
+		timeoutInput.value = values.modelTimeoutSec;
+		timeoutInput.dataset.focusKey = 'oq-modelTimeoutSec';
+		timeoutInput.disabled = busy;
+		timeoutInput.addEventListener('input', () => { values.modelTimeoutSec = timeoutInput.value; changed(); });
+		timeoutRow.append(timeoutInput, errorFor('modelTimeoutSec', timeoutInput));
+		limits.append(timeoutRow);
+
+		// A CLI aceita de 0 a 2: uma lista fechada não deixa digitar outro valor.
+		const repairRow = el('label', 'oq-config-field');
+		repairRow.append(el('span', 'oq-questions-title', t('Ciclos de reparo')),
+			el('span', 'oq-tip', t('Quantas vezes tentar corrigir depois que o teste falha.')));
+		const repairSelect = el('select', 'oq-select');
+		for (const [count, name] of [['0', t('Nenhum')], ['1', '1'], ['2', '2']]) {
+			const option = el('option', null, name);
+			option.value = count; repairSelect.append(option);
+		}
+		repairSelect.value = values.maxRepairCycles;
+		repairSelect.dataset.focusKey = 'oq-maxRepairCycles';
+		repairSelect.disabled = busy;
+		repairSelect.addEventListener('change', () => { values.maxRepairCycles = repairSelect.value; changed(); });
+		repairRow.append(repairSelect);
+		limits.append(repairRow);
+		box.append(limits);
+
+		const actions = el('div', 'oq-form-actions');
+		const save = btn('btn-primary btn-sm', 'save', t('Salvar configurações'), () => {
+			if (Object.keys(fieldErrors(values)).length || sameValues(values, current)) { return; }
+			const clean = formValues(values);
+			const routes = (id) => Object.fromEntries(MODEL_ROUTES.map(([key]) => [key, clean[id][key]]));
+			send('orchestra.saveProject', { text: JSON.stringify({ models: { claude: routes('claude'), codex: routes('codex') },
+				defaultProvider: clean.defaultProvider, modelTimeoutSec: Number(clean.modelTimeoutSec), maxRepairCycles: Number(clean.maxRepairCycles) }) });
+			memo.set(draftKey, values);
+			memo.set(savingKey, clean);
+		}, busy);
+		const discard = btn('btn-secondary btn-sm', 'discard', t('Descartar alterações'), () => {
+			memo.set(draftKey, undefined);
+			memo.set(savingKey, undefined);
+			modelTab = '';
+			redraw();
+		}, busy);
+		const status = el('span', 'oq-note');
+		status.setAttribute('role', 'status');
+		status.dataset.focusKey = 'oq-settings-status';
+		actions.append(save, discard, status);
+		box.append(actions);
+
+		function refresh() {
+			const errors = fieldErrors(values);
+			for (const [key, node] of errorNodes) {
+				const message = errors[key] || '';
+				node.textContent = message;
+				node.hidden = !message;
+				inputs.get(key).setAttribute('aria-invalid', String(!!message));
+			}
+			const invalid = Object.keys(errors).length > 0;
+			const dirty = !sameValues(values, current);
+			save.disabled = busy || invalid || !dirty;
+			discard.hidden = !dirty;
+			status.textContent = invalid ? t('Corrija os campos marcados para salvar.')
+				: dirty ? t('Alterações não salvas.')
+				: memo.get(savedKey) ? t('Configurações salvas. Faça commit de .orquestra/project.json antes da próxima tarefa.')
+				: '';
+		}
+		refresh();
+		return box;
+	}
 
 	function emptyState(iconName, title, text) {
 		const box = el('div', 'empty-state');

@@ -53,6 +53,8 @@ function page(memo = new Map()) {
 		render(state) { host = new Element('main'); window.renderOrchestra(host, state, send, store); },
 		field(key) { const node = host.querySelector(`[data-focus-key="${key}"]`); assert.ok(node, key); return node; },
 		type(key, text) { const area = this.field(key); area.value = text; area.dispatch('input'); },
+		choose(key, value) { const select = this.field(key); assert.equal(select.tagName, 'select'); select.value = value; select.dispatch('change'); },
+		button(label) { return host.all().find((node) => node.tagName === 'button' && node.textContent === label) || null; },
 		click(label) {
 			const button = host.all().find((node) => node.tagName === 'button' && node.textContent === label);
 			assert.ok(button, label);
@@ -183,4 +185,134 @@ test('a change request that gave no new plan stays in its box; one that did leav
 	ui.render(state({ jobs: [{ ...ready, updatedAt: '2026-12-02T12:09:00.000Z', goal: 'document add in README.md' }] }));
 	assert.equal(ui.memo.get(`replan:${ID}`), undefined, 'a new plan came out');
 	assert.equal(ui.memo.get('pending'), undefined);
+});
+
+test('orchestrator settings stay open on refresh and can open the project even without the CLI', () => {
+	const ui = page();
+	ui.render(state({ hasProject: false, cli: { found: false } }));
+	ui.click('Configurações do orquestrador');
+	ui.click('Criar configuração do projeto');
+	assert.deepEqual(ui.messages.at(-1), ['orchestra.createProject', {}]);
+
+	ui.render(state());
+	assert.equal(ui.memo.get('showConfig'), true);
+	ui.click('Abrir configuração do projeto');
+	assert.deepEqual(ui.messages.at(-1), ['orchestra.createProject', {}]);
+	ui.click('Abrir configuração');
+	assert.deepEqual(ui.messages.at(-1), ['orchestra.settings', {}]);
+
+	ui.click('Tarefas');
+	assert.equal(ui.memo.get('showConfig'), undefined);
+});
+
+const settings = (extra = {}) => state({ project: { models: { claude: { plan: 'opus', cheap: 'haiku' }, codex: { full: 'gpt-5-codex' } },
+	defaultProvider: 'claude', modelTimeoutSec: 1800, maxRepairCycles: 2, ...extra } });
+
+test('models of both providers and execution limits are sent for each route', () => {
+	const ui = page();
+	ui.render(settings());
+	ui.click('Configurações do orquestrador');
+	assert.equal(ui.field('oq-model-plan').tagName, 'select');
+	assert.equal(ui.field('oq-model-plan').value, 'opus');
+	assert.deepEqual(ui.field('oq-model-full').children.map((option) => option.value), ['', 'haiku', 'sonnet', 'opus']);
+	assert.equal(ui.field('oq-codex-model-full').value, 'gpt-5-codex');
+	ui.choose('oq-model-full', 'sonnet');
+	ui.choose('oq-model-repair', 'opus');
+	ui.type('oq-codex-model-plan', ' gpt-5 ');
+	ui.type('oq-modelTimeoutSec', '900');
+	ui.choose('oq-maxRepairCycles', '1');
+	ui.click('Salvar configurações');
+	const [command, payload] = ui.messages.at(-1);
+	assert.equal(command, 'orchestra.saveProject');
+	assert.deepEqual(JSON.parse(payload.text), {
+		models: { claude: { plan: 'opus', cheap: 'haiku', full: 'sonnet', repair: 'opus' }, codex: { plan: 'gpt-5', cheap: '', full: 'gpt-5-codex', repair: '' } },
+		defaultProvider: 'claude', modelTimeoutSec: 900, maxRepairCycles: 1 });
+});
+
+test('the default provider comes first and the model tab follows it', () => {
+	const ui = page();
+	ui.render(settings());
+	ui.click('Configurações do orquestrador');
+	const order = ['oq-defaultProvider', 'oq-model-plan', 'oq-modelTimeoutSec'].map((key) => ui.field(key));
+	const all = ui.field('oq-defaultProvider').parent.parent.all();
+	assert.deepEqual(order.map((node) => all.indexOf(node)), [...order.map((node) => all.indexOf(node))].sort((a, b) => a - b), 'provider, then models, then limits');
+	const claudeGroup = ui.field('oq-model-plan').parent.parent;
+	const codexGroup = ui.field('oq-codex-model-plan').parent.parent;
+	assert.equal(claudeGroup.hidden, false);
+	assert.equal(codexGroup.hidden, true);
+	ui.choose('oq-defaultProvider', 'codex');
+	assert.equal(claudeGroup.hidden, true, 'the Claude models are not the ones that apply now');
+	assert.equal(codexGroup.hidden, false);
+	assert.equal(ui.field('oq-model-tab-codex').attributes['aria-pressed'], 'true');
+	ui.field('oq-model-tab-claude').dispatch('click');
+	assert.equal(claudeGroup.hidden, false, 'the other provider\'s models can still be edited');
+	assert.deepEqual(ui.field('oq-maxRepairCycles').children.map((option) => option.value), ['0', '1', '2']);
+});
+
+test('an invalid value is flagged at its field and keeps Save off', () => {
+	const ui = page();
+	ui.render(settings());
+	ui.click('Configurações do orquestrador');
+	for (const bad of ['', '1.5', '0', '86401']) {
+		ui.type('oq-modelTimeoutSec', bad);
+		assert.equal(ui.field('oq-modelTimeoutSec').attributes['aria-invalid'], 'true', JSON.stringify(bad));
+		assert.equal(ui.button('Salvar configurações').disabled, true, JSON.stringify(bad));
+	}
+	assert.match(ui.field('oq-error-modelTimeoutSec').textContent, /86400/);
+	ui.type('oq-modelTimeoutSec', '600');
+	assert.equal(ui.field('oq-modelTimeoutSec').attributes['aria-invalid'], 'false');
+	ui.type('oq-codex-model-cheap', 'gpt 5');
+	assert.equal(ui.field('oq-codex-model-cheap').attributes['aria-invalid'], 'true', 'a space is not a model name');
+	assert.equal(ui.button('Salvar configurações').disabled, true);
+	assert.equal(ui.field('oq-settings-status').textContent, 'Corrija os campos marcados para salvar.');
+	ui.type('oq-codex-model-cheap', 'gpt-5-mini');
+	assert.equal(ui.button('Salvar configurações').disabled, false);
+});
+
+test('Save works only with changes, Discard goes back to the file, and a save the file confirms is reported', () => {
+	const ui = page();
+	ui.render(settings());
+	ui.click('Configurações do orquestrador');
+	assert.equal(ui.button('Salvar configurações').disabled, true, 'nothing changed');
+	assert.equal(ui.button('Descartar alterações').hidden, true);
+	ui.choose('oq-model-plan', 'sonnet');
+	assert.equal(ui.button('Salvar configurações').disabled, false);
+	assert.equal(ui.button('Descartar alterações').hidden, false);
+	assert.equal(ui.field('oq-settings-status').textContent, 'Alterações não salvas.');
+	ui.click('Descartar alterações');
+	assert.equal(ui.field('oq-model-plan').value, 'opus', 'back to what the file has');
+	assert.equal(ui.memo.get('projectDraft:0'), undefined);
+	assert.equal(ui.button('Salvar configurações').disabled, true);
+
+	ui.choose('oq-model-plan', 'sonnet');
+	ui.click('Salvar configurações');
+	ui.render(settings());
+	assert.equal(ui.field('oq-model-plan').value, 'sonnet', 'the draft waits for the file');
+	assert.equal(ui.field('oq-settings-status').textContent, 'Alterações não salvas.');
+	ui.render(settings({ models: { claude: { plan: 'sonnet', cheap: 'haiku' }, codex: { full: 'gpt-5-codex' } } }));
+	assert.equal(ui.memo.get('projectDraft:0'), undefined);
+	assert.match(ui.field('oq-settings-status').textContent, /^Configurações salvas\./);
+	assert.equal(ui.button('Salvar configurações').disabled, true);
+	ui.choose('oq-model-cheap', 'opus');
+	assert.equal(ui.field('oq-settings-status').textContent, 'Alterações não salvas.', 'a new change replaces the saved note');
+});
+
+test('a draft from before the per-provider models is dropped', () => {
+	const ui = page(new Map([['projectDraft:0', { plan: 'haiku', cheap: '', full: '', repair: '', defaultProvider: 'claude', modelTimeoutSec: 1800, maxRepairCycles: 2 }]]));
+	ui.render(settings());
+	assert.equal(ui.field('oq-model-plan').value, 'opus');
+	assert.equal(ui.memo.get('projectDraft:0'), undefined);
+});
+
+test('a configured model version remains selectable until replaced by a tier or the CLI default', () => {
+	const ui = page();
+	ui.render(state({ project: { models: { claude: { plan: 'claude-opus-5-5' } },
+		defaultProvider: 'claude', modelTimeoutSec: 1800, maxRepairCycles: 2 } }));
+	ui.click('Configurações do orquestrador');
+	const plan = ui.field('oq-model-plan');
+	assert.equal(plan.value, 'claude-opus-5-5');
+	assert.equal(plan.children.at(-1).value, 'claude-opus-5-5');
+	ui.choose('oq-model-plan', '');
+	ui.click('Salvar configurações');
+	assert.equal(JSON.parse(ui.messages.at(-1)[1].text).models.claude.plan, '');
 });
