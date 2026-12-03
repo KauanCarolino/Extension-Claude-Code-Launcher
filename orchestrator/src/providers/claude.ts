@@ -4,7 +4,8 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { resolveOnPath, runFile, type ProcResult } from '../proc';
-import type { Provider, RunResult, WorkPacket } from '../types';
+import type { Provider, RunHooks, RunResult, WorkPacket } from '../types';
+import { createProgress, type Progress } from './progress';
 import { loadQuotaFixtures, matchesQuotaFixtures } from './quota';
 
 /** Versões principais cujas flags este adapter conhece. Outra versão recusa com mensagem clara. */
@@ -65,25 +66,42 @@ export function findClaude(env: NodeJS.ProcessEnv = process.env): string | undef
 	return bundled[0]?.dir;
 }
 
-export function buildArgs(packet: Pick<WorkPacket, 'maxTurns' | 'readOnly'>, allowBash: readonly string[]): string[] {
-	const args = ['-p', '--output-format', 'json', '--max-turns', String(packet.maxTurns), '--no-session-persistence', '--permission-prompts', 'none'];
+/**
+ * A deny list vira regra de permissão do próprio Claude Code: `Read(<glob>)` barra a leitura (o Claude Code aplica
+ * a regra também ao Grep e ao Glob) e `Edit(<glob>)`, a escrita. Assim um segredo nem chega ao modelo; a
+ * conferência dos arquivos mudados, depois da chamada, continua valendo. Um glob com vírgula ou parêntese
+ * quebraria a lista de regras e fica só para essa conferência.
+ */
+export function denyRules(deny: readonly string[], write: boolean): string[] {
+	return deny.filter((d) => /^[^\s,()]+$/.test(d)).flatMap((d) => (write ? [`Read(${d})`, `Edit(${d})`] : [`Read(${d})`]));
+}
+
+/**
+ * `stream-json` (que exige `--verbose`) manda um evento por linha enquanto o modelo trabalha: é de onde vem
+ * o andamento na aba. A última linha é o mesmo `result` do `--output-format json`.
+ */
+export function buildArgs(packet: Pick<WorkPacket, 'maxTurns' | 'readOnly' | 'model' | 'deny'>, allowBash: readonly string[]): string[] {
+	const args = ['-p', '--output-format', 'stream-json', '--verbose', '--max-turns', String(packet.maxTurns), '--no-session-persistence', '--permission-prompts', 'none'];
+	if (packet.model) args.push('--model', packet.model);
 	if (packet.readOnly) {
 		// Sem ferramenta de escrita na lista, o planner não tem como editar.
 		args.push('--permission-mode', 'dontAsk', '--tools', READ_TOOLS);
+		const rules = denyRules(packet.deny, false);
+		if (rules.length) args.push('--disallowedTools', rules.join(','));
 		return args;
 	}
 	args.push('--permission-mode', 'acceptEdits', '--tools', allowBash.length ? `${EDIT_TOOLS},Bash` : EDIT_TOOLS);
-	if (allowBash.length) {
-		args.push('--allowedTools', allowBash.map((c) => `Bash(${c})`).join(','), '--disallowedTools', ALWAYS_DENIED);
-	}
+	if (allowBash.length) args.push('--allowedTools', allowBash.map((c) => `Bash(${c})`).join(','));
+	const denied = [...(allowBash.length ? [ALWAYS_DENIED] : []), ...denyRules(packet.deny, true)];
+	if (denied.length) args.push('--disallowedTools', denied.join(','));
 	return args;
 }
 
 /** Todas as flags que o adapter usa, mais uma inexistente: se o erro citar só ela, as outras foram aceitas. */
-export function probeArgs(): string[] {
+export function probeArgs(mode = 'acceptEdits'): string[] {
 	return [
-		'-p', '--output-format', 'json', '--max-turns', '1', '--no-session-persistence', '--permission-prompts', 'none',
-		'--permission-mode', 'acceptEdits', '--tools', 'Read', '--allowedTools', 'Read', '--disallowedTools', 'Bash(git *)',
+		'-p', '--output-format', 'stream-json', '--verbose', '--max-turns', '1', '--no-session-persistence', '--permission-prompts', 'none',
+		'--model', 'sonnet', '--permission-mode', mode, '--tools', 'Read', '--allowedTools', 'Read', '--disallowedTools', 'Bash(git *),Read(**/.env),Edit(**/.env)',
 		PROBE_FLAG,
 	];
 }
@@ -104,6 +122,32 @@ interface ClaudeJson {
 	result?: unknown;
 	num_turns?: number;
 	usage?: { input_tokens?: number; output_tokens?: number; cache_read_input_tokens?: number; cache_creation_input_tokens?: number };
+	modelUsage?: Record<string, { outputTokens?: number }>;
+}
+
+/** O modelo principal da chamada: o que mais escreveu. Modelos auxiliares (títulos, resumos) escrevem pouco. */
+function mainModel(usage: ClaudeJson['modelUsage']): string | undefined {
+	if (!usage || typeof usage !== 'object') return undefined;
+	let best: { name: string; out: number } | undefined;
+	for (const [name, u] of Object.entries(usage)) {
+		const out = typeof u?.outputTokens === 'number' ? u.outputTokens : 0;
+		if (!best || out > best.out) best = { name, out };
+	}
+	return best?.name;
+}
+
+/**
+ * O que fica guardado da saída para reconhecer cota e virar fixture: as linhas que não são eventos, a linha
+ * `result` e o stderr. O resto do stream é a transcrição (com o conteúdo dos arquivos lidos) e fica de fora.
+ */
+function compactRaw(stdout: string, stderr: string): string {
+	const keep = stdout.split(/\r?\n/).filter((l) => {
+		const t = l.trim();
+		if (!t) return false;
+		if (!t.startsWith('{')) return true;
+		return /"type"\s*:\s*"result"/.test(t);
+	});
+	return [...keep, stderr].filter(Boolean).join('\n');
 }
 
 function findJson(stdout: string): ClaudeJson | undefined {
@@ -116,8 +160,9 @@ function findJson(stdout: string): ClaudeJson | undefined {
 			return undefined;
 		}
 	};
+	// Só a linha `result` vale: no stream, um único evento de outro tipo não é a resposta.
 	const whole = tryParse(text);
-	if (whole) return whole;
+	if (whole && whole.type === 'result') return whole;
 	const lines = text.split(/\r?\n/).reverse();
 	for (const l of lines) {
 		if (!l.trim().startsWith('{')) continue;
@@ -129,7 +174,7 @@ function findJson(stdout: string): ClaudeJson | undefined {
 
 /** Traduz a saída do `claude -p --output-format json` para o resultado comum. */
 export function parseClaudeOutput(proc: ProcResult, timeoutMs: number): RunResult {
-	const raw = [proc.stdout, proc.stderr].filter(Boolean).join('\n');
+	const raw = compactRaw(proc.stdout, proc.stderr);
 	const base = { stderr: proc.stderr, durationMs: proc.durationMs, raw };
 	if (proc.timedOut) return { ...base, exitCode: null, output: '', error: `claude timed out after ${Math.round(timeoutMs / 1000)}s` };
 	if (proc.spawnError) return { ...base, exitCode: null, output: '', error: `could not start claude: ${proc.spawnError}` };
@@ -138,7 +183,8 @@ export function parseClaudeOutput(proc: ProcResult, timeoutMs: number): RunResul
 		return {
 			...base,
 			exitCode: proc.exitCode === 0 ? 1 : proc.exitCode,
-			output: proc.stdout,
+			// Sem a linha `result`, o stdout é a transcrição (com o conteúdo dos arquivos lidos): fica só o resumo.
+			output: raw,
 			error: `claude returned no JSON result${firstLine(raw) ? `: ${firstLine(raw)}` : ''}`,
 		};
 	}
@@ -157,7 +203,28 @@ export function parseClaudeOutput(proc: ProcResult, timeoutMs: number): RunResul
 				}
 			: undefined,
 		turns: typeof json.num_turns === 'number' ? json.num_turns : undefined,
+		hitTurnLimit: json.subtype === 'error_max_turns' || undefined,
+		model: mainModel(json.modelUsage),
 	};
+}
+
+/** Uma linha do stream vira andamento: cada ferramenta que o modelo chama, com o turno em que está. */
+export function claudeProgress(line: string, progress: Progress): void {
+	let ev: unknown;
+	try {
+		ev = JSON.parse(line);
+	} catch {
+		return;
+	}
+	const e = ev as { type?: string; message?: { id?: unknown; content?: unknown } };
+	if (!e || e.type !== 'assistant' || !e.message || !Array.isArray(e.message.content)) return;
+	const turn = progress.turn(typeof e.message.id === 'string' ? e.message.id : undefined);
+	for (const block of e.message.content as Array<{ type?: string; name?: unknown; input?: Record<string, unknown> }>) {
+		if (block?.type !== 'tool_use' || typeof block.name !== 'string') continue;
+		const input = block.input && typeof block.input === 'object' ? block.input : {};
+		const target = [input.file_path, input.command, input.pattern, input.path].find((v) => typeof v === 'string' && v);
+		progress.say(`${block.name}${typeof target === 'string' ? ` ${progress.relative(target)}` : ''}`, turn);
+	}
 }
 
 export class ClaudeProvider implements Provider {
@@ -192,23 +259,28 @@ export class ClaudeProvider implements Provider {
 				reason: `claude ${version.label} is a version this adapter does not know (it supports ${SUPPORTED_MAJORS.map((m) => `${m}.x`).join(', ')}); update the orchestrator, or set ORQUESTRA_CLAUDE_ANY_VERSION=1 at your own risk`,
 			};
 		}
-		const probe = await runFile(bin, probeArgs(), { cwd, timeoutMs: 30_000, env: this.env });
-		const said = probe.stdout + probe.stderr;
-		if (!said.includes(`'${PROBE_FLAG}'`)) {
-			return { ok: false, reason: `claude ${version.label} rejected a flag the adapter uses: ${firstLine(said) || `exit ${String(probe.exitCode)}`}` };
+		// Duas sondas: o modo do worker (acceptEdits) e o do planner (dontAsk).
+		for (const mode of ['acceptEdits', 'dontAsk']) {
+			const probe = await runFile(bin, probeArgs(mode), { cwd, timeoutMs: 30_000, env: this.env });
+			const said = probe.stdout + probe.stderr;
+			if (!said.includes(`'${PROBE_FLAG}'`)) {
+				return { ok: false, reason: `claude ${version.label} rejected a flag the adapter uses: ${firstLine(said) || `exit ${String(probe.exitCode)}`}` };
+			}
 		}
 		this.bin = bin;
 		return { ok: true };
 	}
 
-	async run(packet: WorkPacket): Promise<RunResult> {
+	async run(packet: WorkPacket, hooks?: RunHooks): Promise<RunResult> {
 		const status = await this.available();
 		if (!status.ok || !this.bin) throw new Error(status.reason ?? 'claude is not available');
+		const progress = createProgress(packet, hooks);
 		const proc = await runFile(this.bin, buildArgs(packet, this.opts.allowBash), {
 			cwd: packet.cwd,
 			input: packet.prompt,
 			timeoutMs: this.opts.timeoutMs,
 			env: this.env,
+			onStdoutLine: hooks?.progress ? (line) => claudeProgress(line, progress) : undefined,
 		});
 		return parseClaudeOutput(proc, this.opts.timeoutMs);
 	}

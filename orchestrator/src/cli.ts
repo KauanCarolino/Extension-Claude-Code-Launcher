@@ -1,28 +1,32 @@
 #!/usr/bin/env node
-// orquestra plan | run | status | resume | list | drop | providers
+// orquestra plan | replan | run | status | resume | skip | list | drop | archive | providers
+import * as fs from 'node:fs';
 import * as readline from 'node:readline/promises';
 import { repoRoot } from './git';
-import * as fs from 'node:fs';
-import { acquireLock, dropJob, listJobs, loadJob } from './job';
+import { acquireLock, archiveJob, dropJob, listJobs, loadJob, releaseHeldLocks, saveJob } from './job';
 import { killActiveChildren } from './proc';
 import { loadProject } from './project';
 import { GhPublisher } from './pr';
 import { ClaudeProvider } from './providers/claude';
 import { CodexProvider } from './providers/codex';
-import { createJob, DirtyTreeError, planJob, resumeJob, runJob, type Context } from './runner';
-import { formatList, formatPlan, formatStatus } from './status';
+import { createJob, DirtyTreeError, lockRepository, planJob, replanJob, resumeJob, runJob, skipStep, type Context } from './runner';
+import { formatList, formatPlan, formatQuestions, formatStatus } from './status';
 import { PROVIDER_IDS, type Job, type ProjectConfig, type Provider, type ProviderId } from './types';
 
 const USAGE = `Usage:
   orquestra providers [--json]
   orquestra plan "<request>" [--provider claude|codex]
+  orquestra replan <id> "<answers or changes>"
   orquestra run "<request>" [--yes] [--pr] [--provider claude|codex]
   orquestra status [id] [--json]
-  orquestra resume [id] [--yes] [--discard] [--pr]
+  orquestra resume [id] [--yes] [--discard] [--pr | --no-pr] [--provider claude|codex] [--skip <step>]
+  orquestra skip <id> <step>
   orquestra list [--json]
   orquestra drop <id>
+  orquestra archive <id>
 
-  --stdin reads the request of plan/run from standard input instead of the arguments.
+  --no-pr drops a pull request asked for before (run --pr, resume --pr): the job ends when the test passes.
+  --stdin reads the request of plan/run, or the reply of replan, from standard input instead of the arguments.
   --json prints machine-readable output for list, status and providers.`;
 
 interface Args {
@@ -30,6 +34,7 @@ interface Args {
 	positional: string[];
 	flags: Set<string>;
 	provider?: ProviderId;
+	skip?: string;
 }
 
 function parseArgs(argv: string[]): Args {
@@ -37,20 +42,26 @@ function parseArgs(argv: string[]): Args {
 	const positional: string[] = [];
 	const flags = new Set<string>();
 	let provider: ProviderId | undefined;
+	let skip: string | undefined;
 	for (let i = 0; i < rest.length; i++) {
 		const a = rest[i];
 		if (a === '--provider') {
 			const v = rest[++i];
 			if (!PROVIDER_IDS.includes(v as ProviderId)) throw new Error(`--provider must be one of ${PROVIDER_IDS.join(', ')}`);
 			provider = v as ProviderId;
+		} else if (a === '--skip') {
+			const v = rest[++i];
+			if (!v || v.startsWith('-')) throw new Error('--skip needs the id of a step');
+			skip = v;
 		} else if (a.startsWith('--')) {
-			if (!['--yes', '--pr', '--discard', '--json', '--stdin'].includes(a)) throw new Error(`Unknown option ${a}`);
+			if (!['--yes', '--pr', '--no-pr', '--discard', '--json', '--stdin'].includes(a)) throw new Error(`Unknown option ${a}`);
 			flags.add(a);
 		} else {
 			positional.push(a);
 		}
 	}
-	return { command, positional, flags, provider };
+	if (flags.has('--pr') && flags.has('--no-pr')) throw new Error('Use --pr or --no-pr, not both');
+	return { command, positional, flags, provider, skip };
 }
 
 function providers(project: ProjectConfig): Provider[] {
@@ -84,6 +95,19 @@ function latest(cwd: string): Job {
 	return job;
 }
 
+/** O que `plan` e `replan` mostram: o plano, as perguntas do planner ou, se nada saiu, o status. */
+function planOutput(job: Job): { text: string; code: number } {
+	if (job.plan) return { text: `${formatPlan(job)}\n\nNothing was edited. Run \`orquestra resume ${job.id}\` to confirm and start.\n`, code: 0 };
+	if (job.questions?.length) return { text: `${formatQuestions(job)}\n`, code: 0 };
+	return { text: `${formatStatus(job, new Date())}\n`, code: 1 };
+}
+
+/** Argumento posicional obrigatório; sem ele, `message` explica o que faltou. */
+function required(value: string | undefined, message: string): string {
+	if (!value) throw new Error(message);
+	return value;
+}
+
 async function main(argv: string[]): Promise<number> {
 	const args = parseArgs(argv);
 	if (args.command === 'help' || args.command === '--help' || args.command === '-h') {
@@ -93,34 +117,51 @@ async function main(argv: string[]): Promise<number> {
 	const cwd = await repoRoot(process.cwd());
 	const yes = args.flags.has('--yes');
 	const project = loadProject(cwd);
+	const setup = (config: ProjectConfig) => ({
+		project: config,
+		providers: providers(config),
+		publisher: new GhPublisher({ remote: config.remote, draft: config.prDraft }),
+	});
 	const ctx: Context = {
 		cwd,
-		providers: providers(project),
-		project,
+		...setup(project),
 		log: (m) => process.stderr.write(`${m}\n`),
 		confirmPlan: async (job) => (yes ? true : askConfirm(job)),
-		publisher: new GhPublisher({ remote: project.remote, draft: project.prDraft }),
+		reloadProject: () => setup(loadProject(cwd)),
 	};
 	const pr = args.flags.has('--pr');
 	const json = args.flags.has('--json');
-	// A interface do editor manda o pedido pelo stdin: texto longo, aspas e quebras de linha chegam intactos.
-	const request = () => (args.flags.has('--stdin') ? fs.readFileSync(0, 'utf8') : args.positional.join(' '));
+	// A interface do editor manda o texto pelo stdin: texto longo, aspas e quebras de linha chegam intactos.
+	const text = (fromArgs: string[]) => (args.flags.has('--stdin') ? fs.readFileSync(0, 'utf8') : fromArgs.join(' '));
 
 	switch (args.command) {
 		case 'plan': {
-			const job = await createJob(ctx, request(), args.provider);
-			const lock = acquireLock(cwd, job.id);
+			const repo = await lockRepository(cwd, 'plan');
 			try {
-				await planJob(ctx, job);
+				const job = await createJob(ctx, text(args.positional), args.provider);
+				const lock = acquireLock(cwd, job.id);
+				try {
+					await planJob(ctx, job);
+				} finally {
+					lock.release();
+				}
+				const out = planOutput(job);
+				process.stdout.write(out.text);
+				return out.code;
 			} finally {
-				lock.release();
+				repo.release();
 			}
-			process.stdout.write(
-				job.plan
-					? `${formatPlan(job)}\n\nNothing was edited. Run \`orquestra resume ${job.id}\` to confirm and start.\n`
-					: `${formatStatus(job, new Date())}\n`,
-			);
-			return job.plan ? 0 : 1;
+		}
+		case 'replan': {
+			const id = required(args.positional[0], 'replan needs a job id');
+			const job = await replanJob(ctx, id, text(args.positional.slice(1)));
+			if (job.plan && job.state !== 'planning') {
+				process.stdout.write(`${formatStatus(job, new Date())}\n\nNo new plan came out: the plan above is the previous one, and the change was not applied. Once the reason above is solved, ask again with \`orquestra replan ${id} "<changes>"\`.\n`);
+				return 1;
+			}
+			const out = planOutput(job);
+			process.stdout.write(out.text);
+			return out.code;
 		}
 		case 'run': {
 			if (pr) {
@@ -128,16 +169,41 @@ async function main(argv: string[]): Promise<number> {
 				const status = await ctx.publisher?.available();
 				if (!status?.ok) throw new Error(`--pr cannot open a pull request: ${status?.reason ?? 'gh is unavailable'}`);
 			}
-			const job = await createJob(ctx, request(), args.provider);
-			await runJob(ctx, job, { discard: false, pr });
-			process.stdout.write(`${formatStatus(job, new Date())}\n`);
-			return finished(job) ? 0 : 1;
+			const repo = await lockRepository(cwd, 'run');
+			try {
+				const job = await createJob(ctx, text(args.positional), args.provider);
+				await runJob(ctx, job, { discard: false, pr });
+				process.stdout.write(`${formatStatus(job, new Date())}\n`);
+				return finished(job) ? 0 : 1;
+			} finally {
+				repo.release();
+			}
 		}
 		case 'resume': {
 			const id = args.positional[0] ?? latest(cwd).id;
-			const job = await resumeJob(ctx, id, { discard: args.flags.has('--discard'), pr });
+			const job = await resumeJob(ctx, id, { discard: args.flags.has('--discard'), pr, noPr: args.flags.has('--no-pr'), skip: args.skip, provider: args.provider });
 			process.stdout.write(`${formatStatus(job, new Date())}\n`);
 			return finished(job) ? 0 : 1;
+		}
+		case 'skip': {
+			const id = required(args.positional[0], 'skip needs a job id');
+			const stepId = required(args.positional[1], 'skip needs the id of a step');
+			const lock = acquireLock(cwd, id);
+			try {
+				const job = loadJob(cwd, id);
+				const step = skipStep(job, stepId);
+				const now = new Date();
+				job.events.push({ at: now.toISOString(), state: job.state, note: `step ${step.id} ${job.planConfirmed ? 'skipped' : 'removed from the plan'}` });
+				saveJob(cwd, job, now);
+				process.stdout.write(
+					job.planConfirmed
+						? `Step ${step.id} will not run. Run \`orquestra resume ${id}\` to continue.\n`
+						: `Step ${step.id} was removed from the plan.\n\n${formatPlan(job)}\n`,
+				);
+				return 0;
+			} finally {
+				lock.release();
+			}
 		}
 		case 'status': {
 			const job = args.positional[0] ? loadJob(cwd, args.positional[0]) : latest(cwd);
@@ -148,10 +214,15 @@ async function main(argv: string[]): Promise<number> {
 			process.stdout.write(json ? `${JSON.stringify(listJobs(cwd))}\n` : `${formatList(listJobs(cwd))}\n`);
 			return 0;
 		case 'drop': {
-			const id = args.positional[0];
-			if (!id) throw new Error('drop needs a job id');
+			const id = required(args.positional[0], 'drop needs a job id');
 			dropJob(cwd, id);
 			process.stdout.write(`Job ${id} dropped. Nothing had been edited.\n`);
+			return 0;
+		}
+		case 'archive': {
+			const id = required(args.positional[0], 'archive needs a job id');
+			const job = archiveJob(cwd, id);
+			process.stdout.write(`Job ${id} archived in .orquestra/jobs/archive.${job.planConfirmed ? ` Branch ${job.branch} is untouched.` : ''}\n`);
 			return 0;
 		}
 		case 'providers': {
@@ -176,9 +247,12 @@ async function main(argv: string[]): Promise<number> {
 
 // Ctrl+C no terminal ou "Parar" no editor: o modelo e o teste rodam em grupo próprio e precisam ser mortos aqui.
 // O passo interrompido fica `running` sem commit; `resume` o devolve para pending.
-for (const signal of ['SIGINT', 'SIGTERM'] as const) {
+// SIGHUP: o terminal fechou. SIGBREAK: Ctrl+Break no Windows. Sem tratar, a CLI morreria e o modelo seguiria sozinho.
+for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGBREAK'] as const) {
 	process.on(signal, () => {
 		killActiveChildren();
+		// Os `finally` não rodam depois do `exit`: os arquivos de lock saem aqui.
+		releaseHeldLocks();
 		process.stderr.write(`orquestra: stopped (${signal}). Run \`orquestra resume\` to continue; add --discard to drop a half-done edit.\n`);
 		process.exit(130);
 	});

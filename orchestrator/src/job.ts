@@ -3,10 +3,15 @@ import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { orquestraDir } from './project';
-import type { Job, JobState, ProviderId } from './types';
+import type { Job, JobState, ProviderId, ReasonCode } from './types';
 
 export function jobsDir(cwd: string): string {
 	return path.join(orquestraDir(cwd), 'jobs');
+}
+
+/** Tarefas arquivadas: saem da lista e da aba, e o branch delas fica como está. */
+export function archiveDir(cwd: string): string {
+	return path.join(jobsDir(cwd), 'archive');
 }
 
 export function jobFile(cwd: string, id: string): string {
@@ -35,6 +40,8 @@ export interface NewJobInput {
 	request: string;
 	baseBranch: string;
 	baseCommit: string;
+	startBranch?: string;
+	prBase?: string;
 	preferredProvider: ProviderId;
 	now: Date;
 }
@@ -54,6 +61,8 @@ export function newJob(input: NewJobInput): Job {
 		branch: `orquestra/${id}-${slug}`,
 		baseBranch: input.baseBranch,
 		baseCommit: input.baseCommit,
+		...(input.startBranch ? { startBranch: input.startBranch } : {}),
+		...(input.prBase ? { prBase: input.prBase } : {}),
 		preferredProvider: input.preferredProvider,
 		planConfirmed: false,
 		planAttempts: 0,
@@ -100,8 +109,16 @@ export function listJobs(cwd: string): Job[] {
 	return jobs.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 
+const STOP_STATES: readonly JobState[] = ['needs_human', 'blocked_quota', 'blocked_test'];
+
+/** Código e passo do motivo de uma parada. */
+export interface StopDetail {
+	code?: ReasonCode;
+	step?: string;
+}
+
 /** Muda o estado, grava o evento e mantém a conta de espera de cota separada do tempo de modelo. */
-export function transition(job: Job, state: JobState, now: Date, note?: string): void {
+export function transition(job: Job, state: JobState, now: Date, note?: string, detail: StopDetail = {}): void {
 	const at = now.toISOString();
 	if (job.state === 'blocked_quota' && state !== 'blocked_quota' && job.timing.quotaSince) {
 		job.timing.quotaWaitMs += Math.max(0, now.getTime() - Date.parse(job.timing.quotaSince));
@@ -111,7 +128,10 @@ export function transition(job: Job, state: JobState, now: Date, note?: string):
 		job.timing.quotaSince = at;
 	}
 	job.state = state;
-	job.reason = state === 'needs_human' || state === 'blocked_quota' || state === 'blocked_test' ? note : undefined;
+	const stop = STOP_STATES.includes(state);
+	job.reason = stop ? note : undefined;
+	job.reasonCode = stop ? detail.code : undefined;
+	job.reasonStep = stop ? detail.step : undefined;
 	if (state === 'passed' || state === 'pr_open') job.timing.endedAt = at;
 	job.events.push(note ? { at, state, note } : { at, state });
 }
@@ -120,46 +140,178 @@ export interface Lock {
 	release(): void;
 }
 
+/**
+ * O dono do lock ainda roda? Depois de um crash ou de um contêiner reiniciado, o pid pode ter ido para outro
+ * programa. No Linux, a linha de comando em /proc diz se ainda é a CLI; nos outros sistemas, vale o pid vivo.
+ */
 function pidAlive(pid: number): boolean {
+	if (pid === process.pid) return true;
 	try {
 		process.kill(pid, 0);
-		return true;
 	} catch (err) {
-		return (err as NodeJS.ErrnoException).code === 'EPERM';
+		if ((err as NodeJS.ErrnoException).code !== 'EPERM') return false;
+	}
+	try {
+		const cmdline = fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8');
+		return /orquestra|orchestrator/i.test(cmdline);
+	} catch {
+		return true;
 	}
 }
 
-/** Impede dois `run`/`resume` na mesma tarefa. Um lock de processo morto é retomado. */
-export function acquireLock(cwd: string, id: string): Lock {
-	const file = jobFile(cwd, id).replace(/\.json$/, '.lock');
-	fs.mkdirSync(path.dirname(file), { recursive: true });
-	for (let attempt = 0; attempt < 2; attempt++) {
+/** Locks deste processo ainda presos, para o sinal de parada apagar os arquivos antes de sair. */
+const held = new Set<string>();
+
+/**
+ * Cria `file` já com o conteúdo, de uma vez: um arquivo temporário completo ganha o nome final por `link`, que
+ * falha se o nome existe. Quem lê o lock nunca o vê vazio. Sem link (alguns sistemas de arquivos), `wx` e escrita.
+ */
+function createWithContent(file: string, content: string): boolean {
+	const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+	fs.writeFileSync(tmp, content);
+	try {
+		fs.linkSync(tmp, file);
+		return true;
+	} catch (err) {
+		const code = (err as NodeJS.ErrnoException).code;
+		if (code === 'EEXIST') return false;
+		if (code !== 'EPERM' && code !== 'ENOTSUP' && code !== 'EXDEV' && code !== 'ENOSYS') throw err;
 		try {
 			const fd = fs.openSync(file, 'wx');
-			fs.writeSync(fd, String(process.pid));
+			fs.writeSync(fd, content);
 			fs.closeSync(fd);
+			return true;
+		} catch (fallback) {
+			if ((fallback as NodeJS.ErrnoException).code === 'EEXIST') return false;
+			throw fallback;
+		}
+	} finally {
+		try {
+			fs.unlinkSync(tmp);
+		} catch {}
+	}
+}
+
+function readLock(file: string): string | undefined {
+	try {
+		return fs.readFileSync(file, 'utf8');
+	} catch {
+		return undefined;
+	}
+}
+
+function ownerOf(text: string): number | undefined {
+	const owner = Number.parseInt(text, 10);
+	return Number.isInteger(owner) && owner > 0 ? owner : undefined;
+}
+
+/**
+ * Lock de arquivo: o conteúdo começa pelo pid do dono. Um lock de processo morto é retomado por quem segura o
+ * lock de retomada (`<lock>.takeover`), que confere o conteúdo antes de apagar.
+ */
+function lockFile(file: string, content: string, busy: (owner: number, text: string) => string): Lock {
+	fs.mkdirSync(path.dirname(file), { recursive: true });
+	for (let attempt = 0; attempt < 10; attempt++) {
+		if (createWithContent(file, content)) {
+			held.add(file);
 			let released = false;
 			return {
 				release() {
 					if (released) return;
 					released = true;
+					held.delete(file);
 					try {
 						fs.unlinkSync(file);
 					} catch {}
 				},
 			};
-		} catch (err) {
-			if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
-			const owner = Number.parseInt(fs.readFileSync(file, 'utf8'), 10);
-			if (Number.isInteger(owner) && owner > 0 && pidAlive(owner)) {
-				throw new Error(`Job ${id} is already running in process ${owner}`);
+		}
+		let text = readLock(file);
+		// Vazio: outro processo criou o lock sem `link` e ainda vai escrever o pid. Espera um pouco antes de julgar.
+		for (let wait = 0; text === '' && wait < 20; wait++) {
+			Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+			text = readLock(file);
+		}
+		if (text === undefined) continue;
+		const owner = ownerOf(text);
+		if (owner && pidAlive(owner)) throw new Error(busy(owner, text));
+		// Lock abandonado. Só quem segura `<lock>.takeover` pode apagá-lo, e só se ele ainda tem o conteúdo velho:
+		// nenhum lock vivo sai do lugar, e um lock novo não pode surgir enquanto o velho existe (o `link` falha).
+		const guard = `${file}.takeover`;
+		if (!createWithContent(guard, content)) {
+			const guardText = readLock(guard) ?? '';
+			const guardOwner = ownerOf(guardText);
+			if (guardOwner && pidAlive(guardOwner)) {
+				// Outro processo está só limpando o lock abandonado: espera e tenta de novo, sem chamar isso de ocupado.
+				Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+				continue;
 			}
 			try {
-				fs.unlinkSync(file);
+				fs.unlinkSync(guard);
+			} catch {}
+			continue;
+		}
+		try {
+			if (readLock(file) === text) fs.unlinkSync(file);
+		} catch {
+		} finally {
+			try {
+				fs.unlinkSync(guard);
 			} catch {}
 		}
 	}
-	throw new Error(`Could not lock job ${id}`);
+	throw new Error(`Could not take the lock ${path.basename(file)}`);
+}
+
+/** Impede dois `run`/`resume` na mesma tarefa. */
+export function acquireLock(cwd: string, id: string): Lock {
+	const file = jobFile(cwd, id).replace(/\.json$/, '.lock');
+	return lockFile(file, String(process.pid), (owner) => `Job ${id} is already running in process ${owner}`);
+}
+
+const repoLocks = new Map<string, { count: number; lock: Lock }>();
+
+/**
+ * Uma tarefa por vez na árvore de trabalho: planejar, testar e executar mexem nela. Duas janelas, ou o terminal
+ * e a aba, não disputam a mesma árvore. `file` fica no diretório do git (ver `lockRepository` no runner), fora
+ * da árvore. Dentro do mesmo processo o lock é reentrante.
+ */
+export function acquireRepoLock(file: string, owner: string): Lock {
+	const current = repoLocks.get(file);
+	if (current) {
+		current.count += 1;
+	} else {
+		const lock = lockFile(file, `${process.pid} ${owner}\n`, (pid, text) => {
+			const job = text.trim().replace(/^\d+\s*/, '');
+			return `Another orquestra command${job ? ` (${job})` : ''} is using this repository in process ${pid}; wait for it to finish or stop it first (if no orquestra is running, delete ${file})`;
+		});
+		repoLocks.set(file, { count: 1, lock });
+	}
+	let released = false;
+	return {
+		release() {
+			if (released) return;
+			released = true;
+			const entry = repoLocks.get(file);
+			if (!entry) return;
+			entry.count -= 1;
+			if (entry.count <= 0) {
+				repoLocks.delete(file);
+				entry.lock.release();
+			}
+		},
+	};
+}
+
+/** Apaga os arquivos de lock deste processo. Só para a saída por sinal, quando os `finally` não rodam. */
+export function releaseHeldLocks(): void {
+	for (const file of held) {
+		try {
+			fs.unlinkSync(file);
+		} catch {}
+	}
+	held.clear();
+	repoLocks.clear();
 }
 
 /** Apaga uma tarefa que ainda não editou nada: sem plano confirmado, nenhum branch foi criado. */
@@ -168,10 +320,27 @@ export function dropJob(cwd: string, id: string): void {
 	try {
 		const job = loadJob(cwd, id);
 		if (job.planConfirmed) {
-			throw new Error(`Job ${id} already started editing on ${job.branch}; it cannot be dropped. Delete the branch yourself if you no longer want it.`);
+			throw new Error(`Job ${id} already started editing on ${job.branch}; it cannot be dropped. Archive it with \`orquestra archive ${id}\`, which keeps the branch.`);
 		}
 		fs.rmSync(jobFile(cwd, id), { force: true });
 		fs.rmSync(path.join(jobsDir(cwd), `${id}.runs`), { recursive: true, force: true });
+	} finally {
+		lock.release();
+	}
+}
+
+/** Tira a tarefa da lista sem apagar nada: o JSON e os logs vão para `jobs/archive/`, e o branch não muda. */
+export function archiveJob(cwd: string, id: string): Job {
+	const lock = acquireLock(cwd, id);
+	try {
+		const job = loadJob(cwd, id);
+		const dir = archiveDir(cwd);
+		fs.mkdirSync(dir, { recursive: true });
+		if (fs.existsSync(path.join(dir, `${id}.json`))) throw new Error(`Job ${id} is already in .orquestra/jobs/archive`);
+		const runs = path.join(jobsDir(cwd), `${id}.runs`);
+		if (fs.existsSync(runs)) fs.renameSync(runs, path.join(dir, `${id}.runs`));
+		fs.renameSync(jobFile(cwd, id), path.join(dir, `${id}.json`));
+		return job;
 	} finally {
 		lock.release();
 	}

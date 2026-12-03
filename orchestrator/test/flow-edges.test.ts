@@ -124,7 +124,7 @@ test('a planner that edits files in read-only mode stops before any branch, and 
 	const job = await runJob(ctx, await createJob(ctx, 'write a'));
 
 	assert.equal(job.state, 'needs_human');
-	assert.match(job.reason ?? '', /planner edited files in read-only mode \(sneaky\.txt\)/);
+	assert.match(job.reason ?? '', /files changed while the planner was reading \(sneaky\.txt\); the planner cannot write, so they are probably yours/);
 	assert.equal(read(cwd, 'sneaky.txt'), 'planner wrote this', 'nothing on the person\'s branch is reverted');
 	assert.equal(git(cwd, 'branch', '--list', 'orquestra/*'), '');
 	assert.equal(job.plan, undefined);

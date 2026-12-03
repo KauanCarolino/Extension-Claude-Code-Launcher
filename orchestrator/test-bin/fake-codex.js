@@ -28,7 +28,7 @@ if (args[0] !== 'exec') {
 	process.exit(2);
 }
 
-const WITH_VALUE = new Set(['--color', '--sandbox', '-c']);
+const WITH_VALUE = new Set(['--color', '--sandbox', '-c', '--model']);
 const BOOL = new Set(['--json', '--ephemeral']);
 const opts = {};
 let prompt;
@@ -92,4 +92,5 @@ if (opts['--sandbox'] === 'read-only') {
 emit({ type: 'item.started', item: { id: 'item_1', type: 'command_execution', command: 'bash -lc cat math.js', status: 'in_progress' } });
 const file = path.join(process.cwd(), 'math.js');
 fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('a - b', 'a + b'));
+emit({ type: 'item.completed', item: { id: 'item_2', type: 'file_change', changes: [{ path: file, kind: 'update' }], status: 'completed' } });
 finish('Fixed add in math.js.');

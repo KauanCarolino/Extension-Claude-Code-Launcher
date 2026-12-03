@@ -106,6 +106,9 @@ class LauncherViewProvider implements vscode.WebviewViewProvider, vscode.Disposa
 		this.viewSubscriptions.splice(0).forEach((item) => item.dispose());
 	}
 
+	/** A view está à vista agora (não recolhida nem atrás de outra). */
+	isVisible(): boolean { return !this.disposed && !!this.view?.visible; }
+
 	/** Mensagem avulsa para a página (usada pelas abas de skills, regras, agentes e MCP). */
 	postRaw(message: unknown): Thenable<boolean> | undefined {
 		return this.disposed ? undefined : this.view?.webview.postMessage(message);
@@ -261,7 +264,7 @@ export function activate(context: vscode.ExtensionContext): void {
 	registerInline(context, changes);
 	scheduleActiveChat(1000);
 	skills = registerSkills(context, (message) => { void provider?.postRaw(message); });
-	orchestra = new OrchestraController(context, (message) => { void provider?.postRaw(message); });
+	orchestra = new OrchestraController(context, (message) => { void provider?.postRaw(message); }, () => provider?.isVisible() ?? false);
 	context.subscriptions.push(orchestra);
 	catalogs = registerCatalogs(context, (message) => { void provider?.postRaw(message); }, (panel) => {
 		if (!orchestra) { return; }

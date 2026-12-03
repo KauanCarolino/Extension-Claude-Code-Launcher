@@ -1,7 +1,10 @@
 // Git pelo `execFile`, com argumentos em lista: o PowerShell não reinterpreta aspas no caminho.
 import { execFile } from 'node:child_process';
+import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
+import { clipAtWord } from './text';
 
 export const JOB_TRAILER = 'Orquestra-Job';
 export const STEP_TRAILER = 'Orquestra-Step';
@@ -12,9 +15,18 @@ export interface GitResult {
 	stderr: string;
 }
 
+/**
+ * Comandos que rodam com os hooks da pessoa. Nos outros (commit, switch, add, reset, status), um hook escrito pelo
+ * worker na árvore (`.githooks/post-commit`, o `.husky/<hook>` do husky 9) rodaria fora da sandbox do modelo antes de
+ * alguém ver. `push` leva o pre-push da pessoa; `rev-parse` diz onde ficam os hooks de verdade, para a guarda do `.git`.
+ */
+const WITH_HOOKS = new Set(['push', 'rev-parse']);
+
 export function git(cwd: string, args: string[], allowFail = false): Promise<GitResult> {
+	const command = args.find((a) => !a.startsWith('-'));
+	const full = command && WITH_HOOKS.has(command) ? args : ['-c', `core.hooksPath=${os.devNull}`, ...args];
 	return new Promise((resolve, reject) => {
-		execFile('git', args, { cwd, maxBuffer: 64 * 1024 * 1024, windowsHide: true }, (err, stdout, stderr) => {
+		execFile('git', full, { cwd, maxBuffer: 64 * 1024 * 1024, windowsHide: true }, (err, stdout, stderr) => {
 			const e = err as (Error & { code?: number | string }) | null;
 			if (e?.code === 'ENOENT') {
 				reject(new Error('git was not found on PATH'));
@@ -79,10 +91,15 @@ export async function isClean(cwd: string): Promise<boolean> {
 	return (await changedFiles(cwd)).length === 0;
 }
 
+/** Caminho de um arquivo dentro do diretório do git desta árvore de trabalho (`.git/<nome>`, ou o do worktree). */
+export async function gitPath(cwd: string, name: string): Promise<string> {
+	const r = await git(cwd, ['rev-parse', '--git-path', name]);
+	return path.resolve(cwd, r.stdout.trim());
+}
+
 /** Garante que os jobs locais nunca sujem a árvore, sem tocar no .gitignore da pessoa. */
 export async function excludeJobsDir(cwd: string): Promise<void> {
-	const r = await git(cwd, ['rev-parse', '--git-path', 'info/exclude']);
-	const file = path.resolve(cwd, r.stdout.trim());
+	const file = await gitPath(cwd, 'info/exclude');
 	const line = '/.orquestra/jobs/';
 	const current = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
 	if (current.split(/\r?\n/).includes(line)) return;
@@ -110,24 +127,85 @@ export const SUBJECT_MAX = 72;
 
 /**
  * Mensagem do commit de um passo. Um título longo vira um assunto cortado na última palavra inteira,
- * com "…", e o título completo vai para o corpo, para nada se perder no meio da frase.
+ * com "…", e o título completo vai para o corpo, para nada se perder no meio da frase. O resumo do
+ * worker, quando há, também vai no corpo.
  */
-export function commitMessage(title: string, jobId: string, stepId: string): string {
+export function commitMessage(title: string, jobId: string, stepId: string, summary?: string): string {
 	const full = title.replace(/\s+/g, ' ').trim() || `Step ${stepId}`;
-	let subject = full;
-	if (full.length > SUBJECT_MAX) {
-		const head = full.slice(0, SUBJECT_MAX - 1);
-		const space = head.lastIndexOf(' ');
-		// Uma palavra única maior que o teto é cortada no meio; senão, o corte fica na última palavra inteira.
-		subject = `${(space > SUBJECT_MAX / 2 ? head.slice(0, space) : head).replace(/[\s,;:.-]+$/, '')}…`;
-	}
-	const body = subject === full ? '' : `${full}\n\n`;
-	return `${subject}\n\n${body}${JOB_TRAILER}: ${jobId}\n${STEP_TRAILER}: ${stepId}\n`;
+	const subject = clipAtWord(full, SUBJECT_MAX);
+	const body = [subject === full ? '' : full, summary?.replace(/\s+/g, ' ').trim() ?? ''].filter(Boolean);
+	return `${subject}\n\n${body.map((b) => `${b}\n\n`).join('')}${JOB_TRAILER}: ${jobId}\n${STEP_TRAILER}: ${stepId}\n`;
 }
 
-export async function commitFiles(cwd: string, files: string[], title: string, jobId: string, stepId: string): Promise<string> {
-	await git(cwd, ['add', '-A', '--', ...files]);
-	const message = commitMessage(title, jobId, stepId);
+/** Chaves do git config que rodam um programa ou trazem outro arquivo de config. */
+const RISKY_CONFIG = /^(core\.(fsmonitor|hookspath|sshcommand|pager|editor|askpass|gitproxy|alternaterefscommand|worktree|bare)|diff\.external|remote\.[^=]*\.(uploadpack|receivepack|vcs|url|pushurl|proxy)|alias\.|filter\.|diff\.[^=]*\.(textconv|command)|merge\.[^=]*\.driver|include\.|includeif\.|credential\.|gpg\.|sequence\.editor|uploadpack\.|receivepack\.|protocol\.|url\.)/i;
+
+/**
+ * Retrato do que, dentro do diretório do git, roda código: as chaves de risco do `config` e do config do worktree
+ * (um `core.fsmonitor`, um alias) e os hooks. O `git status` não enxerga `.git/`, então a conferência dos arquivos
+ * mudados nunca pegaria uma escrita ali. Cada arquivo pelo caminho absoluto: os hooks pelo conteúdo (tamanho e
+ * sha1), o config pelo hash das chaves de risco.
+ */
+export async function gitGuardSnapshot(cwd: string): Promise<Map<string, string>> {
+	const files = new Map<string, string>();
+	// Só arquivos: o git roda os hooks do primeiro nível, e uma pasta ali muda de mtime a cada arquivo novo dentro dela.
+	// Pelo conteúdo, não pelo mtime: o husky regrava `.husky/_` a cada `npm install` com o mesmo texto, e isso não é
+	// o modelo mexendo em hook. Hooks e config são pequenos; um arquivo grande fica no tamanho e no mtime.
+	const entry = (file: string) => {
+		try {
+			const st = fs.statSync(file);
+			if (!st.isFile()) return;
+			files.set(file, st.size <= 1024 * 1024 ? `${st.size}:${crypto.createHash('sha1').update(fs.readFileSync(file)).digest('hex')}` : `${st.size}:${st.mtimeMs}`);
+		} catch {}
+	};
+	// Do config só valem as chaves que fazem o git rodar código: o VS Code e o próprio git gravam ali o tempo todo
+	// (`branch.<nome>.*`, `remote.*`), e isso não é o modelo plantando nada.
+	for (const name of ['config', 'config.worktree']) {
+		const file = await gitPath(cwd, name);
+		if (!fs.existsSync(file)) continue;
+		const r = await git(cwd, ['config', '--file', file, '--includes', '--list'], true);
+		const risky = r.stdout.split(/\r?\n/).filter((l) => RISKY_CONFIG.test(l)).sort().join('\n');
+		files.set(file, `keys:${crypto.createHash('sha1').update(risky).digest('hex')}`);
+	}
+	// `--git-path hooks` já segue um `core.hooksPath` (com `~`), dentro ou fora da árvore.
+	const hooks = await gitPath(cwd, 'hooks');
+	try {
+		for (const name of fs.readdirSync(hooks)) entry(path.join(hooks, name));
+	} catch {}
+	return files;
+}
+
+/** Arquivos que o branch mudou desde a base, por qualquer commit, inclusive os que o orquestrador não criou. */
+export async function filesChangedSince(cwd: string, base: string, branch: string): Promise<string[]> {
+	// Sem detecção de renomeação: um `.env` renomeado para um nome liberado aparece com os dois nomes. Um erro do
+	// git é erro: lista vazia deixaria passar o que devia barrar.
+	const r = await git(cwd, ['diff', '--no-ext-diff', '--no-renames', '--name-only', `${base}..refs/heads/${branch}`]);
+	return r.stdout.split(/\r?\n/).filter(Boolean);
+}
+
+/**
+ * Hooks rastreados que o branch da tarefa mudou desde a base: a pasta dos hooks (dentro da árvore) e, no husky
+ * (`.husky/_`), a pasta de cima, onde ficam os scripts que os hooks chamam. O `git push` roda o `pre-push`.
+ */
+export async function hookChangesSince(cwd: string, base: string, branch: string): Promise<string[]> {
+	const hooks = await gitPath(cwd, 'hooks');
+	const rel = path.relative(cwd, hooks);
+	if (!rel || path.isAbsolute(rel) || rel === '..' || rel.startsWith(`..${path.sep}`) || rel.split(path.sep)[0].toLowerCase() === '.git') return [];
+	const dirs = [rel, ...(path.basename(rel) === '_' ? [path.dirname(rel)] : [])].map((d) => d.replace(/\\/g, '/'));
+	const r = await git(cwd, ['diff', '--no-ext-diff', '--no-renames', '--name-only', `${base}..refs/heads/${branch}`, '--', ...dirs]);
+	return r.stdout.split(/\r?\n/).filter(Boolean);
+}
+
+/** Arquivos do retrato que apareceram, mudaram ou sumiram. */
+export function guardChanges(before: Map<string, string>, after: Map<string, string>): string[] {
+	const changed = [...after].filter(([file, stat]) => before.get(file) !== stat).map(([file]) => file);
+	return [...changed, ...[...before.keys()].filter((file) => !after.has(file))];
+}
+
+export async function commitFiles(cwd: string, files: string[], title: string, jobId: string, stepId: string, summary?: string): Promise<string> {
+	// Caminhos literais: um nome com `*` ou começando por `:(` não vira padrão nem "magia" do git.
+	await git(cwd, ['--literal-pathspecs', 'add', '-A', '--', ...files]);
+	const message = commitMessage(title, jobId, stepId, summary);
 	await git(cwd, ['commit', '--quiet', '--no-verify', '-m', message]);
 	return head(cwd);
 }
@@ -157,6 +235,17 @@ export async function stepCommits(cwd: string, branch: string, baseCommit: strin
 	return out;
 }
 
+export async function refExists(cwd: string, ref: string): Promise<boolean> {
+	return (await git(cwd, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], true)).code === 0;
+}
+
+/** `ancestor` já está em `ref`? Falso também quando `ref` não existe. */
+export async function isAncestor(cwd: string, ancestor: string, ref: string): Promise<boolean> {
+	const exists = await git(cwd, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], true);
+	if (exists.code !== 0) return false;
+	return (await git(cwd, ['merge-base', '--is-ancestor', ancestor, ref], true)).code === 0;
+}
+
 export async function remoteExists(cwd: string, remote: string): Promise<boolean> {
 	return (await git(cwd, ['remote', 'get-url', remote], true)).code === 0;
 }
@@ -167,5 +256,6 @@ export async function pushBranch(cwd: string, remote: string, branch: string): P
 }
 
 export async function diffSince(cwd: string, baseCommit: string): Promise<string> {
-	return (await git(cwd, ['diff', '--no-color', `${baseCommit}..HEAD`])).stdout;
+	// `--no-ext-diff` e `--no-textconv`: nenhum programa de diff configurado roda aqui.
+	return (await git(cwd, ['diff', '--no-color', '--no-ext-diff', '--no-textconv', `${baseCommit}..HEAD`])).stdout;
 }

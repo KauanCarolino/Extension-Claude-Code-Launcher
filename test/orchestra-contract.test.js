@@ -89,7 +89,7 @@ test('contract: the packaged CLI plans, runs and tests; the tab reads every stat
 	assert.equal(job.goal, 'add() returns the sum');
 	assert.equal(job.planConfirmed, false);
 	assert.deepEqual(job.steps.map((s) => [s.id, s.title, s.status]), [['1', 'Fix add in math.js', 'pending']]);
-	assert.deepEqual(o.jobActions(job), ['confirm', 'drop']);
+	assert.deepEqual(o.jobActions(job), ['confirm', 'replan', 'drop']);
 	assert.equal(git(cwd, 'rev-parse', '--abbrev-ref', 'HEAD'), 'main', 'nothing is edited before the confirmation');
 
 	const run = await cli(cwd, { kind: 'confirm', id: job.id, pr: false }, e);
@@ -104,7 +104,7 @@ test('contract: the packaged CLI plans, runs and tests; the tab reads every stat
 	assert.equal(job.lastTest.passed, true);
 	assert.equal(job.lastTest.command, 'node --test');
 	assert.ok(job.timing.endedAt);
-	assert.deepEqual(o.jobActions(job), ['pr']);
+	assert.deepEqual(o.jobActions(job), ['pr', 'archive']);
 	assert.equal(git(cwd, 'log', '-1', '--format=%s'), 'Fix add in math.js');
 	assert.match(git(cwd, 'log', '-1', '--format=%(trailers:key=Orquestra-Job,valueonly)'), new RegExp(job.id));
 
@@ -123,7 +123,8 @@ test('contract: the packaged CLI recognizes the quota text embedded in the bundl
 	assert.equal(job.state, 'blocked_quota', `${job.reason}\n${run.stderr}`);
 	assert.match(job.reason, /5-hour limit/);
 	assert.ok(job.timing.quotaSince);
-	assert.deepEqual(o.jobActions(job), ['resume', 'discard']);
+	assert.deepEqual(o.jobActions(job), ['resume', 'discard', 'archive']);
+	assert.equal(job.reasonCode, 'quota');
 	assert.equal(git(cwd, 'status', '--porcelain'), '', 'the half-done edit is dropped');
 
 	const resumed = await cli(cwd, { kind: 'resume', id: job.id, discard: false }, env(cwd));

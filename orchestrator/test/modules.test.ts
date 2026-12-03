@@ -36,9 +36,10 @@ test('project: every field is checked, and a bad value names the field', () => {
 		[{ maxRepairCycles: 3 }, /maxRepairCycles must be an integer from 0 to 2/],
 		[{ maxRepairCycles: -1 }, /maxRepairCycles/],
 		[{ maxRepairCycles: 1.5 }, /maxRepairCycles/],
-		[{ testTimeoutSec: 0 }, /testTimeoutSec must be a positive integer/],
+		[{ testTimeoutSec: 0 }, /testTimeoutSec must be a whole number of seconds from 1 to 86400/],
 		[{ testTimeoutSec: '60' }, /testTimeoutSec/],
-		[{ modelTimeoutSec: 2.5 }, /modelTimeoutSec must be a positive integer/],
+		[{ modelTimeoutSec: 2.5 }, /modelTimeoutSec must be a whole number of seconds/],
+		[{ modelTimeoutSec: 3000000 }, /modelTimeoutSec must be a whole number of seconds from 1 to 86400/],
 		[{ allowBash: 'npm test' }, /allowBash must be a list/],
 		[{ allowBash: [''] }, /allowBash must be a list/],
 		[{ allowBash: ['git status'] }, /allowBash cannot include git or gh/],
@@ -49,8 +50,18 @@ test('project: every field is checked, and a bad value names the field', () => {
 		[{ defaultProvider: 'gpt' }, /defaultProvider must be one of claude, codex/],
 		[{ deny: '**/.env' }, /deny must be a list of glob strings/],
 		[{ deny: [''] }, /deny must be a list/],
+		[{ deny: ['config/{prod,staging}.json'] }, /one pattern per entry \(no \{a,b\} or \[abc\]\)/],
+		[{ deny: ['keys/[ab].pem'] }, /no \{a,b\} or \[abc\]/],
+		[{ deny: ['./'] }, /deny entry names no path/],
 	];
 	for (const [raw, message] of bad) assert.throws(() => parseProject(raw), message, JSON.stringify(raw));
+});
+
+test('project: a deny entry written as a path from the root or as a folder still matches what git status lists', () => {
+	const { deny } = parseProject({ deny: ['./config/prod.json', '/secrets/**', 'keys/', 'certs\\'] });
+	assert.deepEqual(deny.slice(DEFAULT_DENY.length), ['config/prod.json', 'secrets/**', 'keys/**', 'certs/**']);
+	for (const file of ['config/prod.json', 'secrets/db.txt', 'keys/id.txt', 'keys/a/b.txt', 'certs/ca.crt']) assert.ok(isDenied(file, deny), file);
+	assert.equal(isDenied('config/prod.json.bak', deny), false);
 });
 
 test('project: a full config is read as given, and allowBash entries are trimmed', () => {

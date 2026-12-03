@@ -35,7 +35,7 @@ Hook compatibility is verified separately. Automatic mode requires the schema of
 
 ## Orchestrator
 
-The `orquestra` CLI has its own suite (`npm run test:orchestrator`, 94 tests), listed file by file in the [orchestrator README](../orchestrator/README.md#tests). It runs the whole flow (plan, steps, commits, test, repairs, push and PR to a bare repository in a temporary folder) with fake `claude`, `codex` and `gh` binaries, and covers the paths that stop a job: quota on one or both models, a denied file, files outside the step, a commit made by the worker, a planner that edits, a test that hangs, a stale lock and a dirty tree. `npm test` adds the tab's side and a contract run: the packaged `dist/orchestrator/cli.js` goes through a whole job, including a quota pause recognized from the texts embedded in the bundle, and the tab's code reads every state it writes. The package test checks that the VSIX carries the CLI and that it runs without `node_modules`. In `--vsix` mode, the host test runs the installed CLI on the editor's own Electron through a whole job.
+The `orquestra` CLI has its own suite (`npm run test:orchestrator`, 172 tests), listed file by file in the [orchestrator README](../orchestrator/README.md#tests). It runs the whole flow (plan, steps, commits, test, repairs, push and PR to a bare repository in a temporary folder) with fake `claude`, `codex` and `gh` binaries, and covers the paths that stop a job: quota on one or both models, a denied file, files outside the step, a commit made by the worker, a planner that edits, a test that hangs, a stale lock and a dirty tree. It also covers the plan conversation (questions, replan, skip), twice the turns after a turn limit, a model per path, the base test, a checkout moved in the middle of a step, the copy of what is discarded, the repository lock, a deleted branch, the PR base, a repair kept inside the plan, quota only for failed calls, and files left by the test or the check. `npm test` adds the tab's side and a contract run: the packaged `dist/orchestrator/cli.js` goes through a whole job, including a quota pause recognized from the texts embedded in the bundle, and the tab's code reads every state it writes. The package test checks that the VSIX carries the CLI and that it runs without `node_modules`. In `--vsix` mode, the host test runs the installed CLI on the editor's own Electron through a whole job.
 
 What this does not prove:
 
@@ -43,7 +43,8 @@ What this does not prove:
 - **Real quota messages.** The quota texts come from the Claude Code 2.1.331 binary and from the Codex source code, not from a captured run (`orchestrator/fixtures/quota/README.md`).
 - **Windows.** Locally, Windows is simulated: `process.platform` is set to `win32`, and `cmd.exe` and `taskkill` are replaced by scripts that record their arguments. That checks the exact command line, not how the real `cmd.exe` reads it. The real ones run only in the Windows CI.
 - **The interactive question** (`[y/N]`) is tested in a real terminal only on Linux, through `script`.
-- **The tab's page and controller** ([`src/orchestra-view.ts`](../src/orchestra-view.ts), `media/orchestra.js`) have no automated UI test beyond opening the tab command in the host test; their rules (CLI lookup, arguments, job reading, buttons per state, message validation) are tested in `test/orchestra.test.js`.
+- **The stream of a real CLI.** The progress lines and the turn limit come from the `stream-json` events of the fake `claude` and the JSONL of the fake `codex`, shaped after the real ones. A real CLI that renames an event would lose the progress lines, not the result.
+- **The tab's controller** ([`src/orchestra-view.ts`](../src/orchestra-view.ts)) has no automated test beyond opening the tab command in the host test; its rules (CLI lookup, arguments, job reading, buttons per state, message validation) are tested in `test/orchestra.test.js`. The page (`media/orchestra.js`) runs on a minimal DOM in `test/orchestra-page.test.js`, which checks when a request or an answer leaves its box; layout and focus in a real browser are not tested.
 
 Local run on 2026-11-28, Linux x64, runner Node 23.6.0, with a VSIX built from the working tree before the release:
 
@@ -51,6 +52,13 @@ Local run on 2026-11-28, Linux x64, runner Node 23.6.0, with a VSIX built from t
 | --- | --- | --- |
 | `test:orchestrator` (94 tests), `npm test` (419 tests), `test:package` | — | passed |
 | `test:host --vsix --download-version 1.94.0` (16 checks, 2 of them for the orchestrator) | VS Code 1.94.0, host Node 20.16.0 | passed, with `TMPDIR` in the home because `/tmp` had no trash |
+
+Local run of the 1.4.0 VSIX (SHA-256 `2e0486c127736eaa6384825a18ad48e107c5244c623524c6cc11db2a6b97c556`) on 2026-12-02 and 2026-12-03, Linux x64, runner Node 23.6.0:
+
+| Scenario | Editor | Result |
+| --- | --- | --- |
+| `test:orchestrator` (172 tests), `npm test` (428 tests), `test:package`, `verify:package` | — | passed |
+| `test:host --vsix --download-version 1.94.0` (16 checks, 2 of them for the orchestrator) | VS Code 1.94.0, host Node 20.16.0 | passed, with `TMPDIR` in the home and the real display (no `xvfb-run`) |
 
 ## 1.0.0 record
 

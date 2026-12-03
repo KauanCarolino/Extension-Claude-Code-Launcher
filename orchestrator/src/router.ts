@@ -1,13 +1,25 @@
 // Roteador: escolhe o modelo e o caminho de cada passo por confiança, risco, cota e histórico local.
+import { CAPS } from './budget';
 import { isConfident, type Calibration } from './calibrate';
-import type { Job, PlanStep, Provider, ProviderId, RoutePath } from './types';
+import type { Job, PlanStep, Provider, ProviderId, RoutePath, Step } from './types';
 
 export const CHEAP_MAX_FILES = 3;
+/** Teto absoluto de turnos de uma chamada, mesmo depois de dobrar. */
+export const MAX_TURNS = 40;
 
 export function choosePath(step: PlanStep, cal: Calibration, threshold?: number): RoutePath {
 	const confident = isConfident(cal, step.confidence, threshold);
 	const small = step.files.length > 0 && step.files.length <= CHEAP_MAX_FILES;
 	return confident && step.risk === 'low' && small ? 'cheap' : 'full';
+}
+
+/**
+ * Teto de turnos de um passo: o do caminho, mais dois por arquivo editável além do segundo e um por referência
+ * (até cinco). Cada vez que o passo bateu no teto, o seguinte dobra, até `MAX_TURNS`.
+ */
+export function stepTurns(path: RoutePath, step: Readonly<{ files: Step['files']; context?: Step['context']; turnLimitHits?: Step['turnLimitHits'] }>): number {
+	const base = CAPS[path].maxTurns + 2 * Math.max(0, step.files.length - 2) + Math.min(step.context?.length ?? 0, 5);
+	return Math.min(base * 2 ** Math.min(step.turnLimitHits ?? 0, 6), MAX_TURNS);
 }
 
 export interface PickOptions {

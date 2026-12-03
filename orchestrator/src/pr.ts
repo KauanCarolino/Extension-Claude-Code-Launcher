@@ -4,6 +4,7 @@ import * as os from 'node:os';
 import * as g from './git';
 import { resolveOnPath, runFile } from './proc';
 import { formatDuration } from './status';
+import { clipAtWord } from './text';
 import type { Job } from './types';
 
 export interface Publisher {
@@ -26,9 +27,13 @@ export function findGh(env: NodeJS.ProcessEnv = process.env): string | undefined
 
 export const TITLE_MAX = 72;
 
+/** Branch que recebe o PR: o escolhido quando a tarefa foi criada, ou `baseBranch` nas tarefas mais antigas. */
+export function prBase(job: Job): string {
+	return job.prBase ?? job.baseBranch;
+}
+
 export function prTitle(job: Job): string {
-	const text = (job.plan?.goal || job.request).split(/\r?\n/)[0].trim();
-	return text.length > TITLE_MAX ? `${text.slice(0, TITLE_MAX - 1).trimEnd()}…` : text;
+	return clipAtWord((job.plan?.goal || job.request).split(/\r?\n/)[0], TITLE_MAX);
 }
 
 export function prBody(job: Job): string {
@@ -36,7 +41,11 @@ export function prBody(job: Job): string {
 	if (job.plan) {
 		lines.push('## Steps', '');
 		for (const s of job.steps) {
-			lines.push(`- ${s.commit ? `\`${s.commit.slice(0, 8)}\` ` : ''}${s.title}${s.provider ? ` (${s.provider})` : ''}`);
+			if (s.status === 'skipped') {
+				lines.push(`- ~~${s.title}~~ (skipped)`);
+				continue;
+			}
+			lines.push(`- ${s.commit ? `\`${s.commit.slice(0, 8)}\` ` : ''}${s.title}${s.provider ? ` (${s.provider})` : ''}${s.summary ? `: ${s.summary}` : ''}`);
 		}
 		if (job.repairCycles) lines.push(`- ${job.repairCycles} repair cycle(s) after the first test run`);
 		lines.push('');
@@ -84,7 +93,9 @@ export class GhPublisher implements Publisher {
 		if (!bin) return { ok: false, reason: 'gh was not found (install the GitHub CLI, put it on PATH, or set ORQUESTRA_GH_BIN)' };
 		const auth = await runFile(bin, ['auth', 'status'], { cwd: os.tmpdir(), timeoutMs: 30_000, env: this.env });
 		if (auth.spawnError) return { ok: false, reason: `could not start gh: ${auth.spawnError}` };
-		if (auth.exitCode !== 0) return { ok: false, reason: `gh is not logged in (run \`gh auth login\`): ${firstLine(auth.stderr + auth.stdout)}` };
+		// O gh sai com 1 quando qualquer conta configurada tem token ruim, mesmo com o github.com em ordem.
+		const loggedIn = auth.exitCode === 0 || /✓ Logged in to github\.com/.test(auth.stdout + auth.stderr);
+		if (!loggedIn) return { ok: false, reason: `gh is not logged in (run \`gh auth login\`): ${firstLine(auth.stderr + auth.stdout)}` };
 		this.bin = bin;
 		return { ok: true };
 	}
@@ -97,8 +108,13 @@ export class GhPublisher implements Publisher {
 		const status = await this.available();
 		if (!status.ok || !this.bin) throw new Error(status.reason ?? 'gh is not available');
 		if (!(await g.remoteExists(cwd, this.opts.remote))) throw new Error(`the remote "${this.opts.remote}" does not exist in this repository`);
-		if ((await g.currentBranch(cwd)) !== job.branch) throw new Error(`the checked-out branch is not ${job.branch}`);
+		if (!(await g.branchExists(cwd, job.branch))) throw new Error(`the branch ${job.branch} does not exist in this repository`);
 
+		// Base que não está no remoto (um branch local nunca enviado): o PR não teria para onde ir.
+		const base = prBase(job);
+		if (base !== job.baseBranch && !(await g.refExists(cwd, `refs/remotes/${this.opts.remote}/${base}`))) {
+			throw new Error(`the pull request would go into ${base}, which is not on ${this.opts.remote}; push ${base} first, then run \`orquestra resume ${job.id} --pr\``);
+		}
 		// Sem `--force`: se o branch remoto divergiu, a pessoa decide.
 		await g.pushBranch(cwd, this.opts.remote, job.branch);
 
@@ -112,7 +128,7 @@ export class GhPublisher implements Publisher {
 			}
 		}
 
-		const args = ['pr', 'create', '--base', job.baseBranch, '--head', job.branch, '--title', prTitle(job), '--body-file', '-'];
+		const args = ['pr', 'create', '--base', prBase(job), '--head', job.branch, '--title', prTitle(job), '--body-file', '-'];
 		if (this.opts.draft) args.push('--draft');
 		const created = await this.gh(cwd, args, prBody(job));
 		if (created.timedOut) throw new Error('gh pr create timed out');

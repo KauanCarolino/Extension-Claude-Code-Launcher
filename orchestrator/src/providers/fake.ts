@@ -3,7 +3,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import type { Provider, ProviderId, RunResult, WorkPacket } from '../types';
+import type { Provider, ProviderId, RunHooks, RunResult, WorkPacket } from '../types';
 import { matchesQuotaFixtures, quotaFixture } from './quota';
 
 export interface FakeAction {
@@ -16,6 +16,15 @@ export interface FakeAction {
 	/** Desobedece a instrução e commita sozinho. */
 	commit?: boolean;
 	stderr?: string;
+	/** Termina como um CLI que ficou sem turnos. */
+	hitTurnLimit?: boolean;
+	turns?: number;
+	model?: string;
+	usage?: { inputTokens: number; outputTokens: number };
+	/** Linhas de andamento, como as de um CLI de verdade. */
+	progress?: string[];
+	/** Roda durante a chamada, antes da resposta: para simular a pessoa mexendo na árvore no meio do passo. */
+	during?: (packet: WorkPacket) => void;
 }
 
 export type FakeScript = (packet: WorkPacket, call: number) => FakeAction;
@@ -45,10 +54,11 @@ export class FakeProvider implements Provider {
 		return this.unavailable ? { ok: false, reason: this.unavailable } : { ok: true };
 	}
 
-	async run(packet: WorkPacket): Promise<RunResult> {
+	async run(packet: WorkPacket, hooks?: RunHooks): Promise<RunResult> {
 		this.calls.push(packet);
 		const action = this.script(packet, this.calls.length);
 		const started = Date.now();
+		for (const line of action.progress ?? []) hooks?.progress?.(line);
 		if (!packet.readOnly) {
 			for (const [rel, content] of Object.entries(action.files ?? {})) {
 				const file = path.join(packet.cwd, rel);
@@ -65,14 +75,24 @@ export class FakeProvider implements Provider {
 				execFileSync('git', ['commit', '--quiet', '-m', 'worker commit'], { cwd: packet.cwd });
 			}
 		}
+		action.during?.(packet);
+		const extra = {
+			...(action.usage ? { usage: action.usage } : {}),
+			...(action.turns !== undefined ? { turns: action.turns } : {}),
+			...(action.model ? { model: action.model } : {}),
+		};
 		if (action.quota) {
-			return { exitCode: 1, output: '', stderr: this.quotaText, durationMs: Date.now() - started };
+			return { exitCode: 1, output: '', stderr: this.quotaText, durationMs: Date.now() - started, ...extra };
+		}
+		if (action.hitTurnLimit) {
+			return { exitCode: 1, output: '', stderr: '', error: 'fake error_max_turns', durationMs: Date.now() - started, hitTurnLimit: true, ...extra };
 		}
 		return {
 			exitCode: action.exitCode ?? 0,
 			output: action.output ?? 'done',
 			stderr: action.stderr ?? '',
 			durationMs: Date.now() - started,
+			...extra,
 		};
 	}
 

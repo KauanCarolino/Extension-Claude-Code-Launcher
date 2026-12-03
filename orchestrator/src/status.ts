@@ -1,6 +1,6 @@
 // O que o `status` mostra: estado, passos e os quatro tempos, com a espera de cota à parte.
 import { quotaWaitMs, wallMs } from './job';
-import type { Job } from './types';
+import type { Job, Step, TestRecord } from './types';
 
 export function formatDuration(ms: number): string {
 	const s = Math.round(ms / 1000);
@@ -10,18 +10,41 @@ export function formatDuration(ms: number): string {
 	return `${Math.floor(m / 60)}h${String(m % 60).padStart(2, '0')}m`;
 }
 
+function mark(step: Step): string {
+	if (step.status === 'done') return 'x';
+	if (step.status === 'running') return '>';
+	if (step.status === 'skipped') return '-';
+	return ' ';
+}
+
+function testLine(t: TestRecord): string {
+	return `${t.passed ? 'passed' : 'failed'} — ${t.command} (${t.timedOut ? 'timeout' : `exit ${String(t.exitCode)}`}, ${formatDuration(t.durationMs)})`;
+}
+
+/** Perguntas do planner ainda sem resposta, com o comando que responde. */
+export function formatQuestions(job: Job): string {
+	const lines = ['The planner needs answers before it can plan:'];
+	for (const q of job.questions ?? []) lines.push(`  - ${q}`);
+	lines.push('', `Answer with \`orquestra replan ${job.id} "<answers>"\`, or run \`orquestra resume ${job.id}\` to plan with its best assumptions.`);
+	return lines.join('\n');
+}
+
 export function formatStatus(job: Job, now: Date): string {
 	const lines: string[] = [];
 	lines.push(`Job ${job.id}  ${job.state}${job.reason ? ` — ${job.reason}` : ''}`);
 	lines.push(`Request: ${job.request}`);
 	lines.push(`Branch:  ${job.branch}`);
+	if (job.questions?.length) {
+		lines.push('Questions:');
+		for (const q of job.questions) lines.push(`  - ${q}`);
+	}
 	if (job.plan) {
 		if (!job.planConfirmed) lines.push('Plan:    waiting for confirmation');
 		lines.push(`Goal:    ${job.plan.goal}`);
 		for (const s of job.steps) {
-			const mark = s.status === 'done' ? 'x' : s.status === 'running' ? '>' : ' ';
-			const extra = [s.provider, s.commit?.slice(0, 8), `conf ${s.confidence.toFixed(2)}`, s.risk].filter(Boolean).join(', ');
-			lines.push(`  [${mark}] ${s.id}. ${s.title} (${extra})`);
+			const extra = [s.status === 'skipped' ? 'skipped' : '', s.provider, s.commit?.slice(0, 8), `conf ${s.confidence.toFixed(2)}`, s.risk].filter(Boolean).join(', ');
+			lines.push(`  [${mark(s)}] ${s.id}. ${s.title} (${extra})`);
+			if (s.summary) lines.push(`        ${s.summary}`);
 		}
 	}
 	if (job.repairCycles) lines.push(`Repairs: ${job.repairCycles}`);
@@ -35,26 +58,45 @@ export function formatStatus(job: Job, now: Date): string {
 	lines.push(`  quota   ${formatDuration(quotaWaitMs(job, now))}`);
 	lines.push(`Input:   ~${job.budget.inputTokensEstimate} tokens sent in ${job.budget.calls} call(s) (local estimate, not your subscription usage)`);
 	if (job.budget.reportedInputTokens !== undefined) {
-		lines.push(`Usage:   ${job.budget.reportedInputTokens} in / ${job.budget.reportedOutputTokens ?? 0} out, as reported by the CLIs (with cache and tool turns)`);
+		const discarded = job.budget.discardedInputTokens
+			? `; ${job.budget.discardedInputTokens} in / ${job.budget.discardedOutputTokens ?? 0} out went to discarded attempts`
+			: '';
+		lines.push(`Usage:   ${job.budget.reportedInputTokens} in / ${job.budget.reportedOutputTokens ?? 0} out, as reported by the CLIs (with cache and tool turns)${discarded}`);
 	}
-	if (job.lastTest) {
-		const t = job.lastTest;
-		lines.push(`Last test: ${t.passed ? 'passed' : 'failed'} — ${t.command} (${t.timedOut ? 'timeout' : `exit ${String(t.exitCode)}`}, ${formatDuration(t.durationMs)})`);
+	if (job.baselineTest) {
+		const leftovers = job.baselineTest.leftovers?.length ? `; left files behind: ${job.baselineTest.leftovers.join(', ')}` : '';
+		lines.push(`Base test: ${testLine(job.baselineTest)}${leftovers}`);
 	}
+	if (job.lastTest) lines.push(`Last test: ${testLine(job.lastTest)}`);
+	const base = job.prBase ?? job.baseBranch;
 	if (job.pr) lines.push(`PR:      ${job.pr.url}`);
 	else if (job.prError) lines.push(`PR:      not opened — ${job.prError}`);
-	else if (job.wantPr) lines.push('PR:      opens after the test passes');
+	else if (job.wantPr) lines.push(`PR:      opens after the test passes, into ${base}`);
 	return lines.join('\n');
 }
 
 export function formatPlan(job: Job): string {
-	if (!job.plan) return 'No plan yet.';
+	if (!job.plan) return job.questions?.length ? formatQuestions(job) : 'No plan yet.';
 	const lines = [`Goal: ${job.plan.goal}`];
-	for (const s of job.plan.steps) {
-		lines.push(`  ${s.id}. ${s.title}`);
-		lines.push(`     files: ${s.files.join(', ') || '(none)'}  confidence ${s.confidence.toFixed(2)}  risk ${s.risk}`);
+	let turns = 0;
+	for (const s of job.steps.length ? job.steps : job.plan.steps.map((p): Step => ({ ...p, status: 'pending', attempts: 0 }))) {
+		lines.push(`  ${s.id}. ${s.title}${s.status === 'skipped' ? ' (skipped)' : ''}`);
+		const route = s.route ? `  ${s.route.path}, up to ${s.route.maxTurns} turns` : '';
+		lines.push(`     files: ${s.files.join(', ') || '(any file outside the deny list)'}  confidence ${s.confidence.toFixed(2)}  risk ${s.risk}${route}`);
+		if (s.context?.length) lines.push(`     reads: ${s.context.join(', ')}`);
 		if (s.doneWhen) lines.push(`     done when: ${s.doneWhen}`);
+		if (s.status !== 'skipped') turns += s.route?.maxTurns ?? 0;
 	}
+	if (turns) lines.push(`Up to ${turns} model turns in all, before any repair.`);
+	if (job.baselineTest) {
+		lines.push(`Base test: ${testLine(job.baselineTest)}`);
+		if (job.baselineTest.leftovers?.length) lines.push(`  It left files behind (${job.baselineTest.leftovers.join(', ')}): add them to .gitignore before confirming.`);
+	}
+	const base = job.prBase ?? job.baseBranch;
+	// Sem `prBase` é um job de antes desses campos: a falta de `startBranch` não quer dizer HEAD solto.
+	if (!job.startBranch && job.prBase) lines.push(`Starts from a detached HEAD; a pull request would go into ${base}, carrying any commit between it and the start.`);
+	else if (job.startBranch && base !== job.startBranch) lines.push(`Starts from ${job.startBranch}; a pull request would go into ${base}.`);
+	else if (job.startBranch && base !== job.baseBranch) lines.push(`Starts from ${job.startBranch}, which is not in ${job.baseBranch}; a pull request would go into ${base}.`);
 	return lines.join('\n');
 }
 
@@ -63,7 +105,9 @@ export function formatList(jobs: Job[]): string {
 	return jobs
 		.map((j) => {
 			const done = j.steps.filter((s) => s.status === 'done').length;
-			return `${j.id}  ${j.state.padEnd(13)}  ${done}/${j.steps.length} steps  ${j.request.slice(0, 60)}`;
+			// Passo pulado não conta no total: uma tarefa com passo pulado também chega ao fim.
+			const live = j.steps.filter((s) => s.status !== 'skipped').length;
+			return `${j.id}  ${j.state.padEnd(13)}  ${done}/${live} steps  ${j.request.slice(0, 60)}`;
 		})
 		.join('\n');
 }

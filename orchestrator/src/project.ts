@@ -1,7 +1,7 @@
 // `.orquestra/project.json`: a convenção do projeto, a única peça que vai para o git.
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { PROVIDER_IDS, type ProjectConfig, type ProviderId } from './types';
+import { PROVIDER_IDS, type ModelMap, type ProjectConfig, type ProviderId, type RoutePath } from './types';
 
 /** Segredos nunca entram no pacote nem num commit, no mesmo espírito do launcher. */
 export const DEFAULT_DENY: readonly string[] = [
@@ -14,6 +14,11 @@ export const DEFAULT_DENY: readonly string[] = [
 	'**/id_rsa',
 	'**/id_ed25519',
 	'**/*credential*',
+	// A configuração do próprio orquestrador: um worker que troca o comando de teste não pode se aprovar.
+	'.orquestra/**',
+	// O próprio repositório: um hook ou um `core.fsmonitor` escrito pelo worker rodaria no próximo comando git.
+	// Vira regra do Claude e recusa no plano; depois da chamada, o runner compara config e hooks (git status não vê .git).
+	'.git/**',
 ];
 
 export const DEFAULT_PROJECT: ProjectConfig = {
@@ -27,7 +32,18 @@ export const DEFAULT_PROJECT: ProjectConfig = {
 	allowBash: [],
 	remote: 'origin',
 	prDraft: false,
+	models: {},
+	baselineTest: true,
 };
+
+/** Caminhos que aceitam um modelo próprio em `models`. */
+export const MODEL_PATHS: readonly RoutePath[] = ['plan', 'cheap', 'full', 'repair'];
+
+/** Nome de modelo como os CLIs aceitam (`sonnet`, `claude-opus-5-5`, `gpt-5-codex`, `opus[1m]`). Nunca começa com `-`. */
+const MODEL_NAME = /^[A-Za-z0-9][A-Za-z0-9._:/[\]-]{0,99}$/;
+
+/** Nome de idioma para o prompt do planner: letras, números, espaço e pouca pontuação. */
+const LANGUAGE_NAME = /^[\p{L}\p{N}][\p{L}\p{N} ()._-]{1,39}$/u;
 
 export function orquestraDir(cwd: string): string {
 	return path.join(cwd, '.orquestra');
@@ -36,7 +52,7 @@ export function orquestraDir(cwd: string): string {
 export function loadProject(cwd: string): ProjectConfig {
 	const file = path.join(orquestraDir(cwd), 'project.json');
 	if (!fs.existsSync(file)) {
-		return { ...DEFAULT_PROJECT, deny: [...DEFAULT_PROJECT.deny], allowBash: [] };
+		return { ...DEFAULT_PROJECT, deny: [...DEFAULT_PROJECT.deny], allowBash: [], models: {} };
 	}
 	let raw: unknown;
 	try {
@@ -52,7 +68,7 @@ export function parseProject(raw: unknown): ProjectConfig {
 		throw new Error('.orquestra/project.json must be an object');
 	}
 	const r = raw as Record<string, unknown>;
-	const out: ProjectConfig = { ...DEFAULT_PROJECT, deny: [...DEFAULT_PROJECT.deny], allowBash: [] };
+	const out: ProjectConfig = { ...DEFAULT_PROJECT, deny: [...DEFAULT_PROJECT.deny], allowBash: [], models: {} };
 	if (r.test !== undefined) out.test = commandField(r.test, 'test');
 	if (r.check !== undefined) out.check = commandField(r.check, 'check');
 	if (r.baseBranch !== undefined) {
@@ -66,14 +82,8 @@ export function parseProject(raw: unknown): ProjectConfig {
 		}
 		out.maxRepairCycles = r.maxRepairCycles as number;
 	}
-	if (r.testTimeoutSec !== undefined) {
-		if (!Number.isInteger(r.testTimeoutSec) || (r.testTimeoutSec as number) < 1) throw new Error('testTimeoutSec must be a positive integer');
-		out.testTimeoutSec = r.testTimeoutSec as number;
-	}
-	if (r.modelTimeoutSec !== undefined) {
-		if (!Number.isInteger(r.modelTimeoutSec) || (r.modelTimeoutSec as number) < 1) throw new Error('modelTimeoutSec must be a positive integer');
-		out.modelTimeoutSec = r.modelTimeoutSec as number;
-	}
+	if (r.testTimeoutSec !== undefined) out.testTimeoutSec = seconds(r.testTimeoutSec, 'testTimeoutSec');
+	if (r.modelTimeoutSec !== undefined) out.modelTimeoutSec = seconds(r.modelTimeoutSec, 'modelTimeoutSec');
 	if (r.allowBash !== undefined) {
 		if (!Array.isArray(r.allowBash) || !r.allowBash.every((c) => typeof c === 'string' && c.trim())) {
 			throw new Error('allowBash must be a list of command patterns');
@@ -81,6 +91,8 @@ export function parseProject(raw: unknown): ProjectConfig {
 		for (const c of r.allowBash as string[]) {
 			// Commit, push e PR são do orquestrador; nenhum padrão libera isso para o worker.
 			if (/^\s*(git|gh)\b/i.test(c)) throw new Error(`allowBash cannot include git or gh commands: ${c}`);
+			// Cada padrão vira `Bash(<padrão>)` numa lista separada por vírgulas: vírgula ou parêntese a quebraria.
+			if (/[,()]/.test(c)) throw new Error(`allowBash patterns cannot contain commas or parentheses: ${c}`);
 		}
 		out.allowBash = (r.allowBash as string[]).map((c) => c.trim());
 	}
@@ -98,12 +110,62 @@ export function parseProject(raw: unknown): ProjectConfig {
 		if (!PROVIDER_IDS.includes(r.defaultProvider as ProviderId)) throw new Error(`defaultProvider must be one of ${PROVIDER_IDS.join(', ')}`);
 		out.defaultProvider = r.defaultProvider as ProviderId;
 	}
+	if (r.language !== undefined) {
+		if (typeof r.language !== 'string' || !LANGUAGE_NAME.test(r.language.trim())) {
+			throw new Error('language must be the name of a language, such as "English" or "Português"');
+		}
+		out.language = r.language.trim();
+	}
+	if (r.baselineTest !== undefined) {
+		if (typeof r.baselineTest !== 'boolean') throw new Error('baselineTest must be true or false');
+		out.baselineTest = r.baselineTest;
+	}
+	if (r.models !== undefined) out.models = parseModels(r.models);
 	if (r.deny !== undefined) {
 		if (!Array.isArray(r.deny) || !r.deny.every((d) => typeof d === 'string' && d.length > 0)) {
 			throw new Error('deny must be a list of glob strings');
 		}
 		// A lista do projeto soma à padrão: um project.json não consegue liberar segredo.
-		out.deny = [...new Set([...DEFAULT_DENY, ...(r.deny as string[])])];
+		out.deny = [...new Set([...DEFAULT_DENY, ...(r.deny as string[]).map(denyEntry)])];
+	}
+	return out;
+}
+
+/** Um dia: acima de ~24 dias, o `setTimeout` do Node estoura e dispara na hora, matando toda chamada. */
+const MAX_TIMEOUT_SEC = 86400;
+
+function seconds(value: unknown, name: string): number {
+	if (!Number.isInteger(value) || (value as number) < 1 || (value as number) > MAX_TIMEOUT_SEC) {
+		throw new Error(`${name} must be a whole number of seconds from 1 to ${MAX_TIMEOUT_SEC}`);
+	}
+	return value as number;
+}
+
+/**
+ * Entrada da deny list no formato que `isDenied` compara: relativa à raiz, como o `git status` mostra. `./x` e `/x`
+ * viram `x`, e uma pasta (`keys/`) vira `keys/**`. Chaves e colchetes seriam texto literal, e o segredo ficaria livre.
+ */
+function denyEntry(entry: string): string {
+	if (/[{}[\]]/.test(entry)) throw new Error(`deny entries take *, ** and ?, one pattern per entry (no {a,b} or [abc]): ${entry}`);
+	const glob = entry.trim().replace(/\\/g, '/').replace(/^(?:\.?\/)+/, '');
+	if (!glob) throw new Error(`deny entry names no path: ${entry}`);
+	return glob.endsWith('/') ? `${glob}**` : glob;
+}
+
+/** `{ "claude": { "cheap": "sonnet" }, "codex": { "full": "gpt-5-codex" } }`: cada nome vira o `--model` daquele caminho. */
+function parseModels(value: unknown): ModelMap {
+	if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('models must be an object such as {"claude": {"cheap": "sonnet"}}');
+	const out: ModelMap = {};
+	for (const [provider, paths] of Object.entries(value as Record<string, unknown>)) {
+		if (!PROVIDER_IDS.includes(provider as ProviderId)) throw new Error(`models.${provider} is not a provider; use ${PROVIDER_IDS.join(' or ')}`);
+		if (!paths || typeof paths !== 'object' || Array.isArray(paths)) throw new Error(`models.${provider} must be an object such as {"cheap": "sonnet"}`);
+		const map: Partial<Record<RoutePath, string>> = {};
+		for (const [route, model] of Object.entries(paths as Record<string, unknown>)) {
+			if (!MODEL_PATHS.includes(route as RoutePath)) throw new Error(`models.${provider}.${route} is not a path; use ${MODEL_PATHS.join(', ')}`);
+			if (typeof model !== 'string' || !MODEL_NAME.test(model)) throw new Error(`models.${provider}.${route} must be a model name, such as "sonnet"`);
+			map[route as RoutePath] = model;
+		}
+		out[provider as ProviderId] = map;
 	}
 	return out;
 }

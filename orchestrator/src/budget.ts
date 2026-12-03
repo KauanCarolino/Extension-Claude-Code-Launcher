@@ -1,5 +1,6 @@
 // Economia: o que o orquestrador envia e quantos turnos ele autoriza. Não existe saldo oficial para consultar.
-import type { PacketKind, PlanStep, RoutePath, WorkPacket } from './types';
+import { MAX_PLAN_STEPS } from './plan';
+import type { DialogEntry, PacketKind, Plan, PlanStep, RoutePath, WorkPacket } from './types';
 
 export const CAPS: Record<RoutePath, { maxTurns: number; maxTokens: number }> = {
 	// Uma chamada só leitura. Os turnos são as leituras de arquivo de que ele precisa para listar os arquivos certos.
@@ -10,6 +11,9 @@ export const CAPS: Record<RoutePath, { maxTurns: number; maxTokens: number }> = 
 };
 
 export const TEST_TAIL_LINES = 80;
+/** Falas da conversa sobre o plano que voltam ao planner: as mais recentes, até este total de caracteres. */
+export const DIALOG_IN_PROMPT = 8;
+export const DIALOG_PROMPT_CHARS = 16000;
 
 /** Estimativa local, cerca de quatro caracteres por token. Serve para o teto e o `status`, não é fatura. */
 export function estimateTokens(text: string): number {
@@ -27,16 +31,49 @@ const WORKER_RULES = [
 	'- Do not run git commit, git push, or open pull requests. The orchestrator does that.',
 	'- Do not run the full test suite. You may run one targeted test to see an error.',
 	'- Never read or write files matching the deny list.',
-	'- When you finish, reply with one short line saying what you changed.',
+	'- Read only what the step needs and edit directly: the number of turns is limited.',
+	'- When you finish, reply with one short line saying what you changed, in the language of the goal.',
 ].join('\n');
 
-const PLANNER_RULES = [
-	'You are planning only. Do not edit any file.',
-	'Reply with JSON only, no prose, in exactly this shape:',
-	'{"goal":"","steps":[{"id":"1","title":"","files":[],"doneWhen":"","confidence":0.0,"risk":"low"}]}',
-	'risk is one of low, medium, high. confidence is from 0 to 1. files are paths relative to the repository root.',
-	'title becomes the commit subject: one line, imperative, at most 72 characters. Put the details in doneWhen.',
-].join('\n');
+/** O que o planner precisa saber do projeto e da conversa. */
+export interface PlanningInput {
+	/** Comando de teste do projeto, para o planner não criar passo de rodar teste. */
+	testCommand: string;
+	/** Idioma fixado no `project.json`; ausente, o do pedido. */
+	language?: string;
+	/** Teto de turnos de um passo comum, para o planner dimensionar os passos. */
+	stepTurns: number;
+	previousPlan?: Plan;
+	dialog?: DialogEntry[];
+}
+
+function plannerRules(input: PacketInput): string[] {
+	const p = input.planning;
+	const language = p?.language ? `in ${p.language}` : 'in the same language as the request';
+	return [
+		'You are planning only. Do not edit any file.',
+		'How the plan is used: each step goes to a worker model that sees only that step (title, doneWhen, files and context), never this conversation. The orchestrator commits every step on its own and runs the project test after the last step. A step that changes no file fails.',
+		'Rules for the steps:',
+		'- Every step creates, edits or deletes at least one file. No optional steps, no steps that only review or check, and no step that runs tests: the orchestrator runs the test itself.',
+		'- files lists every file the step may create or modify, tests, fixtures and translations included. The worker cannot touch any other file.',
+		'- context lists files the worker should read but not change. Put references there, not in files.',
+		`- Keep each step small enough for about ${p?.stepTurns ?? CAPS.full.maxTurns} tool calls, and split larger work. At most ${MAX_PLAN_STEPS} steps.`,
+		'- doneWhen stands on its own: it says what is true once the step is done.',
+		'- title becomes the commit subject: one line, imperative, at most 72 characters. Put the details in doneWhen.',
+		`- Write goal, title and doneWhen ${language}.`,
+		...(input.deny.length ? [`- Never list files that match the deny list: ${input.deny.join(', ')}.`] : []),
+		...(p?.testCommand ? [`- The project test is: ${p.testCommand}`] : []),
+		'If the request is too ambiguous to plan even after reading the repository, reply instead with {"questions":["..."]}: at most 3 short questions, only about what the repository cannot tell you.',
+		'Reply with JSON only, no prose, in exactly this shape:',
+		'{"goal":"","steps":[{"id":"1","title":"","files":[],"context":[],"doneWhen":"","confidence":0.0,"risk":"low"}]}',
+		'risk is one of low, medium, high. confidence is from 0 to 1: how sure you are that the step passes the test on the first try. files and context are paths relative to the repository root.',
+	];
+}
+
+/** Lista com recuo nas linhas seguintes, para um texto de várias linhas continuar no mesmo item. */
+function bullet(text: string): string {
+	return `- ${text.trim().replace(/\r?\n/g, '\n  ')}`;
+}
 
 export interface PacketInput {
 	jobId: string;
@@ -48,27 +85,52 @@ export interface PacketInput {
 	step?: PlanStep;
 	doneTitles: string[];
 	allowedFiles: string[];
+	context?: string[];
 	deny: string[];
 	diff?: string;
 	testTail?: string;
 	/** Nota de uma tentativa anterior que falhou, para o modelo não repetir o erro. */
 	retryNote?: string;
+	/** Teto de turnos desta chamada. Ausente: o do caminho. */
+	maxTurns?: number;
+	model?: string;
+	planning?: PlanningInput;
+}
+
+function renderPlan(input: PacketInput): string {
+	const parts = [...plannerRules(input), '', `Request: ${input.request ?? input.goal}`];
+	const p = input.planning;
+	if (p?.previousPlan) {
+		parts.push('', 'Your previous plan, which the person asked to change:', `Goal: ${p.previousPlan.goal}`);
+		for (const s of p.previousPlan.steps) parts.push(`${s.id}. ${s.title} [${s.files.join(', ')}]`);
+	}
+	// As falas mais recentes primeiro, até o teto: uma conversa longa não empurra o pedido para fora.
+	const dialog: DialogEntry[] = [];
+	let chars = 0;
+	for (const d of (p?.dialog ?? []).slice(-DIALOG_IN_PROMPT).reverse()) {
+		if (dialog.length && chars + d.text.length > DIALOG_PROMPT_CHARS) break;
+		dialog.unshift(d);
+		chars += d.text.length;
+	}
+	if (dialog.length) {
+		parts.push('', 'Conversation about this plan so far, oldest first:');
+		for (const d of dialog) parts.push(d.from === 'planner' ? `You asked:\n${d.text}` : `The person said:\n${bullet(d.text)}`);
+	}
+	if (input.retryNote) parts.push('', `Your previous answer was rejected: ${input.retryNote}`);
+	return parts.join('\n');
 }
 
 function render(input: PacketInput, doneTitles: string[], diff: string | undefined, testTail: string | undefined): string {
-	const parts: string[] = [];
-	if (input.kind === 'plan') {
-		parts.push(PLANNER_RULES, '', `Request: ${input.request ?? input.goal}`);
-		if (input.retryNote) parts.push('', `Your previous answer was rejected: ${input.retryNote}`);
-		return parts.join('\n');
-	}
-	parts.push(WORKER_RULES, '', `Goal: ${input.goal}`);
+	if (input.kind === 'plan') return renderPlan(input);
+	const parts: string[] = [WORKER_RULES, '', `Goal: ${input.goal}`];
 	if (input.step) {
 		parts.push('', `Current step ${input.step.id}: ${input.step.title}`, `Done when: ${input.step.doneWhen}`);
 	}
 	if (input.kind === 'repair') parts.push('', 'The project test failed. Fix the code so it passes.');
 	if (doneTitles.length) parts.push('', 'Steps already committed:', ...doneTitles.map((t) => `- ${t}`));
-	parts.push('', 'Allowed files:', ...(input.allowedFiles.length ? input.allowedFiles.map((f) => `- ${f}`) : ['- (none listed)']));
+	// Lista vazia no plano quer dizer "qualquer arquivo fora da deny list", e o worker precisa ler isso, não "nenhum".
+	parts.push('', 'Allowed files:', ...(input.allowedFiles.length ? input.allowedFiles.map((f) => `- ${f}`) : ['- any file that does not match the deny list']));
+	if (input.context?.length) parts.push('', 'Read for context (do not edit):', ...input.context.map((f) => `- ${f}`));
 	parts.push('', 'Deny list:', ...input.deny.map((d) => `- ${d}`));
 	if (input.retryNote) parts.push('', `Previous attempt failed: ${input.retryNote}`);
 	if (diff) parts.push('', 'Branch diff so far:', '```diff', diff, '```');
@@ -115,15 +177,17 @@ export function buildPacket(input: PacketInput): WorkPacket {
 		kind: input.kind,
 		cwd: input.cwd,
 		path: input.path,
-		maxTurns: cap.maxTurns,
+		maxTurns: input.maxTurns ?? cap.maxTurns,
 		readOnly: input.kind === 'plan',
 		goal: input.goal,
 		step: input.step,
 		doneTitles,
 		allowedFiles: input.allowedFiles,
+		...(input.context?.length ? { context: input.context } : {}),
 		deny: input.deny,
 		diff,
 		testTail,
+		...(input.model ? { model: input.model } : {}),
 		prompt,
 		estimatedTokens: estimateTokens(prompt),
 	};

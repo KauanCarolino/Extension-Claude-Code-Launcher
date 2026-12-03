@@ -492,8 +492,8 @@ const CHANGES_COMMANDS = new Set([
 ]);
 const CATALOG_ACTIONS = ['refresh', 'open', 'reveal', 'toggle', 'delete', 'create'];
 /** Aba do orquestrador: cada ação vira um processo da CLI `orquestra` (orchestra-view.ts). */
-export const ORCHESTRA_COMMANDS = ['refresh', 'folder', 'plan', 'confirm', 'resume', 'discard', 'pr', 'drop', 'stop', 'openPr', 'details', 'log',
-	'createProject', 'settings'].map((action) => `orchestra.${action}`);
+export const ORCHESTRA_COMMANDS = ['refresh', 'folder', 'plan', 'replan', 'confirm', 'resume', 'discard', 'skip', 'switch', 'pr', 'drop',
+	'archive', 'stop', 'openPr', 'details', 'log', 'chat', 'createProject', 'settings'].map((action) => `orchestra.${action}`);
 const HOME_COMMANDS = new Set(['ready', 'install', 'newTab', 'openSidebar', 'refresh', 'openSession', 'focusTab', 'closeTab', 'showPanel',
 	...['skills', 'rules', 'agents', 'mcp', 'permissions', 'hooks'].flatMap((kind) => CATALOG_ACTIONS.map((action) => `${kind}.${action}`)),
 	...ORCHESTRA_COMMANDS]);

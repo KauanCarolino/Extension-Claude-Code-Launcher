@@ -2,7 +2,7 @@
 // quem planeja, edita, commita, testa e abre o PR é a CLI `orquestra`, num processo da extensão.
 // Tudo é montado com textContent: nada vindo de um job (pedido, plano, saída do teste) vira HTML.
 (function () {
-	const { t, plural } = window.launcherL10n;
+	const { t, plural, locale } = window.launcherL10n;
 	const MAX_REQUEST = 8000;
 	const STATES = {
 		planning: t('planejando'),
@@ -13,12 +13,39 @@
 		passed: t('teste passou'),
 		pr_open: t('PR aberto'),
 	};
-	// O que a pessoa digitou sobrevive aos redesenhos (o log chega linha a linha).
-	let draft = '';
+	const ROUTES = { cheap: t('caminho curto'), full: t('caminho completo') };
+	// Escolhas da página que sobrevivem aos redesenhos (o log chega linha a linha).
 	let provider = '';
-	let wantPr = false;
 	const expanded = new Set();
 	let lastFirstId = null;
+	/** "Abrir PR no final", por plano: cada card decide o seu. */
+	const wantPr = new Map();
+	/** Caixa de "pedir mudanças" aberta, por job. */
+	const replanOpen = new Set();
+	/** Estado do último desenho completo, sem o log: igual a ele, só o log muda e as caixas de texto ficam intactas. */
+	let lastStructure = null;
+
+	function structureKey(state) {
+		if (!state) { return null; }
+		const running = state.running ? { label: state.running.label, kind: state.running.kind, jobId: state.running.jobId,
+			startedAt: state.running.startedAt, stopping: state.running.stopping } : null;
+		return JSON.stringify(Object.assign({}, state, { running }));
+	}
+
+	/**
+	 * Atualização rápida: durante uma execução, cada linha de log chega num estado novo. Quando só o log mudou,
+	 * ele é trocado no lugar, e o que a pessoa digita (com acento composto, desfazer, rolagem) não é recriado.
+	 */
+	window.patchOrchestra = function (host, state) {
+		if (!state || lastStructure === null || structureKey(state) !== lastStructure) { return false; }
+		const log = host.querySelector('.oq-log');
+		if (state.running && log) { log.textContent = state.running.log.length ? state.running.log.join('\n') : t('Iniciando…'); }
+		return true;
+	};
+
+	/** Memória da página (vscode.setState, pela home.js): o rascunho sobrevive a fechar e abrir a view. */
+	/** @type {WebviewStore} */
+	let memo = { get: () => undefined, set: () => {} };
 
 	function el(tag, cls, text) {
 		const n = document.createElement(tag);
@@ -58,6 +85,31 @@
 		return Math.floor(m / 60) + 'h' + String(m % 60).padStart(2, '0') + 'm';
 	}
 
+	const compact = new Intl.NumberFormat(locale, { notation: 'compact', maximumFractionDigits: 1 });
+	function tokens(n) { return compact.format(n || 0); }
+
+	/** Rascunho guardado por chave (`draft`, `reply:<id>`, `replan:<id>`). */
+	function draftOf(key) { const v = memo.get(key); return typeof v === 'string' ? v : ''; }
+	function setDraft(key, value) { memo.set(key, value ? value.slice(0, MAX_REQUEST) : undefined); }
+
+	/**
+	 * Envios que esperam a CLI, guardados com os rascunhos: a view é recriada quando some, e um texto que a CLI já
+	 * usou não pode voltar para a caixa. `plan`: o `seq` do último resultado no envio e o texto enviado; só ele sai
+	 * da caixa, e só quando um job nasce dele. `sent`: respostas e pedidos de mudança, por chave do rascunho, com o
+	 * `updatedAt` do job no envio; o texto sai quando a CLI grava o job de novo, e fica se ela recusou (árvore suja, lock).
+	 */
+	function pending() {
+		const v = memo.get('pending');
+		const copy = v && typeof v === 'object' ? JSON.parse(JSON.stringify(v)) : {};
+		return { plan: copy.plan || null, sent: copy.sent && typeof copy.sent === 'object' ? copy.sent : {} };
+	}
+	function setPending(wait) { memo.set('pending', wait.plan || Object.keys(wait.sent).length ? wait : undefined); }
+	function remember(key, job) {
+		const wait = pending();
+		wait.sent[key] = { id: job.id, updatedAt: job.updatedAt, started: false, at: Date.now() };
+		setPending(wait);
+	}
+
 	// O tempo da ação em andamento anda sozinho, sem esperar uma linha nova de log.
 	setInterval(() => {
 		document.querySelectorAll('.oq-elapsed').forEach((node) => {
@@ -66,11 +118,47 @@
 		});
 	}, 1000);
 
-	/** Desenha a aba em `host`. `send(command, extra)` fala com a extensão. */
-	window.renderOrchestra = function (host, state, send) {
+	/** Desenha a aba em `host`. `send(command, extra)` fala com a extensão; `store` guarda rascunhos. */
+	window.renderOrchestra = function (host, state, send, store) {
+		if (store) { memo = store; }
+		lastStructure = structureKey(state);
 		const wrap = el('div', 'oq');
 		host.append(wrap);
 		if (!state) { wrap.append(el('div', 'sk-empty', t('Carregando…'))); return; }
+		const wait = pending();
+		const before = JSON.stringify(wait);
+		// Resposta do último "Planejar": com job criado, o pedido sai da caixa; sem job, ele fica para tentar de novo.
+		const outcome = state.planOutcome ? state.planOutcome.seq : 0;
+		if (wait.plan && outcome > wait.plan.seq) {
+			if (state.planOutcome.created && draftOf('draft') === wait.plan.text) { setDraft('draft', ''); }
+			wait.plan = null;
+		} else if (wait.plan && outcome < wait.plan.seq) {
+			// A extensão recomeçou a contagem (a janela recarregou): esse envio não tem mais resposta.
+			wait.plan = null;
+		}
+		for (const [key, sent] of Object.entries(wait.sent)) {
+			const job = state.jobs.find((j) => j.id === sent.id);
+			if (state.running && state.running.jobId === sent.id) {
+				// A CLI ainda trabalha nesse job: ela grava o job no meio (antes do planner), então ainda não dá para saber.
+				sent.started = true;
+				continue;
+			}
+			if (!job || job.updatedAt !== sent.updatedAt) {
+				// Pedido de mudança sem plano novo (cota, plano inválido): o plano anterior voltou, e o texto fica para pedir de novo.
+				const unapplied = job && key.startsWith('replan:') && !job.planConfirmed && job.goal !== undefined && !!job.reasonCode && job.reasonCode !== 'questions';
+				if (job && !unapplied) {
+					setDraft(key, '');
+					if (key.startsWith('replan:')) { replanOpen.delete(job.id); }
+				}
+				delete wait.sent[key];
+			} else if (!state.running && (sent.started || Date.now() - sent.at > 5000)) {
+				// Terminou sem gravar, ou nunca começou (outra ação rodava): o texto continua na caixa.
+				delete wait.sent[key];
+			} else if (state.running) {
+				sent.started = true;
+			}
+		}
+		if (JSON.stringify(wait) !== before) { setPending(wait); }
 		if (!state.hasFolder) {
 			wrap.append(emptyState('folder', t('Abra uma pasta'), t('O orquestrador trabalha num repositório git aberto no editor.')));
 			return;
@@ -141,50 +229,62 @@
 		return bar;
 	}
 
+	/** Pedido com poucas palavras costuma virar plano genérico: um lembrete, não um bloqueio. */
+	function vague(text) {
+		const words = text.trim().split(/\s+/).filter(Boolean).length;
+		return words > 0 && words < 5;
+	}
+
 	function requestForm(state, send, busy) {
 		const form = el('div', 'oq-form');
 		const area = /** @type {HTMLTextAreaElement} */ (el('textarea', 'oq-request'));
 		area.placeholder = t('O que você quer mudar? Ex.: corrigir a soma em math.js para o teste passar');
-		area.value = draft;
+		area.value = draftOf('draft');
 		area.maxLength = MAX_REQUEST;
 		area.rows = 4;
 		area.dataset.focusKey = 'oq-request';
 		area.setAttribute('aria-label', t('Pedido para o orquestrador'));
+		const tip = el('p', 'oq-tip', t('Pedidos curtos viram planos genéricos. Diga quais arquivos mexer ou que resultado espera; se faltar algo, o planner pergunta.'));
+		tip.hidden = !vague(area.value);
 		const submit = () => {
-			if (busy || !draft.trim()) { return; }
-			send('orchestra.plan', { text: draft, key: provider || undefined });
-			draft = '';
-			area.value = '';
+			const text = draftOf('draft');
+			if (busy || !text.trim()) { return; }
+			// O pedido fica na caixa até a extensão dizer que um job nasceu dele.
+			const wait = pending();
+			wait.plan = { seq: state.planOutcome ? state.planOutcome.seq : 0, text };
+			setPending(wait);
+			send('orchestra.plan', { text, key: provider || undefined });
 		};
-		area.addEventListener('input', () => { draft = area.value; plan.disabled = busy || !draft.trim(); });
+		area.addEventListener('input', () => {
+			setDraft('draft', area.value);
+			plan.disabled = busy || !area.value.trim();
+			tip.hidden = !vague(area.value);
+		});
 		area.addEventListener('keydown', (event) => {
 			if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) { event.preventDefault(); submit(); }
 		});
-		form.append(area);
+		form.append(area, tip);
 
 		const options = el('div', 'oq-options');
+		const label = el('label', 'oq-field');
+		label.append(el('span', 'oq-label', t('Modelo')));
 		const select = /** @type {HTMLSelectElement} */ (el('select', 'oq-select'));
-		select.setAttribute('aria-label', t('Modelo do planner'));
+		select.setAttribute('aria-label', t('Modelo da tarefa'));
+		label.title = t('O modelo planeja e executa os passos. Se ele bater na cota, o outro assume.');
 		const def = state.providers && state.providers.defaultProvider;
-		for (const [value, label] of [['', def ? t('Padrão ({0})', def) : t('Modelo padrão')], ['claude', 'Claude'], ['codex', 'Codex']]) {
-			const option = el('option', null, label);
+		for (const [value, name] of [['', def ? t('Padrão ({0})', def) : t('Modelo padrão')], ['claude', 'Claude'], ['codex', 'Codex']]) {
+			const option = el('option', null, name);
 			option.value = value;
 			option.selected = value === provider;
 			select.append(option);
 		}
 		select.addEventListener('change', () => { provider = select.value; });
-		const prLabel = el('label', 'oq-check');
-		const pr = /** @type {HTMLInputElement} */ (el('input'));
-		pr.type = 'checkbox';
-		pr.checked = wantPr;
-		pr.addEventListener('change', () => { wantPr = pr.checked; });
-		prLabel.append(pr, el('span', null, t('Abrir PR no final')));
-		prLabel.title = t('Ao confirmar o plano: depois do teste verde, envia o branch e abre o PR com o gh.');
-		options.append(select, prLabel);
+		label.append(select);
+		options.append(label);
 		form.append(options);
 
 		const actions = el('div', 'oq-form-actions');
-		const plan = btn('btn-primary', 'sparkle', t('Planejar'), submit, busy || !draft.trim());
+		const plan = btn('btn-primary', 'sparkle', t('Planejar'), submit, busy || !area.value.trim());
 		plan.title = 'Ctrl+Enter';
 		actions.append(plan, el('span', 'oq-note', t('Nada é editado antes de você confirmar o plano.')));
 		form.append(actions);
@@ -203,6 +303,7 @@
 		head.append(btn('btn-secondary btn-sm', 'debug-stop', t('Parar'), () => send('orchestra.stop'), running.stopping));
 		box.append(head);
 		const log = el('pre', 'oq-log');
+		log.setAttribute('aria-live', 'polite');
 		log.textContent = running.log.length ? running.log.join('\n') : t('Iniciando…');
 		box.append(log);
 		return box;
@@ -222,18 +323,23 @@
 		return list;
 	}
 
+	function asking(job) {
+		return !job.planConfirmed && job.reasonCode === 'questions' && job.questions.length > 0;
+	}
+
 	function jobCard(job, state, send, busy) {
 		const open = expanded.has(job.id);
 		const mine = state.running && state.running.jobId === job.id;
 		const awaiting = !job.planConfirmed && job.goal !== undefined;
-		const card = el('div', 'oq-job' + (awaiting ? ' awaiting' : ''));
+		const questions = asking(job);
+		const card = el('div', 'oq-job' + (awaiting || questions ? ' awaiting' : ''));
 		const head = el('button', 'oq-job-head');
 		head.type = 'button';
 		head.setAttribute('aria-expanded', String(open));
 		head.dataset.focusKey = 'oq-job:' + job.id;
 		head.append(icon(open ? 'chevron-down' : 'chevron-right'));
-		const stateLabel = awaiting ? t('plano pronto') : (STATES[job.state] || job.state);
-		head.append(el('span', 'oq-state ' + (awaiting ? 'awaiting' : job.state), mine ? t('em andamento') : stateLabel));
+		const stateLabel = questions ? t('perguntas') : awaiting ? t('plano pronto') : (STATES[job.state] || job.state);
+		head.append(el('span', 'oq-state ' + (questions || awaiting ? 'awaiting' : job.state), mine ? t('em andamento') : stateLabel));
 		head.append(el('span', 'oq-job-title', job.request.split('\n')[0]));
 		head.addEventListener('click', () => {
 			if (expanded.has(job.id)) { expanded.delete(job.id); } else { expanded.add(job.id); }
@@ -243,43 +349,189 @@
 			if (again) { again.focus(); }
 		});
 		card.append(head);
-		if (job.reason && !mine) { card.append(el('p', 'oq-reason', job.reason)); }
-		if (open) { card.append(jobBody(job)); }
-		card.append(jobActions(job, send, busy));
+		if (!mine && (job.hint || job.reason)) { card.append(reasonBox(job)); }
+		// As perguntas do planner ficam à vista: sem resposta, a tarefa não anda.
+		if (questions) { card.append(questionsBox(job, send, busy)); }
+		if (open) { card.append(jobBody(job, state, send, busy)); }
+		card.append(jobActions(job, state, send, busy));
+		if (awaiting && replanOpen.has(job.id)) { card.append(replanBox(job, send, busy)); }
 		return card;
 	}
 
-	function jobBody(job) {
+	/** O motivo da parada no idioma da interface; o detalhe técnico da CLI vem embaixo, menor. */
+	function reasonBox(job) {
+		const box = el('div', 'oq-reason');
+		if (job.hint) {
+			box.append(el('p', 'oq-reason-hint', job.hint));
+			if (job.reason) { box.append(el('p', 'oq-reason-detail', job.reason)); }
+		} else {
+			box.append(el('p', 'oq-reason-hint', job.reason));
+		}
+		return box;
+	}
+
+	function replyArea(key, placeholder, label, rows) {
+		const area = /** @type {HTMLTextAreaElement} */ (el('textarea', 'oq-request oq-reply'));
+		area.placeholder = placeholder;
+		area.value = draftOf(key);
+		area.maxLength = MAX_REQUEST;
+		area.rows = rows;
+		area.dataset.focusKey = 'oq-' + key;
+		area.setAttribute('aria-label', label);
+		area.addEventListener('input', () => setDraft(key, area.value));
+		return area;
+	}
+
+	function questionsBox(job, send, busy) {
+		const box = el('div', 'oq-questions');
+		box.append(el('p', 'oq-questions-title', t('O planner perguntou:')));
+		const list = el('ol', 'oq-question-list');
+		for (const q of job.questions) { list.append(el('li', null, q)); }
+		box.append(list);
+		const key = 'reply:' + job.id;
+		const area = replyArea(key, t('Sua resposta'), t('Resposta às perguntas do planner'), 3);
+		const answer = () => {
+			const text = draftOf(key);
+			if (busy || !text.trim()) { return; }
+			remember(key, job);
+			send('orchestra.replan', { id: job.id, text });
+		};
+		area.addEventListener('keydown', (event) => {
+			if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) { event.preventDefault(); answer(); }
+		});
+		box.append(area);
+		const row = el('div', 'oq-form-actions');
+		const reply = btn('btn-primary btn-sm', 'send', t('Responder e planejar'), answer, busy || !area.value.trim());
+		area.addEventListener('input', () => { reply.disabled = busy || !area.value.trim(); });
+		const anyway = btn('btn-ghost btn-sm', 'debug-continue', t('Planejar sem responder'), () => send('orchestra.resume', { id: job.id }), busy);
+		anyway.title = t('O planner segue com as melhores suposições e as escreve no plano.');
+		row.append(reply, anyway);
+		box.append(row);
+		return box;
+	}
+
+	function replanBox(job, send, busy) {
+		const box = el('div', 'oq-replan');
+		const key = 'replan:' + job.id;
+		// Fecha sem redesenhar o card, e o botão que a abriu volta a dizer "fechada" aos leitores de tela.
+		const close = () => {
+			replanOpen.delete(job.id);
+			const card = box.parentElement;
+			box.remove();
+			const toggle = card && card.querySelector('[data-replan-toggle]');
+			if (toggle) { toggle.setAttribute('aria-expanded', 'false'); }
+		};
+		const area = replyArea(key, t('O que mudar no plano? Ex.: tire o passo 6 e junte o 5 com o 7'), t('Mudanças no plano'), 3);
+		const submit = () => {
+			const text = draftOf(key);
+			if (busy || !text.trim()) { return; }
+			remember(key, job);
+			send('orchestra.replan', { id: job.id, text });
+		};
+		area.addEventListener('keydown', (event) => {
+			if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) { event.preventDefault(); submit(); }
+			if (event.key === 'Escape') { close(); }
+		});
+		box.append(area);
+		const row = el('div', 'oq-form-actions');
+		const go = btn('btn-primary btn-sm', 'refresh', t('Refazer o plano'), submit, busy || !area.value.trim());
+		area.addEventListener('input', () => { go.disabled = busy || !area.value.trim(); });
+		row.append(go, btn('btn-ghost btn-sm', null, t('Cancelar'), close));
+		box.append(row);
+		return box;
+	}
+
+	function jobBody(job, state, send, busy) {
 		const body = el('div', 'oq-job-body');
 		if (job.request.includes('\n')) { body.append(el('p', 'oq-request-full', job.request)); }
-		if (job.goal) { body.append(meta(t('Objetivo'), job.goal)); }
-		if (job.steps.length) {
-			const steps = el('ol', 'oq-steps');
-			for (const s of job.steps) {
-				const li = el('li', 'oq-step ' + s.status);
-				li.append(icon(s.status === 'done' ? 'pass-filled' : s.status === 'running' ? 'circle-large-filled' : 'circle-large-outline'));
-				const text = el('div', 'oq-step-text');
-				text.append(el('span', 'oq-step-title', s.id + '. ' + s.title));
-				const details = [s.files.join(', '), s.provider, s.commit, s.risk && t('risco {0}', s.risk), t('confiança {0}', s.confidence.toFixed(2))].filter(Boolean).join(' · ');
-				text.append(el('span', 'oq-step-meta', details));
-				li.append(text);
-				steps.append(li);
+		if (job.dialog.length) {
+			const talk = el('div', 'oq-dialog');
+			for (const d of job.dialog) {
+				const entry = el('div', 'oq-dialog-entry ' + d.from);
+				entry.append(el('span', 'oq-dialog-from', d.from === 'planner' ? t('Planner') : t('Você')), el('span', 'oq-dialog-text', d.text));
+				talk.append(entry);
 			}
-			body.append(steps);
+			body.append(talk);
 		}
+		if (job.goal) { body.append(meta(t('Objetivo'), job.goal)); }
+		if (job.steps.length) { body.append(stepList(job, send, busy)); }
+		if (!job.planConfirmed && job.goal !== undefined) {
+			const turns = job.steps.filter((s) => s.status !== 'skipped').reduce((sum, s) => sum + (s.route ? s.route.maxTurns : 0), 0);
+			if (turns) { body.append(el('p', 'oq-note', t('Até {0} turnos de modelo, sem contar reparos.', String(turns)))); }
+		}
+		if (job.baselineTest) { body.append(baseline(job.baselineTest)); }
 		if (job.planConfirmed) { body.append(meta(t('Branch'), job.branch)); }
+		if (job.prBase && (!job.planConfirmed || job.wantPr) && !job.prUrl) {
+			const base = job.startBranch && job.prBase !== job.baseBranch
+				? t('para {0}, o branch de onde a tarefa partiu ({1} não tem os commits dele)', job.prBase, job.baseBranch)
+				: t('para {0}', job.prBase);
+			body.append(meta(t('PR'), base));
+		}
 		const models = Object.entries(job.timing.modelMs).map(([id, ms]) => id + ' ' + duration(ms)).join(', ');
 		const end = job.timing.endedAt ? Date.parse(job.timing.endedAt) : Date.now();
 		const quota = job.timing.quotaWaitMs + (job.timing.quotaSince ? Math.max(0, Date.now() - Date.parse(job.timing.quotaSince)) : 0);
 		body.append(meta(t('Tempo'), [t('total {0}', duration(end - Date.parse(job.createdAt))), models && t('modelo {0}', models),
 			job.timing.testMs && t('teste {0}', duration(job.timing.testMs)), quota && t('espera de cota {0}', duration(quota))].filter(Boolean).join(' · ')));
-		if (job.repairCycles) { body.append(meta(t('Reparos'), String(job.repairCycles))); }
-		if (job.lastTest) {
-			const r = job.lastTest;
-			body.append(meta(t('Último teste'), (r.passed ? t('passou') : t('falhou')) + ' — ' + r.command + ' (' + (r.timedOut ? t('tempo esgotado') : t('código {0}', String(r.exitCode))) + ', ' + duration(r.durationMs) + ')'));
+		if (job.budget.reportedInputTokens !== undefined) {
+			const used = t('{0} de entrada, {1} de saída', tokens(job.budget.reportedInputTokens), tokens(job.budget.reportedOutputTokens));
+			const lost = job.budget.discardedInputTokens ? t('{0} de entrada em tentativas descartadas', tokens(job.budget.discardedInputTokens)) : '';
+			const row = meta(t('Uso informado'), [used, lost].filter(Boolean).join(' · '));
+			row.title = t('O que os CLIs disseram ter usado, com cache e turnos de ferramenta. Não é a fatura da assinatura.');
+			body.append(row);
 		}
+		if (job.repairCycles) { body.append(meta(t('Reparos'), String(job.repairCycles))); }
+		if (job.lastTest) { body.append(meta(t('Último teste'), testText(job.lastTest))); }
 		if (job.prUrl) { body.append(meta('PR', job.prUrl)); } else if (job.prError) { body.append(meta('PR', t('não aberto — {0}', job.prError))); }
 		return body;
+	}
+
+	function testText(r) {
+		return (r.passed ? t('passou') : t('falhou')) + ' — ' + r.command + ' (' + (r.timedOut ? t('tempo esgotado') : t('código {0}', String(r.exitCode))) + ', ' + duration(r.durationMs) + ')';
+	}
+
+	function baseline(test) {
+		const box = el('div', 'oq-baseline');
+		box.append(meta(t('Teste na base'), testText(test)));
+		box.title = t('O teste do projeto rodou no commit de partida, antes de qualquer edição.');
+		if (test.leftovers.length) {
+			const warn = el('div', 'oq-warn');
+			warn.append(icon('warning'), el('span', null, t('O teste deixou arquivos na árvore ({0}). Ponha-os no .gitignore antes de confirmar, ou um reparo os commitaria.', test.leftovers.join(', '))));
+			box.append(warn);
+		} else if (!test.passed) {
+			box.append(el('p', 'oq-note', t('O teste já falha antes de qualquer edição. Se o pedido não é consertá-lo, os reparos vão gastar cota num problema que não é da tarefa.')));
+		}
+		return box;
+	}
+
+	function stepList(job, send, busy) {
+		const steps = el('ol', 'oq-steps');
+		const editable = !job.planConfirmed && job.steps.length > 1;
+		for (const s of job.steps) {
+			const li = el('li', 'oq-step ' + s.status);
+			const statusIcon = { done: 'pass-filled', running: 'circle-large-filled', skipped: 'circle-slash' }[s.status] || 'circle-large-outline';
+			li.append(icon(statusIcon));
+			const text = el('div', 'oq-step-text');
+			text.append(el('span', 'oq-step-title', s.id + '. ' + s.title));
+			// O teto que vale agora: dobra a cada vez que o passo acabou nos turnos, até o teto absoluto.
+			const limit = s.route ? Math.min(s.route.maxTurns * 2 ** (s.turnLimitHits || 0), s.route.ceiling || 40) : 0;
+			const route = s.route ? (ROUTES[s.route.path] || s.route.path) + ' · ' + t('até {0} turnos', String(limit)) : '';
+			const used = s.turns !== undefined && s.status !== 'pending' ? t('{0} turnos usados', String(s.turns)) : '';
+			const details = [s.status === 'skipped' ? t('pulado') : '', route, s.risk && t('risco {0}', s.risk), t('confiança {0}', s.confidence.toFixed(2)),
+				s.provider, s.model, s.commit, used].filter(Boolean).join(' · ');
+			text.append(el('span', 'oq-step-meta', details));
+			text.append(el('span', 'oq-step-files', s.files.length ? t('Arquivos: {0}', s.files.join(', ')) : t('Arquivos: qualquer um fora da deny list')));
+			if (s.context.length) { text.append(el('span', 'oq-step-files', t('Lê: {0}', s.context.join(', ')))); }
+			if (s.doneWhen) { text.append(el('span', 'oq-step-done', t('Pronto quando: {0}', s.doneWhen))); }
+			if (s.summary) { text.append(el('span', 'oq-step-summary', t('Feito: {0}', s.summary))); }
+			li.append(text);
+			if (editable) {
+				const remove = iconBtn('trash', t('Tirar o passo {0} do plano', s.id), () => send('orchestra.skip', { id: job.id, key: s.id }), busy);
+				remove.classList.add('oq-step-remove');
+				li.append(remove);
+			}
+			steps.append(li);
+		}
+		return steps;
 	}
 
 	function meta(label, value) {
@@ -288,25 +540,76 @@
 		return row;
 	}
 
-	function jobActions(job, send, busy) {
+	function resumeLabel(job) {
+		if (!job.planConfirmed) { return t('Tentar de novo'); }
+		switch (job.reasonCode) {
+			case 'max_turns': return job.turnCeiling ? t('Retomar') : t('Tentar com mais turnos');
+			case 'test_failed': return t('Rodar o teste de novo');
+			default: return t('Retomar');
+		}
+	}
+
+	function jobActions(job, state, send, busy) {
 		const row = el('div', 'oq-job-actions');
 		const id = job.id;
+		const gh = state.providers ? state.providers.gh : null;
 		for (const action of job.actions) {
 			if (action === 'confirm') {
-				const b = btn('btn-primary btn-sm', 'play', wantPr ? t('Confirmar e executar (com PR)') : t('Confirmar e executar'),
-					() => send('orchestra.confirm', { id, key: wantPr ? 'pr' : undefined }), busy);
-				b.title = t('Cria o branch, executa cada passo, commita e roda o teste do projeto.');
+				// Sem gh pronto, a caixa fica desligada e a confirmação nunca pede o PR.
+				const ghOff = gh !== null && !gh.ok;
+				// Sem escolha na página, vale o que o job já pediu (um `orquestra run --pr` salvo sem confirmar).
+				const withPr = () => (wantPr.has(id) ? wantPr.get(id) === true : job.wantPr === true) && !ghOff;
+				const label = (pr) => (pr ? t('Confirmar e executar (com PR)') : t('Confirmar e executar'));
+				const confirm = btn('btn-primary btn-sm', 'play', label(withPr()),
+					// "Sem PR" só quando a pessoa desmarcou a caixa ligada; com o gh fora, o pedido antigo espera.
+					() => send('orchestra.confirm', { id, key: withPr() ? 'pr' : (!ghOff && wantPr.get(id) === false ? 'nopr' : undefined) }), busy);
+				confirm.title = t('Cria o branch, executa cada passo, commita e roda o teste do projeto.');
+				const check = el('label', 'oq-check');
+				const box = /** @type {HTMLInputElement} */ (el('input'));
+				box.type = 'checkbox';
+				box.checked = withPr();
+				box.disabled = busy || ghOff;
+				box.addEventListener('change', () => {
+					wantPr.set(id, box.checked);
+					const text = confirm.lastElementChild;
+					if (text) { text.textContent = label(withPr()); }
+				});
+				check.append(box, el('span', null, t('Abrir PR no final')));
+				check.title = ghOff ? (gh.reason || t('Indisponível')) : t('Depois do teste verde, envia o branch e abre um PR para {0} com o gh.', job.prBase || job.baseBranch);
+				row.append(confirm, check);
+			} else if (action === 'replan') {
+				const open = replanOpen.has(id);
+				const b = btn('btn-secondary btn-sm', 'edit', t('Pedir mudanças'), () => {
+					// Lido no clique: Cancelar e Esc fecham a caixa sem redesenhar o card.
+					if (replanOpen.has(id)) { replanOpen.delete(id); } else { replanOpen.add(id); expanded.add(id); }
+					const card = /** @type {HTMLElement} */ (row.parentElement);
+					card.replaceWith(jobCard(job, state, send, busy));
+					const area = /** @type {HTMLElement | null} */ (document.querySelector('[data-focus-key="oq-replan:' + id + '"]'));
+					if (area) { area.focus(); }
+				}, busy);
+				b.setAttribute('aria-expanded', String(open));
+				b.dataset.replanToggle = 'true';
 				row.append(b);
 			} else if (action === 'drop') {
 				row.append(btn('btn-ghost btn-sm', 'trash', t('Descartar plano'), () => send('orchestra.drop', { id }), busy));
 			} else if (action === 'resume') {
-				row.append(btn('btn-secondary btn-sm', 'debug-continue', t('Retomar'), () => send('orchestra.resume', { id }), busy));
+				row.append(btn('btn-secondary btn-sm', 'debug-continue', resumeLabel(job), () => send('orchestra.resume', { id }), busy));
 			} else if (action === 'discard') {
 				row.append(btn('btn-ghost btn-sm', 'discard', t('Retomar descartando sobras'), () => send('orchestra.discard', { id }), busy));
+			} else if (action === 'skip' && job.reasonStep) {
+				row.append(btn('btn-ghost btn-sm', 'debug-step-over', t('Pular o passo {0}', job.reasonStep), () => send('orchestra.skip', { id, key: job.reasonStep }), busy));
+			} else if (action === 'switch' && job.other) {
+				row.append(btn('btn-secondary btn-sm', 'arrow-swap', t('Tentar com {0}', job.other), () => send('orchestra.switch', { id }), busy));
+			} else if (action === 'chat') {
+				const b = btn('btn-ghost btn-sm', 'comment-discussion', t('Continuar no chat'), () => send('orchestra.chat', { id }));
+				b.title = t('Copia o contexto da tarefa e abre uma conversa nova do Claude Code.');
+				row.append(b);
 			} else if (action === 'pr') {
 				row.append(btn('btn-secondary btn-sm', 'git-pull-request-create', t('Abrir PR'), () => send('orchestra.pr', { id }), busy));
 			} else if (action === 'openPr') {
 				row.append(btn('btn-secondary btn-sm', 'link-external', t('Ver PR'), () => send('orchestra.openPr', { id })));
+			} else if (action === 'archive') {
+				row.append(btn('btn-ghost btn-sm', 'archive', t('Arquivar'), () => send('orchestra.archive', { id }), busy));
 			}
 		}
 		row.append(iconBtn('list-flat', t('Detalhes no canal Orquestra'), () => send('orchestra.details', { id })));

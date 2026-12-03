@@ -43,7 +43,21 @@
 .oq-state.passed, .oq-state.pr_open { color: var(--add-fg, var(--vscode-testing-iconPassed)); }
 .oq-state.needs_human, .oq-state.blocked_test { color: var(--del-fg, var(--vscode-errorForeground)); }
 .oq-state.blocked_quota { color: var(--mod-fg, var(--vscode-editorWarning-foreground)); }
-.oq-reason { margin: 3px 0 0 20px; font-size: var(--text-sm); color: var(--muted); word-break: break-word; }
+.oq-reason { margin: 3px 0 0 20px; font-size: var(--text-sm); word-break: break-word; }
+.oq-reason p { margin: 0; }
+.oq-reason-detail { margin-top: 2px; font-size: var(--text-xs); color: var(--muted); }
+.oq-tip { margin: 0; font-size: var(--text-xs); color: var(--muted); }
+.oq-questions, .oq-replan { margin: 6px 0 0 20px; display: flex; flex-direction: column; gap: 6px; }
+.oq-questions-title { margin: 0; font-size: var(--text-sm); font-weight: 600; }
+.oq-question-list { margin: 0; padding-left: 18px; font-size: var(--text-sm); display: flex; flex-direction: column; gap: 2px; }
+.oq-reply { min-height: 48px; }
+.oq-dialog { display: flex; flex-direction: column; gap: 4px; padding: 6px 8px; border-radius: var(--radius); background: var(--surface-strong); font-size: var(--text-sm); }
+.oq-dialog-entry { display: flex; gap: 6px; }
+.oq-dialog-from { flex: none; color: var(--muted); font-weight: 600; }
+.oq-dialog-text { min-width: 0; white-space: pre-wrap; word-break: break-word; }
+.oq-baseline { display: flex; flex-direction: column; gap: 3px; }
+.oq-warn { display: flex; align-items: flex-start; gap: 6px; font-size: var(--text-sm); color: var(--mod-fg, var(--vscode-editorWarning-foreground)); }
+.oq-warn .codicon { margin-top: 2px; }
 .oq-job-body { margin: 6px 0 0 20px; display: flex; flex-direction: column; gap: 4px; }
 .oq-request-full { margin: 0; white-space: pre-wrap; font-size: var(--text-sm); }
 .oq-steps { list-style: none; margin: 2px 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
@@ -51,8 +65,13 @@
 .oq-step .codicon { margin-top: 2px; color: var(--muted); }
 .oq-step.done .codicon { color: var(--add-fg, var(--vscode-testing-iconPassed)); }
 .oq-step.running .codicon { color: var(--accent); }
-.oq-step-text { display: flex; flex-direction: column; min-width: 0; }
-.oq-step-meta { font-size: var(--text-xs); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.oq-step-text { flex: 1; display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.oq-step-meta { font-size: var(--text-xs); color: var(--muted); word-break: break-word; }
+.oq-step-files, .oq-step-done, .oq-step-summary { font-size: var(--text-xs); word-break: break-word; }
+.oq-step-files { color: var(--muted); }
+.oq-step-summary { color: var(--add-fg, var(--vscode-testing-iconPassed)); }
+.oq-step .oq-step-remove { flex: none; width: 22px; height: 22px; border-color: transparent; }
+.oq-step.skipped .oq-step-title { text-decoration: line-through; color: var(--muted); }
 .oq-meta { display: flex; gap: 6px; font-size: var(--text-sm); }
 .oq-meta-label { flex: none; color: var(--muted); }
 .oq-meta-value { min-width: 0; word-break: break-word; }

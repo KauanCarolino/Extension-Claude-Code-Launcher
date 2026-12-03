@@ -133,8 +133,12 @@ test('budget: the packet is cut to the cap of its path', () => {
 test('plan: validation of the planner JSON', () => {
 	const ok = parsePlan(`Here:\n\`\`\`json\n{"goal":"g","steps":[{"id":1,"title":"t","files":["./src\\\\a.ts"],"doneWhen":"d","confidence":0.8,"risk":"low"}]}\n\`\`\``, DEFAULT_DENY);
 	assert.deepEqual(ok.steps[0], { id: '1', title: 't', files: ['src/a.ts'], doneWhen: 'd', confidence: 0.8, risk: 'low' });
-	const base = { id: '1', title: 't', files: ['a'], doneWhen: '', confidence: 0.5, risk: 'low' };
+	const base = { id: '1', title: 't', files: ['a'], doneWhen: 'a is written', confidence: 0.5, risk: 'low' };
 	const bad = (s: object, why: RegExp) => assert.throws(() => parsePlan(JSON.stringify({ goal: 'g', steps: [s] }), DEFAULT_DENY), why);
+	bad({ ...base, doneWhen: '  ' }, /doneWhen must say what is true/);
+	bad({ ...base, id: '-x' }, /short identifier/);
+	bad({ ...base, context: ['../secret'] }, /context has a path outside the repository/);
+	bad({ ...base, context: ['app/.env'] }, /context includes a denied file/);
 	bad({ ...base, confidence: 1.2 }, /confidence/);
 	bad({ ...base, risk: 'none' }, /risk/);
 	bad({ ...base, files: ['../x'] }, /outside the repository/);

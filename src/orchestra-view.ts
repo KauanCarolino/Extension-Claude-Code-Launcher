@@ -1,21 +1,25 @@
 import { spawn, execFile, type ChildProcess } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 import * as vscode from 'vscode';
 import { t } from './i18n';
 import { findExecutable } from './node-runtime';
 import {
-	actionArgs, cliError, jobActions, parseProviders, projectTemplate, PROVIDERS, readJobs, resolveCli, validJobId, validRequest,
+	actionArgs, atTurnCeiling, chatContext, cliError, jobActions, locksOwnedBy, otherProviderOf, parseProviders, projectTemplate, PROVIDERS, readJobs, repoRootOf, resolveCli, stopHint,
+	validJobId, validRequest, validStepId,
 	type CliCommand, type JobView, type OrchestraAction, type OrchestraProvider, type ProvidersView,
 } from './orchestra';
 
 /** Linhas do log ao vivo que a página mostra; o canal de saída guarda tudo. */
 const LOG_LINES = 14;
 const SETTING = 'claudeCodeLauncher.orchestrator.cliPath';
+const SHOW_TAB = 'claude-code-launcher.showOrchestra';
 
 interface Running {
 	child: ChildProcess;
 	label: string;
+	kind: OrchestraAction['kind'];
 	jobId?: string;
 	startedAt: number;
 	log: string[];
@@ -24,9 +28,18 @@ interface Running {
 
 interface Folder { root: string; name: string }
 
+/** Fim de uma ação, para a notificação: o código de saída e se a pessoa parou. */
+interface Finished { code: number | null; stopped: boolean; error?: string }
+
+/**
+ * Pastas locais do workspace, cada uma na raiz do seu repositório: é lá que a CLI grava `.orquestra/`, mesmo
+ * quando a pasta aberta é uma subpasta do repositório.
+ */
 const localFolders = (): Folder[] => (vscode.workspace.workspaceFolders ?? [])
 	.filter((folder) => folder.uri.scheme === 'file')
-	.map((folder) => ({ root: folder.uri.fsPath, name: folder.name || path.basename(folder.uri.fsPath) }));
+	.map((folder) => ({ root: repoRootOf(folder.uri.fsPath), name: folder.name || path.basename(folder.uri.fsPath) }))
+	// Duas pastas do mesmo repositório são a mesma escolha: fica o nome da primeira.
+	.filter((folder, index, all) => all.findIndex((other) => other.root === folder.root) === index);
 
 /** Mata a CLI. No Windows vai a árvore inteira; no resto, a CLI recebe SIGTERM e encerra o modelo e o teste ela mesma. */
 function stopProcess(child: ChildProcess): void {
@@ -49,13 +62,17 @@ export class OrchestraController implements vscode.Disposable {
 	private cliChecked = false;
 	private running: Running | undefined;
 	private lastError: string | undefined;
+	/** Resultado do último "Planejar": a página só limpa o pedido digitado quando um job nasceu dele. */
+	private planOutcome: { seq: number; created: boolean } | undefined;
+	private planSeq = 0;
 	private postTimer: NodeJS.Timeout | undefined;
 	private jobsTimer: NodeJS.Timeout | undefined;
 	private watchers: vscode.Disposable[] = [];
 	private disposed = false;
 	private readonly output = vscode.window.createOutputChannel('Orquestra');
 
-	constructor(private readonly context: vscode.ExtensionContext, private readonly postToView: (message: unknown) => void) {
+	constructor(private readonly context: vscode.ExtensionContext, private readonly postToView: (message: unknown) => void,
+		private readonly viewVisible: () => boolean = () => true) {
 		this.rewatch();
 		context.subscriptions.push(this.output,
 			vscode.workspace.onDidChangeWorkspaceFolders(() => { this.folderIndex = 0; this.rewatch(); this.refreshJobs(0); }),
@@ -110,13 +127,21 @@ export class OrchestraController implements vscode.Disposable {
 		if (!folder || !cli || this.checkingProviders) { return; }
 		this.checkingProviders = true;
 		this.schedulePost(0);
+		let stale = false;
 		try {
-			const { stdout } = await this.capture(cli, actionArgs({ kind: 'providers' }), folder.root);
-			this.providers = parseProviders(stdout);
+			const { stdout, stderr } = await this.capture(cli, actionArgs({ kind: 'providers' }), folder.root);
+			// A pasta mudou durante a checagem: o resultado é da outra, e a checagem recomeça para esta.
+			stale = this.folder()?.root !== folder.root;
+			if (!stale) {
+				this.providers = parseProviders(stdout);
+				// Sem resposta (project.json inválido, pasta fora de um repositório): o motivo aparece na aba.
+				if (!this.providers) { this.lastError = cliError(stderr) ?? t('A conferência dos modelos falhou; veja o canal Orquestra.'); }
+			}
 		} finally {
 			this.checkingProviders = false;
 			this.schedulePost(0);
 		}
+		if (stale) { void this.checkProviders(); }
 	}
 
 	/** Roda a CLI até o fim e devolve a saída. Para consultas curtas (providers, status). */
@@ -124,10 +149,13 @@ export class OrchestraController implements vscode.Disposable {
 		return new Promise((resolve) => {
 			const child = spawn(cli.file, [...cli.prefix, ...args], { cwd, env: this.env(cli), windowsHide: true, shell: false });
 			let stdout = '', stderr = '';
-			child.stdout?.on('data', (b: Buffer) => { stdout += b.toString('utf8'); });
-			child.stderr?.on('data', (b: Buffer) => { stderr += b.toString('utf8'); });
+			// Um caractere de vários bytes pode chegar partido entre dois pedaços.
+			const out = new StringDecoder('utf8'), err = new StringDecoder('utf8');
+			child.stdout?.on('data', (b: Buffer) => { stdout += out.write(b); });
+			child.stderr?.on('data', (b: Buffer) => { stderr += err.write(b); });
 			child.stdin?.end();
-			const timer = setTimeout(() => stopProcess(child), 60_000);
+			// `providers` sonda três vezes cada CLI (até 30 s cada) e depois o gh: o teto cobre o pior caso.
+			const timer = setTimeout(() => stopProcess(child), 150_000);
 			child.on('error', (error) => { clearTimeout(timer); resolve({ code: null, stdout, stderr: `${stderr}\norquestra: ${error.message}` }); });
 			child.on('close', (code) => { clearTimeout(timer); resolve({ code, stdout, stderr }); });
 		});
@@ -139,38 +167,48 @@ export class OrchestraController implements vscode.Disposable {
 		return env;
 	}
 
-	/** Uma ação longa por vez: o log vai para a aba e para o canal "Orquestra". */
-	private async start(action: OrchestraAction, label: string, input?: string): Promise<void> {
+	/** Uma ação longa por vez: o log vai para a aba e para o canal "Orquestra". Resolve quando a CLI sai. */
+	private async start(action: OrchestraAction, label: string, input?: string): Promise<Finished | undefined> {
 		const folder = this.folder();
 		const cli = await this.findCli();
-		if (this.running || !folder || !cli) { return; }
+		if (this.running || !folder || !cli) { return undefined; }
 		const args = actionArgs(action);
 		this.lastError = undefined;
 		this.output.appendLine(`\n$ orquestra ${args.join(' ')}   (${folder.root})`);
 		const child = spawn(cli.file, [...cli.prefix, ...args], { cwd: folder.root, env: this.env(cli), windowsHide: true, shell: false });
-		const running: Running = { child, label, jobId: 'id' in action ? action.id : undefined, startedAt: Date.now(), log: [], stopping: false };
+		const running: Running = { child, label, kind: action.kind, jobId: 'id' in action ? action.id : undefined, startedAt: Date.now(), log: [], stopping: false };
 		this.running = running;
 		this.schedulePost(0);
 		let stderr = '';
-		const onText = (text: string, isErr: boolean) => {
+		// Uma linha pode chegar partida entre dois pedaços: o resto fica guardado até o fim dela, por fluxo.
+		const partial = { out: '', err: '' };
+		const onText = (text: string, isErr: boolean, final = false) => {
 			if (isErr) { stderr = (stderr + text).slice(-20_000); }
 			this.output.append(text);
-			for (const line of text.split(/\r?\n/)) {
+			const key = isErr ? 'err' : 'out';
+			const lines = (partial[key] + text).split(/\r?\n/);
+			partial[key] = final ? '' : lines.pop() ?? '';
+			for (const line of lines) {
 				if (line.trim()) { running.log.push(line.slice(0, 400)); }
 			}
 			running.log.splice(0, Math.max(0, running.log.length - 200));
 			this.schedulePost();
 		};
-		child.stdout?.on('data', (b: Buffer) => onText(b.toString('utf8'), false));
-		child.stderr?.on('data', (b: Buffer) => onText(b.toString('utf8'), true));
+		const out = new StringDecoder('utf8'), err = new StringDecoder('utf8');
+		child.stdout?.on('data', (b: Buffer) => onText(out.write(b), false));
+		child.stderr?.on('data', (b: Buffer) => onText(err.write(b), true));
 		child.stdin?.on('error', () => { /* a CLI pode sair antes de ler */ });
 		child.stdin?.end(input ?? '');
-		await new Promise<void>((resolve) => {
+		return new Promise<Finished>((resolve) => {
 			let done = false;
 			const finish = (code: number | null, spawnError?: string) => {
 				if (done) { return; }
 				done = true;
 				this.running = undefined;
+				// Parada à força (taskkill /F no Windows): a CLI não apagou os próprios locks, e eles citam um pid morto.
+				if (running.stopping && child.pid) {
+					for (const file of locksOwnedBy(folder.root, child.pid)) { try { fs.unlinkSync(file); } catch { /* já saiu */ } }
+				}
 				const message = spawnError ?? cliError(stderr);
 				if (message && !running.stopping) {
 					this.lastError = message;
@@ -178,11 +216,57 @@ export class OrchestraController implements vscode.Disposable {
 				}
 				this.output.appendLine(running.stopping ? t('[parado]') : t('[saiu com código {0}]', String(code)));
 				this.refreshJobs(0);
-				resolve();
+				resolve({ code, stopped: running.stopping, error: message });
 			};
 			child.on('error', (error) => finish(null, error.message));
-			child.on('close', (code) => finish(code));
+			child.on('close', (code) => {
+				// O que sobrou sem quebra de linha no fim de cada fluxo também vai para o log.
+				onText(out.end(), false, true);
+				onText(err.end(), true, true);
+				finish(code);
+			});
 		});
+	}
+
+	/**
+	 * Roda uma ação longa e, no fim, avisa o resultado com uma notificação: um job de vários minutos
+	 * termina enquanto a pessoa está em outra coisa. Erro da CLI já virou notificação de erro em `start`.
+	 */
+	private async run(action: OrchestraAction & { id: string }, label: string, input?: string): Promise<void> {
+		// A pasta da ação, não a escolhida no fim: as pastas do workspace podem mudar durante uma execução longa.
+		const folder = this.folder();
+		const finished = await this.start(action, label, input);
+		if (!finished || finished.stopped || finished.error) { return; }
+		const jobs = folder ? await readJobs(folder.root) : [];
+		// A lista da aba é da pasta escolhida agora; a da ação só serve para achar o job do aviso.
+		if (folder && folder.root === this.folder()?.root) { this.jobs = jobs; this.schedulePost(0); }
+		const job = jobs.find((j) => j.id === action.id);
+		if (job) { void this.notify(job); }
+	}
+
+	private async notify(job: JobView): Promise<void> {
+		// Plano pronto ou perguntas do planner: só avisa quem não está olhando a aba. O resto leva minutos e sempre avisa.
+		if (!job.planConfirmed && this.active && this.viewVisible()) { return; }
+		const open = t('Abrir a aba');
+		let choice: string | undefined;
+		if (job.state === 'pr_open' && job.prUrl) {
+			const view = t('Ver PR');
+			choice = await vscode.window.showInformationMessage(t('Orquestrador: PR aberto para {0}.', job.branch), view, open);
+			if (choice === view) { await vscode.env.openExternal(vscode.Uri.parse(job.prUrl, true)); return; }
+		} else if (job.state === 'passed') {
+			choice = job.prError
+				? await vscode.window.showWarningMessage(t('Orquestrador: o teste passou, mas o PR não abriu: {0}', job.prError), open)
+				: await vscode.window.showInformationMessage(t('Orquestrador: o teste passou. O branch {0} está pronto.', job.branch), open);
+		} else if (job.state === 'needs_human' || job.state === 'blocked_quota' || job.state === 'blocked_test') {
+			choice = await vscode.window.showWarningMessage(t('Orquestrador: {0}', stopHint(job) ?? job.reason ?? t('a tarefa parou.')), open);
+		} else if (job.state === 'planning' && job.goal !== undefined) {
+			choice = await vscode.window.showInformationMessage(t('Orquestrador: o plano está pronto para revisar.'), open);
+		}
+		if (choice === open) {
+			// Mostra a view do launcher antes de trocar a aba: recolhida ou atrás de outra, a troca não apareceria.
+			try { await vscode.commands.executeCommand('claude-code-launcher.home.focus'); } catch { /* view sem foco */ }
+			await vscode.commands.executeCommand(SHOW_TAB);
+		}
 	}
 
 	/** Agrupa as atualizações: o log chega linha a linha. */
@@ -203,10 +287,17 @@ export class OrchestraController implements vscode.Disposable {
 
 	/** Atualiza tudo. `providers` refaz a checagem dos CLIs (mais lenta). */
 	async refresh(providers = false): Promise<void> {
+		// Uma CLI que faltava pode ter aparecido (npm run compile, npm link): procura de novo.
+		if (!this.cli) { this.cliChecked = false; }
 		const folder = this.folder();
 		this.jobs = folder ? await readJobs(folder.root) : [];
 		await this.post();
 		if (providers || (!this.providers && !this.checkingProviders)) { void this.checkProviders(); }
+	}
+
+	/** Modelos prontos agora. Antes da primeira checagem, os dois contam: o botão aparece e a CLI decide. */
+	private readyProviders(): string[] {
+		return this.providers ? this.providers.providers.filter((p) => p.ok).map((p) => p.id) : [...PROVIDERS];
 	}
 
 	async post(): Promise<void> {
@@ -215,6 +306,7 @@ export class OrchestraController implements vscode.Disposable {
 		const folder = this.folder();
 		const cli = await this.findCli();
 		const running = this.running;
+		const ready = this.readyProviders();
 		this.postToView({
 			type: 'orchestra',
 			folders: folders.map((f) => f.name),
@@ -224,9 +316,21 @@ export class OrchestraController implements vscode.Disposable {
 			cli: cli ? { found: true, source: cli.source } : { found: false },
 			providers: this.providers ?? null,
 			checkingProviders: this.checkingProviders,
-			running: running ? { label: running.label, jobId: running.jobId, startedAt: running.startedAt, log: running.log.slice(-LOG_LINES), stopping: running.stopping } : null,
+			running: running ? { label: running.label, kind: running.kind, jobId: running.jobId, startedAt: running.startedAt, log: running.log.slice(-LOG_LINES), stopping: running.stopping } : null,
 			lastError: this.lastError ?? null,
-			jobs: this.jobs.map((job) => ({ ...job, actions: jobActions(job) })),
+			planOutcome: this.planOutcome ?? null,
+			// A saída do teste só serve ao contexto do chat, montado aqui: não vai para a página.
+			jobs: this.jobs.map((job) => {
+				const { lastTest, ...rest } = job;
+				return {
+					...rest,
+					lastTest: lastTest ? { passed: lastTest.passed, command: lastTest.command, exitCode: lastTest.exitCode, timedOut: lastTest.timedOut, durationMs: lastTest.durationMs } : undefined,
+					actions: jobActions(job, ready),
+					hint: stopHint(job) ?? null,
+					other: otherProviderOf(job) ?? null,
+					turnCeiling: atTurnCeiling(job),
+				};
+			}),
 		});
 	}
 
@@ -238,7 +342,21 @@ export class OrchestraController implements vscode.Disposable {
 		return (await vscode.window.showWarningMessage(message, { modal: true, detail }, action)) === action;
 	}
 
-	/** `command` já passou pela lista da view. `id` só vale se for de um job listado; `text` é o pedido. */
+	/** Planeja e conta à página se um job nasceu do pedido: sem job (árvore suja, lock, CLI ausente), o texto continua lá. */
+	private async plan(provider: OrchestraProvider | undefined, text: string): Promise<void> {
+		const folder = this.folder();
+		const before = new Set(this.jobs.map((j) => j.id));
+		const finished = await this.start({ kind: 'plan', provider }, t('Planejando…'), text);
+		if (!finished) { return; }
+		const jobs = folder ? await readJobs(folder.root) : [];
+		if (folder && folder.root === this.folder()?.root) { this.jobs = jobs; }
+		const created = jobs.find((j) => !before.has(j.id));
+		this.planOutcome = { seq: ++this.planSeq, created: !!created };
+		this.schedulePost(0);
+		if (created && !finished.stopped && !finished.error) { void this.notify(created); }
+	}
+
+	/** `command` já passou pela lista da view. `id` só vale se for de um job listado; `text` é o pedido ou a resposta. */
 	async handle(command: string, id?: string, key?: string, text?: string): Promise<void> {
 		const job = this.job(id);
 		try {
@@ -250,27 +368,52 @@ export class OrchestraController implements vscode.Disposable {
 					return;
 				}
 				case 'orchestra.plan': {
-					if (!validRequest(text)) { return; }
+					if (!validRequest(text) || this.running) { return; }
 					const provider = PROVIDERS.includes(key as OrchestraProvider) ? key as OrchestraProvider : undefined;
 					// O texto do pedido vai pelo stdin: nada dele chega à linha de comando.
-					void this.start({ kind: 'plan', provider }, t('Planejando…'), text);
+					void this.plan(provider, text);
 					return;
 				}
+				case 'orchestra.replan': if (job && !job.planConfirmed && validRequest(text)) {
+					void this.run({ kind: 'replan', id: job.id }, job.reasonCode === 'questions' ? t('Planejando com as respostas…') : t('Refazendo o plano…'), text);
+				} return;
 				case 'orchestra.confirm': if (job && !job.planConfirmed) {
-					void this.start({ kind: 'confirm', id: job.id, pr: key === 'pr' }, t('Executando o plano…'));
+					// Caixa desmarcada num job que já pediu PR (`run --pr`, uma confirmação recusada): a CLI esquece o pedido.
+					void this.run({ kind: 'confirm', id: job.id, pr: key === 'pr', dropPr: key === 'nopr' && job.wantPr }, t('Executando o plano…'));
 				} return;
-				case 'orchestra.resume': if (job) { void this.start({ kind: 'resume', id: job.id, discard: false }, t('Retomando…')); } return;
+				case 'orchestra.resume': if (job) { void this.run({ kind: 'resume', id: job.id, discard: false }, t('Retomando…')); } return;
 				case 'orchestra.discard': if (job && await this.confirm(t('Descartar as mudanças não commitadas e retomar?'),
-					t('Volta a árvore ao último commit do branch {0}. O que um passo interrompido deixou pela metade é apagado; os passos já commitados ficam.', job.branch), t('Descartar e retomar'))) {
-					void this.start({ kind: 'resume', id: job.id, discard: true }, t('Retomando…'));
+					t('Volta a árvore ao último commit do branch {0}. O que um passo interrompido deixou pela metade é apagado (com uma cópia em .orquestra/jobs); os passos já commitados ficam.', job.branch), t('Descartar e retomar'))) {
+					void this.run({ kind: 'resume', id: job.id, discard: true }, t('Retomando…'));
 				} return;
+				case 'orchestra.skip': {
+					const step = job?.steps.find((s) => s.id === key);
+					if (!job || !step || !validStepId(step.id) || step.status === 'done') { return; }
+					if (!job.planConfirmed) {
+						// Antes da confirmação, tirar um passo só muda o plano: nada a perguntar.
+						void this.start({ kind: 'skip', id: job.id, step: step.id }, t('Tirando o passo do plano…'));
+					} else if (await this.confirm(t('Pular o passo {0} e retomar?', step.id),
+						t('"{0}" não vai rodar. Os passos seguintes continuam, e o teste do projeto diz se o resultado fecha.', step.title), t('Pular e retomar'))) {
+						void this.run({ kind: 'resume', id: job.id, discard: false, skip: step.id }, t('Retomando…'));
+					}
+					return;
+				}
+				case 'orchestra.switch': {
+					const other = job && otherProviderOf(job);
+					if (job && other) { void this.run({ kind: 'resume', id: job.id, discard: false, provider: other }, t('Retomando com {0}…', other)); }
+					return;
+				}
 				case 'orchestra.pr': if (job && await this.confirm(t('Enviar o branch e abrir o pull request?'),
-					t('O branch {0} vai para o remoto do projeto (git push, sem forçar) e o gh abre um PR com o seu login.', job.branch), t('Enviar e abrir PR'))) {
-					void this.start({ kind: 'pr', id: job.id }, t('Abrindo o pull request…'));
+					t('O branch {0} vai para o remoto do projeto (git push, sem forçar) e o gh abre um PR para {1} com o seu login.', job.branch, job.prBase ?? job.baseBranch), t('Enviar e abrir PR'))) {
+					void this.run({ kind: 'pr', id: job.id }, t('Abrindo o pull request…'));
 				} return;
 				case 'orchestra.drop': if (job && !job.planConfirmed && await this.confirm(t('Descartar este plano?'),
 					t('Nada foi editado e nenhum branch foi criado. O job sai da lista.'), t('Descartar plano'))) {
 					void this.start({ kind: 'drop', id: job.id }, t('Descartando…'));
+				} return;
+				case 'orchestra.archive': if (job && await this.confirm(t('Arquivar esta tarefa?'),
+					t('Ela sai da lista e vai para .orquestra/jobs/archive. O branch {0} fica como está.', job.branch), t('Arquivar'))) {
+					void this.start({ kind: 'archive', id: job.id }, t('Arquivando…'));
 				} return;
 				case 'orchestra.stop': if (this.running && !this.running.stopping) {
 					this.running.stopping = true;
@@ -278,6 +421,7 @@ export class OrchestraController implements vscode.Disposable {
 					this.schedulePost(0);
 				} return;
 				case 'orchestra.openPr': if (job?.prUrl) { await vscode.env.openExternal(vscode.Uri.parse(job.prUrl, true)); } return;
+				case 'orchestra.chat': if (job) { await this.continueInChat(job); } return;
 				case 'orchestra.details': {
 					const folder = this.folder();
 					const cli = await this.findCli();
@@ -295,6 +439,18 @@ export class OrchestraController implements vscode.Disposable {
 		} catch (error) {
 			void vscode.window.showErrorMessage(t('Orquestrador: {0}', error instanceof Error ? error.message : String(error)));
 		}
+	}
+
+	/**
+	 * Copia o contexto da tarefa e abre uma conversa nova do Claude Code, para a pessoa terminar com ele o
+	 * que o orquestrador não conseguiu. O texto não é enviado sozinho: a pessoa cola e revisa antes.
+	 */
+	private async continueInChat(job: JobView): Promise<void> {
+		await vscode.env.clipboard.writeText(chatContext(job));
+		try {
+			await vscode.commands.executeCommand('claude-code-launcher.newTab');
+		} catch { /* sem a extensão do Claude Code, o texto continua na área de transferência */ }
+		void vscode.window.showInformationMessage(t('O contexto da tarefa foi copiado. Cole na conversa nova (Ctrl+V) e revise antes de enviar.'));
 	}
 
 	/** Cria `.orquestra/project.json` com um modelo e abre para a pessoa ajustar o teste. Nunca sobrescreve. */

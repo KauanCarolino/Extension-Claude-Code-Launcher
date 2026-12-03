@@ -4,7 +4,8 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { resolveOnPath, runFile, type ProcResult } from '../proc';
-import type { Provider, RunResult, WorkPacket } from '../types';
+import type { Provider, RunHooks, RunResult, WorkPacket } from '../types';
+import { createProgress, type Progress } from './progress';
 import { loadQuotaFixtures, matchesQuotaFixtures } from './quota';
 
 export const PROBE_FLAG = '--zzz-orquestra-probe';
@@ -42,7 +43,14 @@ function findInExtension(extRoot: string, exe: string): string | undefined {
 	} catch {
 		return undefined;
 	}
-	for (const sub of subdirs) {
+	// Extensão multiplataforma: primeiro a pasta deste sistema e processador (`macos-aarch64`, `linux-x86_64`...).
+	const systems = { darwin: ['macos', 'darwin'], linux: ['linux'], win32: ['windows', 'win32'] }[process.platform as string] ?? [process.platform];
+	const arch = { arm64: ['aarch64', 'arm64'], x64: ['x86_64', 'x64', 'amd64'] }[process.arch as string] ?? [process.arch];
+	const score = (name: string) => {
+		const n = name.toLowerCase();
+		return (systems.some((o) => n.includes(o)) ? 2 : 0) + (arch.some((a) => n.includes(a)) ? 1 : 0);
+	};
+	for (const sub of [...subdirs].sort((a, b) => score(b) - score(a))) {
 		const candidate = path.join(bin, sub, exe);
 		if (fs.existsSync(candidate)) return candidate;
 	}
@@ -79,7 +87,7 @@ export function findCodex(env: NodeJS.ProcessEnv = process.env): string | undefi
  * O `codex exec` não tem teto de turnos: o limite de cada chamada é o timeout do projeto.
  * O Codex também não filtra comandos por padrão como o `allowBash` do Claude: o shell dele fica preso ao sandbox.
  */
-export function buildArgs(packet: Pick<WorkPacket, 'readOnly'>): string[] {
+export function buildArgs(packet: Pick<WorkPacket, 'readOnly' | 'model'>): string[] {
 	return [
 		'exec',
 		'--json',
@@ -90,13 +98,14 @@ export function buildArgs(packet: Pick<WorkPacket, 'readOnly'>): string[] {
 		packet.readOnly ? 'read-only' : 'workspace-write',
 		'-c',
 		'approval_policy=never',
+		...(packet.model ? ['--model', packet.model] : []),
 		'-',
 	];
 }
 
 /** Todas as flags que o adapter usa, mais uma inexistente antes do prompt: o parser cita só ela se aceitou as outras. */
 export function probeArgs(): string[] {
-	return ['exec', '--json', '--ephemeral', '--color', 'never', '--sandbox', 'workspace-write', '-c', 'approval_policy=never', PROBE_FLAG, '-'];
+	return ['exec', '--json', '--ephemeral', '--color', 'never', '--sandbox', 'workspace-write', '-c', 'approval_policy=never', '--model', 'gpt-5-codex', PROBE_FLAG, '-'];
 }
 
 export function parseVersion(text: string): string | undefined {
@@ -111,13 +120,37 @@ interface CodexEvent {
 	type?: string;
 	message?: string;
 	error?: { message?: string };
-	item?: { type?: string; text?: string };
+	item?: { type?: string; text?: string; command?: unknown; changes?: unknown; server?: unknown; tool?: unknown };
 	usage?: { input_tokens?: number; cached_input_tokens?: number; output_tokens?: number; reasoning_output_tokens?: number };
+}
+
+/**
+ * O que fica guardado da saída para reconhecer cota e virar fixture: as linhas que não são eventos, os eventos
+ * de erro e o stderr. A saída dos comandos que o Codex rodou e o texto dos arquivos ficam de fora: um `grep`
+ * ou um teste que imprime a mensagem de um limite não é cota.
+ */
+function compactRaw(stdout: string, stderr: string): string {
+	const keep: string[] = [];
+	for (const line of stdout.split(/\r?\n/)) {
+		const t = line.trim();
+		if (!t) continue;
+		if (!t.startsWith('{')) {
+			keep.push(t);
+			continue;
+		}
+		try {
+			const ev = JSON.parse(t) as CodexEvent;
+			if (ev?.type === 'error' || ev?.type === 'turn.failed') keep.push(t);
+		} catch {
+			keep.push(t);
+		}
+	}
+	return [...keep, stderr].filter(Boolean).join('\n');
 }
 
 /** Traduz o JSONL do `codex exec --json` para o resultado comum. */
 export function parseCodexOutput(proc: ProcResult, timeoutMs: number): RunResult {
-	const raw = [proc.stdout, proc.stderr].filter(Boolean).join('\n');
+	const raw = compactRaw(proc.stdout, proc.stderr);
 	const base = { stderr: proc.stderr, durationMs: proc.durationMs, raw };
 	if (proc.timedOut) return { ...base, exitCode: null, output: '', error: `codex timed out after ${Math.round(timeoutMs / 1000)}s` };
 	if (proc.spawnError) return { ...base, exitCode: null, output: '', error: `could not start codex: ${proc.spawnError}` };
@@ -178,6 +211,29 @@ export function parseCodexOutput(proc: ProcResult, timeoutMs: number): RunResult
 	};
 }
 
+/** Uma linha do JSONL vira andamento: comandos que o Codex roda e arquivos que ele muda. */
+export function codexProgress(line: string, progress: Progress): void {
+	const t = line.trim();
+	if (!t.startsWith('{')) return;
+	let ev: CodexEvent;
+	try {
+		ev = JSON.parse(t) as CodexEvent;
+	} catch {
+		return;
+	}
+	const item = ev?.item;
+	if (!item || typeof item !== 'object') return;
+	if (ev.type === 'item.started' && item.type === 'command_execution' && typeof item.command === 'string') {
+		progress.say(`$ ${item.command}`);
+	} else if (ev.type === 'item.started' && item.type === 'mcp_tool_call' && typeof item.tool === 'string') {
+		progress.say(`${typeof item.server === 'string' ? `${item.server}.` : ''}${item.tool}`);
+	} else if (ev.type === 'item.completed' && item.type === 'file_change' && Array.isArray(item.changes)) {
+		for (const change of item.changes as Array<{ path?: unknown; kind?: unknown }>) {
+			if (typeof change?.path === 'string') progress.say(`${typeof change.kind === 'string' ? change.kind : 'edit'} ${progress.relative(change.path)}`);
+		}
+	}
+}
+
 export class CodexProvider implements Provider {
 	readonly id = 'codex' as const;
 	private readonly fixtures = loadQuotaFixtures('codex');
@@ -221,19 +277,24 @@ export class CodexProvider implements Provider {
 		return { ok: true };
 	}
 
-	async run(packet: WorkPacket): Promise<RunResult> {
+	async run(packet: WorkPacket, hooks?: RunHooks): Promise<RunResult> {
 		const status = await this.available();
 		if (!status.ok || !this.bin) throw new Error(status.reason ?? 'codex is not available');
+		const progress = createProgress(packet, hooks);
 		const proc = await runFile(this.bin, buildArgs(packet), {
 			cwd: packet.cwd,
 			input: packet.prompt,
 			timeoutMs: this.opts.timeoutMs,
 			env: this.env,
+			onStdoutLine: hooks?.progress ? (line) => codexProgress(line, progress) : undefined,
 		});
-		return parseCodexOutput(proc, this.opts.timeoutMs);
+		const result = parseCodexOutput(proc, this.opts.timeoutMs);
+		// O JSONL do Codex não diz o modelo: fica o que foi pedido, quando foi.
+		return packet.model ? { ...result, model: packet.model } : result;
 	}
 
+	/** A última mensagem do agente fica de fora: o limite do Codex vem num evento de erro, não no texto do modelo. */
 	isQuotaError(result: RunResult): boolean {
-		return matchesQuotaFixtures([result.raw, result.output, result.stderr, result.error].filter(Boolean).join('\n'), this.fixtures);
+		return matchesQuotaFixtures([result.raw, result.stderr, result.error].filter(Boolean).join('\n'), this.fixtures);
 	}
 }

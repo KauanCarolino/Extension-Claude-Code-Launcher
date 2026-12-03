@@ -3,7 +3,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { test } from 'node:test';
-import { buildArgs, ClaudeProvider, parseClaudeOutput, PROBE_FLAG, probeArgs, workerEnv } from '../src/providers/claude';
+import { buildArgs, ClaudeProvider, denyRules, parseClaudeOutput, PROBE_FLAG, probeArgs, workerEnv } from '../src/providers/claude';
 import { quoteForCmd } from '../src/proc';
 import type { ProcResult } from '../src/proc';
 import { bugRepo, cleanEnv, fakeBin, git, runCli } from './helpers';
@@ -12,15 +12,22 @@ function proc(partial: Partial<ProcResult>): ProcResult {
 	return { exitCode: 0, timedOut: false, stdout: '', stderr: '', durationMs: 5, ...partial };
 }
 
-test('claude args: planner is read-only, worker edits, the prompt never goes in argv', () => {
-	const plan = buildArgs({ maxTurns: 8, readOnly: true }, ['npm test -- *']);
-	assert.deepEqual(plan, ['-p', '--output-format', 'json', '--max-turns', '8', '--no-session-persistence', '--permission-prompts', 'none', '--permission-mode', 'dontAsk', '--tools', 'Read,Glob,Grep']);
-	const worker = buildArgs({ maxTurns: 4, readOnly: false }, []);
+test('claude args: planner is read-only, worker edits, the deny list is a permission rule, the prompt never goes in argv', () => {
+	const plan = buildArgs({ maxTurns: 8, readOnly: true, deny: ['**/.env', '**/*.pem'] }, ['npm test -- *']);
+	assert.deepEqual(plan, ['-p', '--output-format', 'stream-json', '--verbose', '--max-turns', '8', '--no-session-persistence', '--permission-prompts', 'none',
+		'--permission-mode', 'dontAsk', '--tools', 'Read,Glob,Grep', '--disallowedTools', 'Read(**/.env),Read(**/*.pem)']);
+	const worker = buildArgs({ maxTurns: 4, readOnly: false, deny: [] }, []);
 	assert.deepEqual(worker.slice(-4), ['--permission-mode', 'acceptEdits', '--tools', 'Read,Edit,Write,Glob,Grep']);
 	assert.equal(worker.includes('Bash'), false);
-	const withBash = buildArgs({ maxTurns: 10, readOnly: false }, ['npm test -- *']);
-	assert.deepEqual(withBash.slice(-6), ['--tools', 'Read,Edit,Write,Glob,Grep,Bash', '--allowedTools', 'Bash(npm test -- *)', '--disallowedTools', 'Bash(git *),Bash(gh *)']);
+	const withBash = buildArgs({ maxTurns: 10, readOnly: false, deny: ['**/.env', 'odd,glob', 'a b'] }, ['npm test -- *']);
+	assert.deepEqual(withBash.slice(-6), ['--tools', 'Read,Edit,Write,Glob,Grep,Bash', '--allowedTools', 'Bash(npm test -- *)',
+		'--disallowedTools', 'Bash(git *),Bash(gh *),Read(**/.env),Edit(**/.env)'], 'a glob that would break the rule list is left to the check after the call');
+	const withModel = buildArgs({ maxTurns: 4, readOnly: false, model: 'sonnet', deny: [] }, []);
+	assert.deepEqual(withModel.slice(withModel.indexOf('--model'), withModel.indexOf('--model') + 2), ['--model', 'sonnet']);
+	assert.equal(buildArgs({ maxTurns: 4, readOnly: false, deny: [] }, []).includes('--model'), false, 'no model set: the CLI default');
+	assert.deepEqual(denyRules(['**/.env'], false), ['Read(**/.env)']);
 	assert.equal(probeArgs().at(-1), PROBE_FLAG);
+	assert.ok(probeArgs().includes('Bash(git *),Read(**/.env),Edit(**/.env)'), 'the probe uses the same kind of rules');
 	assert.equal(quoteForCmd('Bash(git *),Bash(gh *)'), '"Bash(git *),Bash(gh *)"');
 	assert.equal(quoteForCmd('-p'), '-p');
 });

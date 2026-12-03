@@ -2,6 +2,7 @@
 import { execFile, spawn } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 
 export interface ProcResult {
 	exitCode: number | null;
@@ -18,17 +19,71 @@ export interface ProcOptions {
 	timeoutMs: number;
 	input?: string;
 	env?: NodeJS.ProcessEnv;
+	/** Cada linha do stdout assim que ela chega, para mostrar o andamento. A saída inteira continua no resultado. */
+	onStdoutLine?: (line: string) => void;
+}
+
+/** Linhas maiores que isso não viram andamento: um evento enorme é transcrição, não progresso. */
+const MAX_LINE = 64 * 1024;
+
+/** Junta pedaços do stdout em linhas inteiras. Um erro no ouvinte nunca derruba o processo. */
+export function lineSplitter(onLine: (line: string) => void) {
+	// Um caractere de vários bytes pode chegar partido entre dois pedaços.
+	const decoder = new StringDecoder('utf8');
+	let pending = '';
+	let skipping = false;
+	const emit = (line: string) => {
+		try {
+			onLine(line.replace(/\r$/, ''));
+		} catch {
+			// O andamento é só para a tela.
+		}
+	};
+	return {
+		push(b: Buffer) {
+			pending += decoder.write(b);
+			let at = pending.indexOf('\n');
+			while (at >= 0) {
+				const line = pending.slice(0, at);
+				pending = pending.slice(at + 1);
+				if (!skipping && line.length <= MAX_LINE) emit(line);
+				skipping = false;
+				at = pending.indexOf('\n');
+			}
+			if (pending.length > MAX_LINE) {
+				pending = '';
+				skipping = true;
+			}
+		},
+		flush() {
+			pending += decoder.end();
+			if (pending && !skipping) emit(pending);
+			pending = '';
+		},
+	};
 }
 
 const MAX_CAPTURE = 4 * 1024 * 1024;
+/** Espera pela saída que ainda está nos pipes depois que o processo principal saiu. */
+const EXIT_GRACE_MS = 2000;
 
 /** Processos ainda vivos. Cada um tem o próprio grupo, então um sinal na CLI não chega neles sozinho. */
 const active = new Set<number>();
+/** Grupos cujo processo principal já saiu, mas que ainda podem ter filhos segurando os pipes. Só o grupo é morto. */
+const exitedGroups = new Set<number>();
 
 /** Mata a árvore de cada processo filho ainda vivo. Usada quando a CLI recebe SIGINT ou SIGTERM. */
 export function killActiveChildren(): void {
 	for (const pid of active) killTree(pid);
 	active.clear();
+	if (process.platform !== 'win32') {
+		for (const pgid of exitedGroups) {
+			try {
+				process.kill(-pgid, 'SIGKILL');
+			} catch {}
+		}
+	}
+	exitedGroups.clear();
 }
 
 export function killTree(pid: number | undefined): void {
@@ -55,15 +110,27 @@ export function quoteForCmd(arg: string): string {
 
 function collector() {
 	const chunks: string[] = [];
+	// Um caractere de vários bytes pode chegar partido entre dois pedaços: o decoder segura o começo dele.
+	const decoder = new StringDecoder('utf8');
 	let size = 0;
+	let trimmed = false;
 	return {
 		push(b: Buffer) {
-			chunks.push(b.toString('utf8'));
+			chunks.push(decoder.write(b));
 			size += b.length;
 			// Guarda só o fim de saídas enormes.
-			while (size > MAX_CAPTURE && chunks.length > 1) size -= Buffer.byteLength(chunks.shift() as string);
+			while (size > MAX_CAPTURE && chunks.length > 1) {
+				size -= Buffer.byteLength(chunks.shift() as string);
+				trimmed = true;
+			}
 		},
-		text: () => chunks.join(''),
+		text: () => {
+			const all = chunks.join('') + decoder.end();
+			// Cortado o começo, a primeira linha é um pedaço (de um evento, de um arquivo lido): ela sai.
+			if (!trimmed) return all;
+			const nl = all.indexOf('\n');
+			return nl >= 0 ? all.slice(nl + 1) : '';
+		},
 	};
 }
 
@@ -82,7 +149,9 @@ function run(command: string, args: string[], opts: ProcOptions, extra: { shell?
 		if (child.pid) active.add(child.pid);
 		const out = collector();
 		const err = collector();
+		const lines = opts.onStdoutLine ? lineSplitter(opts.onStdoutLine) : undefined;
 		child.stdout?.on('data', out.push);
+		if (lines) child.stdout?.on('data', lines.push);
 		child.stderr?.on('data', err.push);
 		child.stdin?.on('error', () => {});
 		child.stdin?.end(opts.input ?? '');
@@ -90,17 +159,47 @@ function run(command: string, args: string[], opts: ProcOptions, extra: { shell?
 		const timer = setTimeout(() => {
 			timedOut = true;
 			killTree(child.pid);
+			// Quem saiu do grupo (uma sessão nova, um neto que o taskkill não alcança) seguraria os pipes para sempre.
+			setTimeout(() => finish(null), EXIT_GRACE_MS).unref();
 		}, opts.timeoutMs);
 		let settled = false;
 		const finish = (exitCode: number | null, spawnError?: string) => {
 			if (settled) return;
 			settled = true;
 			clearTimeout(timer);
-			if (child.pid) active.delete(child.pid);
+			if (child.pid) {
+				active.delete(child.pid);
+				exitedGroups.delete(child.pid);
+			}
+			// Os pipes que alguém ainda segura manteriam a CLI viva depois do fim.
+			child.stdout?.destroy();
+			child.stderr?.destroy();
+			lines?.flush();
 			resolve({ exitCode: timedOut ? null : exitCode, timedOut, stdout: out.text(), stderr: err.text(), durationMs: Date.now() - started, spawnError });
 		};
 		child.on('error', (e) => finish(null, e.message));
 		child.on('close', (code) => finish(code));
+		// Um processo em segundo plano que herdou os pipes atrasaria o 'close' até o timeout. Saído o principal,
+		// sobra um pouco de tempo para a saída chegar; depois, o grupo é encerrado e vale o código de saída.
+		child.on('exit', (code) => {
+			if (timedOut) return;
+			clearTimeout(timer);
+			// Saiu: o pid sozinho não entra mais no "parar tudo", que poderia matar quem herdou o número; o grupo, sim.
+			if (child.pid) {
+				active.delete(child.pid);
+				exitedGroups.add(child.pid);
+			}
+			setTimeout(() => {
+				if (settled) return;
+				// O principal já saiu: só o grupo dele, nunca o pid sozinho, que o sistema pode ter dado a outro programa.
+				if (child.pid && process.platform !== 'win32') {
+					try {
+						process.kill(-child.pid, 'SIGKILL');
+					} catch {}
+				}
+				finish(code);
+			}, EXIT_GRACE_MS).unref();
+		});
 	});
 }
 

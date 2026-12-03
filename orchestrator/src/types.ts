@@ -15,14 +15,42 @@ export type JobState =
 	| 'passed'
 	| 'pr_open';
 
-export type StepStatus = 'pending' | 'running' | 'done';
+/** `skipped`: a pessoa tirou o passo do caminho depois de confirmar o plano. Ele nunca roda. */
+export type StepStatus = 'pending' | 'running' | 'done' | 'skipped';
 
 export type Risk = 'low' | 'medium' | 'high';
+
+/**
+ * Por que a tarefa parou. A aba do editor traduz o código e oferece a ação que resolve;
+ * `reason` continua com o detalhe, em inglês, para o terminal e o `status`.
+ */
+export type ReasonCode =
+	| 'questions'
+	| 'planner_invalid'
+	| 'planner_failed'
+	| 'planner_edited'
+	| 'no_provider'
+	| 'quota'
+	| 'max_turns'
+	| 'no_change'
+	| 'outside_files'
+	| 'denied_files'
+	| 'git_touched'
+	| 'check_failed'
+	| 'worker_failed'
+	| 'foreign_commit'
+	| 'checkout_changed'
+	| 'branch_missing'
+	| 'test_failed'
+	| 'test_dirty';
 
 export interface PlanStep {
 	id: string;
 	title: string;
+	/** O que o passo pode criar, editar ou apagar. Lista vazia: qualquer arquivo fora da deny list. */
 	files: string[];
+	/** Referências que o worker lê para entender o passo, sem poder editar. */
+	context?: string[];
 	doneWhen: string;
 	confidence: number;
 	risk: Risk;
@@ -41,6 +69,18 @@ export interface Step extends PlanStep {
 	commit?: string;
 	/** Falhas de tarefa (não de cota) desde a última retomada. */
 	attempts: number;
+	/** O que o worker disse ter mudado, na linha final da resposta. */
+	summary?: string;
+	/** Turnos que a última chamada usou, quando o CLI informa. */
+	turns?: number;
+	/** Por que a última tentativa falhou: volta ao worker na tentativa seguinte, também depois de retomar. */
+	lastFailure?: string;
+	/** Vezes que o passo bateu no teto de turnos. Cada uma dobra o teto da tentativa seguinte, até `MAX_TURNS`. */
+	turnLimitHits?: number;
+	/** Modelo da última chamada: o do `project.json` ou o que o CLI informou. */
+	model?: string;
+	/** Caminho e teto de turnos previstos quando o plano foi feito, para a pessoa ver antes de confirmar. */
+	route?: { path: RoutePath; maxTurns: number; ceiling?: number };
 }
 
 export interface QuotaBlock {
@@ -57,12 +97,27 @@ export interface TestRecord {
 	at: string;
 	/** Últimas linhas da saída, que vão para o pacote de reparo. */
 	tail: string;
+	/** Commit testado: o PR só sai se o branch ainda estiver nele. */
+	sha?: string;
+}
+
+/** Teste rodado no commit base, antes de qualquer edição. Só informa: não impede confirmar o plano. */
+export interface BaselineTest extends TestRecord {
+	/** Arquivos que o próprio teste deixou na árvore: sem `.gitignore` para eles, um reparo os commitaria. */
+	leftovers?: string[];
 }
 
 export interface JobEvent {
 	at: string;
 	state: JobState;
 	note?: string;
+}
+
+/** Uma fala da conversa sobre o plano: as perguntas do planner e as respostas ou pedidos de ajuste da pessoa. */
+export interface DialogEntry {
+	from: 'planner' | 'person';
+	text: string;
+	at: string;
 }
 
 export interface Job {
@@ -75,20 +130,40 @@ export interface Job {
 	state: JobState;
 	/** Motivo do estado atual quando ele para a tarefa. */
 	reason?: string;
+	/** Código do motivo, junto com `reason`. */
+	reasonCode?: ReasonCode;
+	/** Passo a que o motivo se refere, quando há um. */
+	reasonStep?: string;
 	branch: string;
 	baseBranch: string;
 	baseCommit: string;
+	/** Branch em que a pessoa estava ao criar a tarefa. Ausente quando o HEAD estava solto. */
+	startBranch?: string;
+	/** Para onde o PR vai: `baseBranch` quando a base da tarefa já está nele, senão o branch de origem. */
+	prBase?: string;
 	preferredProvider: ProviderId;
 	plan?: Plan;
 	planConfirmed: boolean;
 	planAttempts: number;
+	/** Modelo que planejou por último: "tentar com o outro" depois de um planner que falhou sai dele. */
+	plannerProvider?: ProviderId;
+	/** Vezes que o planner ficou sem turnos: a tentativa seguinte, também depois de retomar, tem o dobro. */
+	planTurnLimitHits?: number;
+	/** O mesmo para os reparos. */
+	repairTurnLimitHits?: number;
+	/** Perguntas do planner ainda sem resposta: a tarefa espera a pessoa antes de planejar. */
+	questions?: string[];
+	/** Conversa sobre o plano, na ordem. Volta inteira ao planner a cada novo plano. */
+	dialog?: DialogEntry[];
+	/** Último plano que a pessoa pediu para mudar: o planner parte dele. */
+	previousPlan?: Plan;
 	steps: Step[];
 	repairCycles: number;
 	/** Modelos que encheram a cota nesta execução; `resume` limpa e tenta de novo. */
 	quota: Partial<Record<ProviderId, QuotaBlock>>;
 	timing: {
 		modelMs: Partial<Record<ProviderId, number>>;
-		/** Verifier e `gh`. */
+		/** Tempo do teste do projeto: o da base e os rodados depois dos passos. */
 		testMs: number;
 		/** Tempo parado em `blocked_quota`, fora do tempo de modelo. */
 		quotaWaitMs: number;
@@ -102,8 +177,12 @@ export interface Job {
 		/** O que o CLI disse ter usado, incluindo cache. Também não é a fatura. */
 		reportedInputTokens?: number;
 		reportedOutputTokens?: number;
+		/** Parte do uso informado que foi para chamadas descartadas: tentativas que falharam, cota e plano inválido. */
+		discardedInputTokens?: number;
+		discardedOutputTokens?: number;
 	};
 	lastTest?: TestRecord;
+	baselineTest?: BaselineTest;
 	/** A calibração só conta a primeira rodada de teste de cada tarefa. */
 	calibrationRecorded: boolean;
 	/** Pedido com `--pr`: depois do teste verde, o orquestrador envia o branch e abre o PR. */
@@ -131,10 +210,14 @@ export interface WorkPacket {
 	step?: PlanStep;
 	doneTitles: string[];
 	allowedFiles: string[];
+	/** Arquivos que o worker deve ler, sem editar. */
+	context?: string[];
 	deny: string[];
 	diff?: string;
 	testTail?: string;
-	/** Texto final enviado ao modelo, já cortado para o teto do caminho. */
+	/** Modelo pedido ao CLI (`--model`). Ausente: o padrão do CLI. */
+	model?: string;
+	/** Texto final enviado ao modelo. Passo e reparo são cortados para o teto do caminho; o do planner não é cortado, só a conversa tem teto. */
 	prompt: string;
 	estimatedTokens: number;
 }
@@ -152,15 +235,27 @@ export interface RunResult {
 	/** Tokens que o próprio CLI relatou, quando relata. */
 	usage?: { inputTokens: number; outputTokens: number };
 	turns?: number;
+	/** A chamada acabou no teto de turnos: a próxima tentativa recebe mais. */
+	hitTurnLimit?: boolean;
+	/** Modelo que o CLI disse ter usado. */
+	model?: string;
+}
+
+/** O que o adapter conta enquanto o modelo trabalha, uma linha por ferramenta usada. */
+export interface RunHooks {
+	progress?(message: string): void;
 }
 
 export interface Provider {
 	id: ProviderId;
 	available(): Promise<{ ok: boolean; reason?: string }>;
-	run(packet: WorkPacket): Promise<RunResult>;
+	run(packet: WorkPacket, hooks?: RunHooks): Promise<RunResult>;
 	/** Só reconhece mensagens guardadas como fixture. Erro desconhecido não é cota. */
 	isQuotaError(result: RunResult): boolean;
 }
+
+/** Modelo por caminho em cada CLI. */
+export type ModelMap = Partial<Record<ProviderId, Partial<Record<RoutePath, string>>>>;
 
 export interface ProjectConfig {
 	/** String roda pelo shell do sistema; lista roda direto, sem reinterpretar aspas. */
@@ -180,4 +275,10 @@ export interface ProjectConfig {
 	remote: string;
 	/** Abre o PR como rascunho. */
 	prDraft: boolean;
+	/** Idioma do objetivo, dos títulos (e por isso dos commits) e do `doneWhen`. Ausente: o idioma do pedido. */
+	language?: string;
+	/** `--model` de cada caminho em cada CLI. Vazio: o modelo padrão do CLI. */
+	models: ModelMap;
+	/** Roda o teste no commit base depois de planejar, para avisar antes da confirmação se ele já falha ou deixa arquivos. */
+	baselineTest: boolean;
 }
