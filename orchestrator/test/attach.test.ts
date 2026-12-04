@@ -26,6 +26,8 @@ test('context: a repository file goes by its path, also when asked from a subfol
 	assert.deepEqual(resolveAttachments(cwd, path.join(cwd, 'docs'), ['spec.md', '../README.md'], deny), [{ path: 'docs/spec.md' }, { path: 'README.md' }]);
 	assert.deepEqual(resolveAttachments(cwd, cwd, ['README.md', './README.md'], deny), [{ path: 'README.md' }], 'the same file twice is one');
 	assert.deepEqual(resolveAttachments(cwd, cwd, ['README.md'], deny, [{ path: 'README.md' }]), [], 'a file already attached is not added again');
+	fs.writeFileSync(path.join(cwd, '..notes.md'), 'dots\n');
+	assert.deepEqual(resolveAttachments(cwd, cwd, ['..notes.md'], deny), [{ path: '..notes.md' }], 'a name that starts with two dots is still inside');
 });
 
 test('context: a text file from outside the repository goes in full; binary, large, denied and missing files are refused', () => {

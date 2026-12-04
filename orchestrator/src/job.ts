@@ -316,9 +316,14 @@ export function releaseHeldLocks(): void {
 	repoLocks.clear();
 }
 
+/** `locked`: quem chama já tem o lock da tarefa (ver `closeJob` no runner, que tira a worktree antes). */
+interface HeldLock {
+	locked?: boolean;
+}
+
 /** Apaga uma tarefa que ainda não editou nada: sem plano confirmado, nenhum branch foi criado. */
-export function dropJob(cwd: string, id: string): void {
-	const lock = acquireLock(cwd, id);
+export function dropJob(cwd: string, id: string, opts: HeldLock = {}): void {
+	const lock = opts.locked ? undefined : acquireLock(cwd, id);
 	try {
 		const job = loadJob(cwd, id);
 		if (job.planConfirmed) {
@@ -327,13 +332,13 @@ export function dropJob(cwd: string, id: string): void {
 		fs.rmSync(jobFile(cwd, id), { force: true });
 		fs.rmSync(path.join(jobsDir(cwd), `${id}.runs`), { recursive: true, force: true });
 	} finally {
-		lock.release();
+		lock?.release();
 	}
 }
 
 /** Tira a tarefa da lista sem apagar nada: o JSON e os logs vão para `jobs/archive/`, e o branch não muda. */
-export function archiveJob(cwd: string, id: string): Job {
-	const lock = acquireLock(cwd, id);
+export function archiveJob(cwd: string, id: string, opts: HeldLock = {}): Job {
+	const lock = opts.locked ? undefined : acquireLock(cwd, id);
 	try {
 		const job = loadJob(cwd, id);
 		const dir = archiveDir(cwd);
@@ -344,7 +349,7 @@ export function archiveJob(cwd: string, id: string): Job {
 		fs.renameSync(jobFile(cwd, id), path.join(dir, `${id}.json`));
 		return job;
 	} finally {
-		lock.release();
+		lock?.release();
 	}
 }
 

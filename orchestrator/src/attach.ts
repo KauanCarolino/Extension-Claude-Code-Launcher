@@ -14,7 +14,7 @@ export const MAX_OUTSIDE_TOTAL = 120_000;
 
 function inside(root: string, file: string): string | undefined {
 	const rel = path.relative(root, file);
-	if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return undefined;
+	if (!rel || rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel)) return undefined;
 	return rel.split(path.sep).join('/');
 }
 

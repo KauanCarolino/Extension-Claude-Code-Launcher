@@ -163,7 +163,8 @@
 		if (JSON.stringify(wait) !== before) { setPending(wait); }
 		const busy = !!state.running;
 		if (state.folders.length > 1) { wrap.append(folderPicker(state, send, busy)); }
-		const nav = el('div', 'oq-form-actions');
+		const nav = el('div', 'oq-nav');
+		nav.setAttribute('aria-label', t('Seções do orquestrador'));
 		const tasks = el('div', 'oq');
 		const config = configuration(state, send, busy);
 		const tasksButton = btn('btn-ghost btn-sm', 'list-unordered', t('Tarefas'), () => select(false));
@@ -257,8 +258,8 @@
 	}
 
 	function configuration(state, send, busy) {
-		const panel = el('div', 'oq');
-		const project = el('section', 'oq-form');
+		const panel = el('div', 'oq oq-settings');
+		const project = el('section', 'oq-form oq-settings-section');
 		project.append(el('h3', 'oq-questions-title', t('Projeto')));
 		if (state.hasFolder) {
 			if (state.projectError) { project.append(el('p', 'oq-error', state.projectError)); }
@@ -276,7 +277,7 @@
 		} else {
 			project.append(el('p', 'oq-tip', t('Abra uma pasta para configurar o projeto.')));
 		}
-		const local = el('section', 'oq-form');
+		const local = el('section', 'oq-form oq-settings-section');
 		const actions = el('div', 'oq-form-actions');
 		actions.append(btn('btn-secondary btn-sm', 'gear', t('Abrir configuração'), () => send('orchestra.settings')));
 		local.append(el('h3', 'oq-questions-title', t('Caminho da CLI')),
@@ -467,7 +468,7 @@
 		}
 		box.append(limits);
 
-		const actions = el('div', 'oq-form-actions');
+		const actions = el('div', 'oq-form-actions oq-settings-actions');
 		const save = btn('btn-primary btn-sm', 'save', t('Salvar configurações'), () => {
 			if (Object.keys(fieldErrors(values)).length || sameValues(values, current)) { return; }
 			const clean = formValues(values);
@@ -558,7 +559,7 @@
 	}
 
 	function requestForm(state, send, busy) {
-		const form = el('div', 'oq-form');
+		const form = el('div', 'oq-form oq-composer');
 		const area = /** @type {HTMLTextAreaElement} */ (el('textarea', 'oq-request'));
 		area.placeholder = t('O que você quer mudar? Ex.: corrigir a soma em math.js para o teste passar');
 		area.value = draftOf('draft');
@@ -684,7 +685,9 @@
 		head.append(icon(open ? 'chevron-down' : 'chevron-right'));
 		const stateLabel = questions ? t('perguntas') : awaiting ? t('plano pronto') : (STATES[job.state] || job.state);
 		head.append(el('span', 'oq-state ' + (questions || awaiting ? 'awaiting' : job.state), mine ? t('em andamento') : stateLabel));
-		head.append(el('span', 'oq-job-title', job.request.split('\n')[0]));
+		const title = el('span', 'oq-job-title', job.request.split('\n')[0]);
+		title.title = job.request.split('\n')[0];
+		head.append(title);
 		head.addEventListener('click', () => {
 			if (expanded.has(job.id)) { expanded.delete(job.id); } else { expanded.add(job.id); }
 			const host = /** @type {HTMLElement} */ (card.parentElement);
@@ -807,7 +810,9 @@
 
 	function jobBody(job, state, send, busy) {
 		const body = el('div', 'oq-job-body');
-		if (job.request.includes('\n')) { body.append(el('p', 'oq-request-full', job.request)); }
+		if (job.request.includes('\n') || job.request.length > 160) {
+			body.append(disclosure('request:' + job.id, t('Pedido para o orquestrador'), el('p', 'oq-request-full', job.request)));
+		}
 		if (job.dialog.length) {
 			const talk = el('div', 'oq-dialog');
 			for (const d of job.dialog) {
@@ -858,6 +863,15 @@
 		if (job.lastTest) { body.append(meta(t('Último teste'), testText(job.lastTest))); }
 		if (job.prUrl) { body.append(meta('PR', job.prUrl)); } else if (job.prError) { body.append(meta('PR', t('não aberto — {0}', job.prError))); }
 		return body;
+	}
+
+	/** O texto completo continua acessível sem ocupar toda a barra lateral. */
+	function disclosure(key, label, content) {
+		const details = /** @type {HTMLDetailsElement} */ (el('details', 'oq-disclosure'));
+		details.open = memo.get(key) === true;
+		details.append(el('summary', null, label), content);
+		details.addEventListener('toggle', () => memo.set(key, details.open ? true : undefined));
+		return details;
 	}
 
 	function testText(r) {

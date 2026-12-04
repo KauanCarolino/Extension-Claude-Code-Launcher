@@ -398,6 +398,7 @@ export function stopHint(job: JobView): string | undefined {
 		case 'planner_invalid': return t('O planner devolveu um plano inválido duas vezes. Tente de novo, ou reescreva o pedido com mais detalhes.');
 		case 'planner_failed': return t('O planner falhou duas vezes antes de devolver um plano (tempo, turnos ou erro do CLI). Veja o detalhe abaixo e tente de novo, ou com o outro modelo.');
 		case 'planner_edited': return t('Arquivos mudaram enquanto o planner lia o projeto. Ele não tem como escrever, então provavelmente são seus: commite, guarde ou desfaça e tente de novo.');
+		case 'review_edited': return t('Arquivos mudaram enquanto o revisor lia o branch da tarefa. Ele não tem como escrever, então provavelmente são seus, e nada foi descartado: guarde (stash) ou desfaça e retome.');
 		case 'no_provider': return t('Nenhum modelo está pronto. Confira o claude e o codex no topo da aba.');
 		case 'quota': return t('Pausado pela cota do modelo. Retome quando ela voltar; o outro modelo assume se estiver pronto.');
 		case 'max_turns':

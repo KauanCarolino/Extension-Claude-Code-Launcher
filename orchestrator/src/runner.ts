@@ -6,7 +6,7 @@ import * as path from 'node:path';
 import { buildPacket, CAPS, MAX_REVIEW_PROBLEMS } from './budget';
 import { calibrationFile, loadCalibration, recordOutcome, recordTurns, saveCalibration, type Calibration } from './calibrate';
 import * as g from './git';
-import { acquireLock, acquireRepoLock, jobsDir, loadJob, newJob, saveJob, transition, type Lock, type StopDetail } from './job';
+import { acquireLock, acquireRepoLock, archiveJob, dropJob, jobsDir, loadJob, newJob, saveJob, transition, type Lock, type StopDetail } from './job';
 import { parsePlannerReply, parseReviewReply } from './plan';
 import type { Publisher } from './pr';
 import { commandLabel, isAllowed, isDenied } from './project';
@@ -517,6 +517,50 @@ export async function removeWorktree(root: string, job: Job, worktreeRoot?: stri
 	await g.git(root, ['worktree', 'prune'], true);
 	job.worktree = undefined;
 	return true;
+}
+
+export interface Closed {
+	job: Job;
+	/** Pasta, relativa à raiz, com a cópia do que a worktree tinha sem commit. */
+	saved?: string;
+	/** O que saiu com a worktree sem cópia (lista de bloqueio, arquivo grande, limite). */
+	lost: string[];
+}
+
+/**
+ * Arquivar ou apagar a tarefa, sob o lock dela: uma tarefa rodando em outro processo (o terminal) não perde a worktree
+ * no meio de um passo. Ao arquivar, o que a worktree tem sem commit (um passo parado no meio, uma parada que não
+ * descartou nada) é copiado para `.orquestra/jobs/<id>.runs` antes de ela sair, e a cópia vai junto para o arquivo.
+ * Apagar só vale antes do plano confirmado: nenhum modelo editou nada, e a worktree do planejamento sai sem cópia.
+ */
+export async function closeJob(ctx: Context, id: string, action: 'archive' | 'drop'): Promise<Closed> {
+	const lock = acquireLock(ctx.cwd, id);
+	try {
+		const job = loadJob(ctx.cwd, id);
+		if (action === 'drop') {
+			// Plano confirmado não sai (dropJob explica); a worktree fica para o arquivamento.
+			if (!job.planConfirmed) await removeWorktree(ctx.cwd, job, ctx.worktreeRoot);
+			dropJob(ctx.cwd, id, { locked: true });
+			return { job, lost: [] };
+		}
+		let saved: string | undefined;
+		let lost: string[] = [];
+		const dir = job.worktree;
+		if (dir && fs.existsSync(dir)) {
+			const files = await g.changedFiles(dir);
+			if (files.length) {
+				const copy = backupFiles({ ...ctx, cwd: dir, store: ctx.cwd }, job, 'archive', files);
+				saved = copy.dir;
+				lost = copy.skipped;
+				note(ctx, job, `uncommitted worktree changes ${saved ? `copied to ${saved}/` : 'not copied'}${lost.length ? `; removed without a copy: ${lost.slice(0, 20).join(', ')}${lost.length > 20 ? ', …' : ''}` : ''}`);
+			}
+		}
+		if (await removeWorktree(ctx.cwd, job, ctx.worktreeRoot)) saveJob(ctx.cwd, job, nowOf(ctx));
+		archiveJob(ctx.cwd, id, { locked: true });
+		return { job, saved: saved && saved.replace(/^\.orquestra\/jobs\//, '.orquestra/jobs/archive/'), lost };
+	} finally {
+		lock.release();
+	}
 }
 
 export async function planJob(ctx: Context, job: Job): Promise<Outcome> {
@@ -1039,8 +1083,15 @@ async function reviewOnce(ctx: Context, job: Job): Promise<ReviewOutcome> {
 			return 'halted';
 		}
 		const touched = await g.changedFiles(ctx.cwd);
+		if (touched.length && !ctx.store) {
+			// Sem worktree, a árvore é o checkout da pessoa: como no planner, quem mudou foi quase sempre ela. Nada é desfeito.
+			discardUsage(job, result);
+			stopForHuman(ctx, job, `files changed while the reviewer was reading (${touched.join(', ')}); the reviewer cannot write, so they are probably yours: stash or revert them (a commit on the job branch would stop it), then resume`, { code: 'review_edited' });
+			return 'halted';
+		}
 		if (touched.length) {
-			// O revisor é só leitura (Claude sem ferramenta de escrita, Codex com sandbox só leitura fora do Windows).
+			// Na worktree da tarefa só o modelo escreve. O revisor é só leitura (Claude sem ferramenta de escrita, Codex
+			// com sandbox só leitura fora do Windows): o que mudou sai, com cópia.
 			discardUsage(job, result);
 			await discard(ctx, job, 'review');
 			note(ctx, job, `review ignored: files changed while the reviewer was reading (${touched.join(', ')}); they were discarded with a copy`);

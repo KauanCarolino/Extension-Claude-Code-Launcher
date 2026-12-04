@@ -4,13 +4,13 @@ import * as fs from 'node:fs';
 import * as readline from 'node:readline/promises';
 import { resolveAttachments } from './attach';
 import { repoRoot } from './git';
-import { acquireLock, archiveJob, dropJob, listJobs, loadJob, releaseHeldLocks, resumeAt, saveJob } from './job';
+import { acquireLock, listJobs, loadJob, releaseHeldLocks, resumeAt, saveJob } from './job';
 import { killActiveChildren } from './proc';
 import { loadProject } from './project';
 import { GhPublisher } from './pr';
 import { ClaudeProvider } from './providers/claude';
 import { CodexProvider } from './providers/codex';
-import { createJob, DirtyTreeError, lockRepository, planJob, removeWorktree, replanJob, resumeJob, runJob, skipStep, type Context } from './runner';
+import { closeJob, createJob, DirtyTreeError, lockRepository, planJob, replanJob, resumeJob, runJob, skipStep, type Context } from './runner';
 import { formatList, formatPlan, formatQuestions, formatStatus } from './status';
 import { PROVIDER_IDS, type Job, type ProjectConfig, type Provider, type ProviderId } from './types';
 
@@ -241,20 +241,17 @@ async function main(argv: string[]): Promise<number> {
 			return 0;
 		case 'drop': {
 			const id = required(args.positional[0], 'drop needs a job id');
-			const before = loadJob(cwd, id);
-			// Plano confirmado não sai (dropJob explica); antes disso, a worktree do planejamento vai junto.
-			if (!before.planConfirmed) await removeWorktree(cwd, before);
-			dropJob(cwd, id);
+			await closeJob(ctx, id, 'drop');
 			process.stdout.write(`Job ${id} dropped. Nothing had been edited.\n`);
 			return 0;
 		}
 		case 'archive': {
 			const id = required(args.positional[0], 'archive needs a job id');
-			const before = loadJob(cwd, id);
-			// O branch fica; a worktree (com o que ela tiver sem commit) sai, para a pessoa poder trocar para o branch.
-			if (await removeWorktree(cwd, before)) saveJob(cwd, before, new Date());
-			const job = archiveJob(cwd, id);
+			// O branch fica; a worktree sai, para a pessoa poder trocar para o branch, e o que ela tinha sem commit é copiado.
+			const { job, saved, lost } = await closeJob(ctx, id, 'archive');
 			process.stdout.write(`Job ${id} archived in .orquestra/jobs/archive.${job.planConfirmed ? ` Branch ${job.branch} is untouched.` : ''}\n`);
+			if (saved) process.stdout.write(`The worktree had uncommitted changes; a copy is in ${saved}/.\n`);
+			if (lost.length) process.stdout.write(`Removed with the worktree, without a copy: ${lost.join(', ')}\n`);
 			return 0;
 		}
 		case 'providers': {

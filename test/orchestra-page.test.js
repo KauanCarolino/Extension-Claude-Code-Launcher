@@ -83,6 +83,26 @@ function state(extra = {}) {
 const running = (kind) => ({ label: 'Planejando…', kind, jobId: kind === 'plan' ? undefined : ID, startedAt: Date.parse('2026-12-02T12:00:00Z'), log: [], stopping: false });
 const later = '2026-12-02T12:05:00.000Z';
 
+test('long requests stay accessible in a disclosure that remembers its state on refresh', () => {
+	const ui = page();
+	const request = 'Improve the orchestrator sidebar.\n' + 'Keep the complete request accessible. '.repeat(20);
+	const snapshot = state({ jobs: [job({ request })] });
+	ui.render(snapshot);
+	const card = () => ui.field(`oq-job:${ID}`).parent;
+	const details = () => card().all().find((node) => node.tagName === 'details');
+	assert.equal(details().open, false, 'the request does not push the plan out of view');
+	assert.match(details().textContent, /Keep the complete request accessible/);
+	details().open = true;
+	details().dispatch('toggle');
+	ui.render(snapshot);
+	assert.equal(details().open, true, 'a job update keeps the request open');
+	assert.equal(details().children.at(-1).textContent, request, 'the full text is preserved');
+	details().open = false;
+	details().dispatch('toggle');
+	ui.render(snapshot);
+	assert.equal(details().open, false);
+});
+
 test('an answer the CLI saved leaves the box; one it refused stays for another try', () => {
 	const ui = page();
 	ui.render(state());

@@ -131,6 +131,13 @@ test('view messages: the request text is accepted only on the home view, with ne
 	assert.equal(h.validateMessage({ command: 'orchestra.exec' }, 'home'), undefined);
 });
 
+test('view messages: every command the orchestrator page sends gets past the home view filter', () => {
+	const page = fs.readFileSync(path.resolve(__dirname, '../media/orchestra.js'), 'utf8');
+	const sent = new Set([...page.matchAll(/['"](orchestra\.[A-Za-z]+)['"]/g)].map((m) => m[1]));
+	assert.ok(sent.size > 10, 'the page commands were found');
+	for (const command of sent) { assert.ok(h.ORCHESTRA_COMMANDS.includes(command), `${command} is dropped by validateMessage`); }
+});
+
 function job(extra) {
 	return {
 		version: 1, id: '20261126-a1b2c3', state: 'planning', request: 'fix add', branch: 'orquestra/20261126-a1b2c3-fix-add', baseBranch: 'main',

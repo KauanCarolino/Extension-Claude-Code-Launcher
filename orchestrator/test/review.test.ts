@@ -1,5 +1,7 @@
 // Revisão cruzada (`review` no projeto): o outro modelo lê o branch testado, e o que ele achar vira reparo ou aviso.
 import assert from 'node:assert/strict';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 import { test } from 'node:test';
 import { parseReviewReply } from '../src/plan';
 import { prBody } from '../src/pr';
@@ -7,7 +9,7 @@ import type { Publisher } from '../src/pr';
 import { FakeProvider, type FakeScript } from '../src/providers/fake';
 import { createJob, runJob } from '../src/runner';
 import { formatStatus } from '../src/status';
-import { context, git, makeRepo, planJson, project, step } from './helpers';
+import { context, git, makeRepo, planJson, project, read, step } from './helpers';
 
 const PLAN = planJson([step('1', ['a.txt', 'b.txt'])]);
 const APPROVED = '{"approved":true}';
@@ -107,6 +109,18 @@ test('review: no other model, quota or a bad reply never stop the job', async ()
 	assert.equal(job.state, 'passed');
 	assert.equal(job.review, undefined);
 	assert.ok(job.events.some((e) => /review skipped: the reviewer did not reply as asked/.test(e.note ?? '')));
+});
+
+test('review: a file the person saves during the review stops the job and is kept', async () => {
+	const cwd = makeRepo();
+	const save = (p: { cwd: string }) => fs.writeFileSync(path.join(p.cwd, 'a.txt'), 'my fix\n');
+	const { claude, codex } = pair(() => ({ output: APPROVED, during: save }));
+	const ctx = context(cwd, [claude, codex], project(['a.txt=A'], { review: true }));
+	const job = await runJob(ctx, await createJob(ctx, 'write a'));
+	assert.equal(job.state, 'needs_human');
+	assert.equal(job.reasonCode, 'review_edited');
+	assert.match(job.reason ?? '', /files changed while the reviewer was reading \(a\.txt\)/);
+	assert.equal(read(cwd, 'a.txt'), 'my fix\n', 'nothing was reset in the person\'s checkout');
 });
 
 test('review: off by default, no call is made', async () => {

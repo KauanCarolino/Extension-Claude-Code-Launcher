@@ -29,6 +29,7 @@ export type ReasonCode =
 	| 'planner_invalid'
 	| 'planner_failed'
 	| 'planner_edited'
+	| 'review_edited'
 	| 'no_provider'
 	| 'quota'
 	| 'max_turns'

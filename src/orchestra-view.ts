@@ -49,7 +49,7 @@ const localFolders = (): Folder[] => (vscode.workspace.workspaceFolders ?? [])
 /** Nome de um anexo na página: o caminho no repositório, ou o nome do arquivo de fora. */
 function contextName(root: string, file: string): { name: string; outside: boolean } {
 	const rel = path.relative(root, file);
-	const outside = !rel || rel.startsWith('..') || path.isAbsolute(rel);
+	const outside = !rel || rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel);
 	return { name: outside ? path.basename(file) : rel.split(path.sep).join('/'), outside };
 }
 
@@ -478,7 +478,9 @@ export class OrchestraController implements vscode.Disposable {
 					void this.start({ kind: 'drop', id: job.id }, t('Descartando…'));
 				} return;
 				case 'orchestra.archive': if (job && await this.confirm(t('Arquivar esta tarefa?'),
-					t('Ela sai da lista e vai para .orquestra/jobs/archive. O branch {0} fica como está.', job.branch), t('Arquivar'))) {
+					t('Ela sai da lista e vai para .orquestra/jobs/archive. O branch {0} fica como está.', job.branch)
+					+ (job.worktree ? ' ' + t('A worktree da tarefa é apagada; o que ela tiver sem commit é copiado antes para o arquivo da tarefa, exceto arquivos da deny list e arquivos grandes.') : ''),
+					t('Arquivar'))) {
 					void this.start({ kind: 'archive', id: job.id }, t('Arquivando…'));
 				} return;
 				case 'orchestra.stop': if (this.running && !this.running.stopping) {

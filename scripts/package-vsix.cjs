@@ -10,7 +10,8 @@ const hasOutput = args.some((arg) => arg === '-o' || arg === '--out' || arg.star
 if (!hasOutput) {
   const directory = path.join(root, '.builds-vsix', 'orch');
   mkdirSync(directory, { recursive: true });
-  args.push('--out', path.join(directory, 'launcher-for-claude-code-1.4.0-orch.vsix'));
+  const { name, version } = require(path.join(root, 'package.json'));
+  args.push('--out', path.join(directory, `${name}-${version}-orch.vsix`));
 }
 
 const vsce = path.join(root, 'node_modules', '@vscode', 'vsce', 'vsce');

@@ -5,7 +5,8 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { test } from 'node:test';
 import { FakeProvider } from '../src/providers/fake';
-import { createJob, DirtyTreeError, planJob, removeWorktree, resumeJob, runJob, worktreePath } from '../src/runner';
+import { acquireLock } from '../src/job';
+import { closeJob, createJob, DirtyTreeError, planJob, removeWorktree, resumeJob, runJob, worktreePath } from '../src/runner';
 import { context, git, makeRepo, planJson, project, read, step } from './helpers';
 
 function setupRepo() {
@@ -94,6 +95,35 @@ test('worktree: a plan kept for review holds a worktree, and dropping or archivi
 	assert.equal(fs.existsSync(dir), false);
 	assert.equal(worktrees(cwd), 1);
 	assert.equal(await removeWorktree(cwd, job), false, 'nothing left to remove');
+});
+
+test('worktree: archiving copies what the worktree had uncommitted, and waits for a job that is still running', async () => {
+	const { cwd, worktreeRoot } = setupRepo();
+	const ctx = context(cwd, [writer()], project(['a.txt=A'], { worktree: true }), { worktreeRoot, confirmPlan: async () => false });
+	const job = await createJob(ctx, 'write a');
+	await planJob(ctx, job);
+	const dir = worktreePath({ cwd, worktreeRoot }, job.id);
+	fs.writeFileSync(path.join(dir, 'wip.txt'), 'half done\n');
+	fs.writeFileSync(path.join(dir, '.env'), 'SECRET=1\n');
+
+	// Outro processo (o terminal) com a tarefa: a worktree não sai debaixo dele.
+	const running = acquireLock(cwd, job.id);
+	try {
+		await assert.rejects(closeJob(ctx, job.id, 'archive'), /already running/);
+		await assert.rejects(closeJob(ctx, job.id, 'drop'), /already running/);
+	} finally {
+		running.release();
+	}
+	assert.equal(read(dir, 'wip.txt'), 'half done\n', 'the worktree is untouched while the job runs');
+
+	const closed = await closeJob(ctx, job.id, 'archive');
+	assert.equal(fs.existsSync(dir), false);
+	assert.equal(worktrees(cwd), 1);
+	assert.ok(closed.saved?.startsWith(`.orquestra/jobs/archive/${job.id}.runs/`), closed.saved);
+	assert.equal(read(cwd, `${closed.saved}/wip.txt`), 'half done\n', 'the copy went to the archive with the job');
+	assert.deepEqual(closed.lost, ['.env'], 'a deny-listed file is named, not copied');
+	assert.equal(read(cwd, `${closed.saved}/.env`), null);
+	assert.ok(fs.existsSync(path.join(cwd, '.orquestra', 'jobs', 'archive', `${job.id}.json`)));
 });
 
 test('worktree: an uncommitted project.json still stops a new job', async () => {
