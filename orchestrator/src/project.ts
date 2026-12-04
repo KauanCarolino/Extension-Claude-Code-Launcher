@@ -34,6 +34,8 @@ export const DEFAULT_PROJECT: ProjectConfig = {
 	prDraft: false,
 	models: {},
 	baselineTest: true,
+	review: false,
+	worktree: false,
 };
 
 /** Caminhos que aceitam um modelo próprio em `models`. */
@@ -120,6 +122,15 @@ export function parseProject(raw: unknown): ProjectConfig {
 		if (typeof r.baselineTest !== 'boolean') throw new Error('baselineTest must be true or false');
 		out.baselineTest = r.baselineTest;
 	}
+	if (r.review !== undefined) {
+		if (typeof r.review !== 'boolean') throw new Error('review must be true or false');
+		out.review = r.review;
+	}
+	if (r.worktree !== undefined) {
+		if (typeof r.worktree !== 'boolean') throw new Error('worktree must be true or false');
+		out.worktree = r.worktree;
+	}
+	if (r.setup !== undefined) out.setup = commandField(r.setup, 'setup');
 	if (r.models !== undefined) out.models = parseModels(r.models);
 	if (r.deny !== undefined) {
 		if (!Array.isArray(r.deny) || !r.deny.every((d) => typeof d === 'string' && d.length > 0)) {

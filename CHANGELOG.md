@@ -4,6 +4,14 @@ The project follows [Semantic Versioning](https://semver.org/) from 1.0.0 on. [V
 
 ## Unreleased
 
+### Added
+
+- **Orchestrator: context files.** **Attach files** in the request form of the Orchestrator tab (and `--context <file>` in the CLI, for `plan`, `run` and `replan`) sends specs, examples or notes along with the request. A file of the repository goes by its path: the planner reads it and hands it to the steps that need it. A text file from outside the repository goes in full to the planner (up to 60,000 characters). The job card lists the attached files.
+- **Orchestrator: the quota handover keeps the work in progress.** When a model hits its quota in the middle of a step or a repair, the other model gets the uncommitted edits and a note to finish them, instead of starting over from a clean tree. It works both ways, Claude to Codex and Codex to Claude. The plan and the committed steps already carried over; the conversation of the model does not.
+- **Orchestrator: resume when the quota comes back.** When the limit message says when the quota resets, the job keeps that time and the card shows it. With the new setting `claudeCodeLauncher.orchestrator.autoResume` (on by default) the tab resumes the job at that time, while VS Code is open. In the terminal, `orquestra resume <id> --wait` waits for it.
+- **Orchestrator: cross review.** With `"review": true` in `.orquestra/project.json` (or **Cross review** in the orchestrator settings), after a green test the other model reviews the branch read-only. The problems it finds become one repair; problems left over show on the card and in the PR, and an automatic PR waits for you. New projects created by the tab have it on.
+- **Orchestrator: a worktree per job.** With `"worktree": true` (or **One worktree per job**), the job runs in its own git worktree under `~/.orquestra/worktrees/`, so your checkout is never switched and you keep editing while it runs. `"setup"` (such as `npm ci`) prepares the new worktree. The worktree goes away when the job passes, is dropped or is archived, and the card has a button to open it in a new window.
+
 ### Changed
 
 - **Orchestrator: a step is fixed in place instead of redone.** When the short check fails, or the model runs out of turns after it already edited files, the same model gets one more call with the uncommitted edits and what is missing, and finishes them instead of starting over. Only if that call fails too are the changes discarded (with a copy, as before) and the step retried.

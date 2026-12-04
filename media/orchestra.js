@@ -4,6 +4,8 @@
 (function () {
 	const { t, plural, locale } = window.launcherL10n;
 	const MAX_REQUEST = 8000;
+	/** O mesmo teto da CLI e da extensão. */
+	const MAX_CONTEXT_FILES = 10;
 	const STATES = {
 		planning: t('planejando'),
 		running: t('executando'),
@@ -225,13 +227,15 @@
 			defaultProvider: s.defaultProvider === 'codex' ? 'codex' : 'claude',
 			modelTimeoutSec: String(s.modelTimeoutSec ?? 1800).trim(),
 			maxRepairCycles: String(s.maxRepairCycles ?? 2).trim(),
+			review: String(s.review === true || s.review === 'true'),
+			worktree: String(s.worktree === true || s.worktree === 'true'),
 		};
 	}
 
 	function projectValues(project) {
 		const models = project.models && typeof project.models === 'object' ? project.models : {};
 		return formValues({ claude: models.claude, codex: models.codex, defaultProvider: project.defaultProvider,
-			modelTimeoutSec: project.modelTimeoutSec, maxRepairCycles: project.maxRepairCycles });
+			modelTimeoutSec: project.modelTimeoutSec, maxRepairCycles: project.maxRepairCycles, review: project.review, worktree: project.worktree });
 	}
 
 	function sameValues(a, b) { return JSON.stringify(formValues(a)) === JSON.stringify(formValues(b)); }
@@ -446,6 +450,21 @@
 		repairSelect.addEventListener('change', () => { values.maxRepairCycles = repairSelect.value; changed(); });
 		repairRow.append(repairSelect);
 		limits.append(repairRow);
+		const toggles = [
+			['review', t('Revisão cruzada'), t('Depois do teste verde, o outro modelo revisa o branch. Os problemas que ele achar viram um reparo; se sobrarem, o PR espera você.')],
+			['worktree', t('Uma worktree por tarefa'), t('A tarefa roda numa pasta própria, fora da sua árvore: você continua trabalhando enquanto ela roda. Projetos com dependências precisam de "setup" (ex.: npm ci) no arquivo do projeto.')],
+		];
+		for (const [key, label, hint] of toggles) {
+			const row = el('label', 'oq-check');
+			const check = /** @type {HTMLInputElement} */ (el('input'));
+			check.type = 'checkbox';
+			check.checked = values[key] === 'true';
+			check.dataset.focusKey = 'oq-' + key;
+			check.disabled = busy;
+			check.addEventListener('change', () => { values[key] = String(check.checked); changed(); });
+			row.append(check, el('span', null, label));
+			limits.append(row, el('span', 'oq-tip', hint));
+		}
 		box.append(limits);
 
 		const actions = el('div', 'oq-form-actions');
@@ -454,7 +473,8 @@
 			const clean = formValues(values);
 			const routes = (id) => Object.fromEntries(MODEL_ROUTES.map(([key]) => [key, clean[id][key]]));
 			send('orchestra.saveProject', { text: JSON.stringify({ models: { claude: routes('claude'), codex: routes('codex') },
-				defaultProvider: clean.defaultProvider, modelTimeoutSec: Number(clean.modelTimeoutSec), maxRepairCycles: Number(clean.maxRepairCycles) }) });
+				defaultProvider: clean.defaultProvider, modelTimeoutSec: Number(clean.modelTimeoutSec), maxRepairCycles: Number(clean.maxRepairCycles),
+				review: clean.review === 'true', worktree: clean.worktree === 'true' }) });
 			memo.set(draftKey, values);
 			memo.set(savingKey, clean);
 		}, busy);
@@ -565,7 +585,7 @@
 		area.addEventListener('keydown', (event) => {
 			if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) { event.preventDefault(); submit(); }
 		});
-		form.append(area, tip);
+		form.append(area, tip, contextBox(state, send));
 
 		const options = el('div', 'oq-options');
 		const label = el('label', 'oq-field');
@@ -591,6 +611,28 @@
 		actions.append(plan, el('span', 'oq-note', t('Nada é editado antes de você confirmar o plano.')));
 		form.append(actions);
 		return form;
+	}
+
+	/**
+	 * Arquivos de contexto do próximo pedido. A extensão abre o seletor e guarda os caminhos; a página só recebe
+	 * os nomes e pede para tirar um pela posição.
+	 */
+	function contextBox(state, send) {
+		const box = el('div', 'oq-context');
+		const files = Array.isArray(state.contextFiles) ? state.contextFiles : [];
+		files.forEach((file, index) => {
+			const chip = el('span', 'oq-chip oq-context-file');
+			chip.title = file.outside
+				? t('Fora do repositório: o texto do arquivo vai inteiro para o planner.')
+				: t('O planner lê o arquivo e o passa aos passos que precisam dele.');
+			chip.append(icon(file.outside ? 'file-symlink-file' : 'file'), el('span', 'oq-context-name', file.name));
+			chip.append(iconBtn('close', t('Tirar {0}', file.name), () => send('orchestra.detach', { key: String(index) })));
+			box.append(chip);
+		});
+		const add = btn('btn-ghost btn-sm', 'file-add', t('Anexar arquivos'), () => send('orchestra.attach'), files.length >= MAX_CONTEXT_FILES);
+		add.title = t('Arquivos que o planner lê antes de planejar: especificações, exemplos, anotações.');
+		box.append(add);
+		return box;
 	}
 
 	function runningBox(running, send) {
@@ -652,12 +694,32 @@
 		});
 		card.append(head);
 		if (!mine && (job.hint || job.reason)) { card.append(reasonBox(job)); }
+		if (!mine && job.resumeAt) { card.append(el('p', 'oq-resume-at', resumeText(job.resumeAt, state.autoResume !== false))); }
+		if (!mine && job.review && job.review.current && !job.review.approved && job.state === 'passed') { card.append(reviewBox(job)); }
 		// As perguntas do planner ficam à vista: sem resposta, a tarefa não anda.
 		if (questions) { card.append(questionsBox(job, send, busy)); }
 		if (open) { card.append(jobBody(job, state, send, busy)); }
 		card.append(jobActions(job, state, send, busy));
 		if (awaiting && replanOpen.has(job.id)) { card.append(replanBox(job, send, busy)); }
 		return card;
+	}
+
+	/** Quando a cota volta: só a hora, se for hoje; com a data, se não. */
+	function resumeText(iso, auto) {
+		const at = new Date(iso);
+		const today = new Date(Date.now()).toDateString() === at.toDateString();
+		const when = new Intl.DateTimeFormat(locale, today ? { timeStyle: 'short' } : { dateStyle: 'short', timeStyle: 'short' }).format(at);
+		return auto ? t('A cota volta às {0}; a tarefa retoma sozinha.', when) : t('A cota volta às {0}.', when);
+	}
+
+	/** Problemas que a revisão achou e nenhum reparo resolveu: à vista, porque o PR espera a pessoa olhar. */
+	function reviewBox(job) {
+		const box = el('div', 'oq-questions oq-review');
+		box.append(el('p', 'oq-questions-title', t('A revisão de {0} apontou problemas:', job.review.provider)));
+		const list = el('ul', 'oq-question-list');
+		for (const p of job.review.problems) { list.append(el('li', null, p)); }
+		box.append(list, el('p', 'oq-note', t('O teste passou. Confira os pontos acima antes de abrir o PR, ou continue no chat.')));
+		return box;
 	}
 
 	/** O motivo da parada no idioma da interface; o detalhe técnico da CLI vem embaixo, menor. */
@@ -755,7 +817,18 @@
 			}
 			body.append(talk);
 		}
+		if (job.attachments && job.attachments.length) {
+			body.append(meta(t('Contexto'), job.attachments.map((a) => (a.outside ? t('{0} (fora do repositório)', a.name) : a.name)).join(', ')));
+		}
 		if (job.goal) { body.append(meta(t('Objetivo'), job.goal)); }
+		if (job.review && job.review.approved) {
+			body.append(meta(t('Revisão'), job.review.current ? t('aprovada por {0}', job.review.provider) : t('aprovada por {0}, antes do último commit', job.review.provider)));
+		}
+		if (job.worktree) {
+			const row = meta(t('Worktree'), job.worktree);
+			row.append(iconBtn('folder-opened', t('Abrir a worktree numa janela nova'), () => send('orchestra.openWorktree', { id: job.id })));
+			body.append(row);
+		}
 		if (job.steps.length) { body.append(stepList(job, send, busy)); }
 		if (!job.planConfirmed && job.goal !== undefined) {
 			const turns = job.steps.filter((s) => s.status !== 'skipped').reduce((sum, s) => sum + (s.route ? s.route.maxTurns : 0), 0);

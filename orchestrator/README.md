@@ -14,6 +14,7 @@ Done:
   - The commit subject is the step title, at most 72 characters. A longer title is cut at the last whole word and ends in `…`, and the full title goes in the commit body. The planner is asked for titles of that size.
   - The `Provider` interface, and a fake provider that stays in the tests.
   - Quota switch or pause, with quota wait counted apart from model time. Only a call that failed, or that delivered nothing (no readable plan, no changed file), can be quota: a useful answer that quotes a limit text is a normal answer.
+  - On a quota switch during a step or repair, the next model receives the partial uncommitted diff and a note to finish the edits still in the working tree. This works in both directions, including during a fix in place. The usual file restrictions apply before handover. If no model is available, or the continuation fails, discarded edits are backed up as usual; a quota pause leaves a clean tree for resume. Reused calls count as discarded usage only if their edits are eventually discarded. Provider conversation history is not transferred.
   - A step attempt that fails the short check, or runs out of turns after it already edited files, is fixed in place: the same model gets one more call with the uncommitted diff and what is missing, and finishes it instead of starting over. Only when that call fails too is the attempt discarded and counted. Files a step changed outside its list are put back by the orchestrator (with a copy in `.runs/`), and the rest of the step goes on; the attempt fails with `outside_files` only when nothing else is left.
   - At most two repairs, then `needs_human`. A repair may change only the files of the plan (unless a step allows any file, and then its prompt says so too): deleting the test or rewriting its script is not a repair, and stops the job with `outside_files`.
   - `.git/` is always on the deny list, and a plan cannot name a path inside it: a hook or `core.fsmonitor` written there would run on the next git command. `git status` never lists `.git/`, so after every worker and repair call the runner also compares `.git/config`, the worktree's `config.worktree` and the files in the hooks folder (the one `core.hooksPath` points to, when set) with what they were before. A change stops the job with `git_touched`, before any other git command runs, and nothing is discarded. The tab offers only **Archive** for it, since resuming runs git: after checking `.git`, resume from the terminal. From `.git/config` only the keys that make git run a program, read another config or reach another place count (`core.fsmonitor`, `core.hooksPath`, `core.sshCommand`, `core.pager`, `core.editor`, `core.worktree`, `diff.external`, `remote.<name>.uploadpack` and `receivepack`, `remote.<name>.url`, `alias.*`, `filter.*`, `include*`, `credential.*`, `gpg.*`, `url.*` and the like), so the editor writing branch metadata, or `gh` writing `remote.<name>.gh-resolved`, is not a change. Hook files are compared by content, so husky rewriting `.husky/_` with the same text on `npm install` is not a change. Before a push, a branch that changes a file on the deny list in any commit (compared without rename detection, so a secret renamed to an allowed name still counts) (also one the orchestrator did not create, such as a worker commit resumed after `foreign_commit`) refuses to publish, and so does a job whose branch changed tracked hooks (the hooks folder, and for husky the folder above `_`) refuses to publish: `git push` would run them. A hook inside the working tree that `git status` shows (`core.hooksPath=.githooks`) is a file like any other: the step's files and the deny list decide; an ignored one (husky's `.husky/_`) still stops the job.
@@ -76,15 +77,18 @@ Done:
   - **Base test.** Right after a plan comes out, the project test runs once on the starting commit (`baselineTest` in the job). It only informs: a test that already fails is shown on the plan card. A test that leaves files in the working tree stops the job at confirmation (`test_dirty`), before a repair would commit them. `"baselineTest": false` in `project.json` turns it off.
   - **Retry notes.** The reason of a step's last failure is kept on the step (`lastFailure`) and goes back to the worker on the next attempt, also after a resume.
   - **Summaries.** The first line with content of each worker reply (after a preamble that ends with a colon) is kept as the step `summary` and goes into the commit body and the PR body.
-  - **Stops with a code.** Every stop sets `reasonCode` (`questions`, `planner_invalid`, `planner_failed`, `planner_edited`, `no_provider`, `quota`, `max_turns`, `no_change`, `outside_files`, `denied_files`, `git_touched`, `check_failed`, `worker_failed`, `foreign_commit`, `checkout_changed`, `branch_missing`, `test_failed`, `test_dirty`) and, when it applies, `reasonStep`. `reason` keeps the English detail. The tab translates the code and offers the action that fits.
-  - **Usage.** `budget.discardedInputTokens` and `discardedOutputTokens` count what the CLIs reported for calls whose result was thrown away: failed attempts, quota and invalid plans.
+  - **Stops with a code.** Every stop sets `reasonCode` (`questions`, `planner_invalid`, `planner_failed`, `planner_edited`, `no_provider`, `quota`, `max_turns`, `no_change`, `outside_files`, `denied_files`, `git_touched`, `check_failed`, `worker_failed`, `foreign_commit`, `checkout_changed`, `branch_missing`, `test_failed`, `test_dirty`, `setup_failed`) and, when it applies, `reasonStep`. `reason` keeps the English detail. The tab translates the code and offers the action that fits.
+  - **Usage.** `budget.discardedInputTokens` and `discardedOutputTokens` count what the CLIs reported for calls whose result was thrown away: failed attempts, quota without reused edits and invalid plans. A successful quota handover keeps the original call out of discarded usage; if the continuation is discarded, both calls count.
   - **Missing branch.** A job with committed steps whose branch no longer exists stops with `branch_missing` instead of recreating the branch and redoing the steps.
   - **Archive.** `archive <id>` moves the job and its `.runs/` to `.orquestra/jobs/archive/`, for any job, and never touches its branch. `drop` stays for plans that were never confirmed.
   - **The tab** shows the questions with a reply box, **Ask for changes**, a trash icon per step before confirmation, `doneWhen`, files and references of every step, the turn caps, the base test, where the PR goes, the reported and the discarded usage, and a notification when a job finishes or stops. **Continue in chat** copies the job context and opens a new Claude Code conversation.
 
-Not yet:
+- Phase 7, working without you:
+  - **Quota reset time.** When a limit message says when the quota comes back (`resets 3pm (America/Sao_Paulo)`, `try again in 2 hours`, `resets_at`, a Unix time after `limit reached|`), the job keeps it as `quota.<provider>.resetsAt`. A clock time without a zone is read in the machine's zone, and a time in the past or more than 31 days ahead is ignored. `status` prints it. `resume --wait` sleeps until that time plus 30 seconds, then resumes, and refuses at once when no time is known. In the tab, the card of a paused job says when the quota comes back, and with `claudeCodeLauncher.orchestrator.autoResume` on (the default) the tab resumes the job at that time once, while VS Code is open.
+  - **Cross review** (`"review": true`). After a green test, the other model (the one that did not write most of the steps; the same one when it is the only one ready) reviews the branch read-only and replies `{"approved":true}` or a list of at most 5 problems. Problems become one repair, inside the files of the plan, and the test runs again; there are at most 2 reviews per job and the repairs count toward `maxRepairCycles`. Problems left with no repair to spare do not fail the job: it ends `passed`, the card and `status` list them, and an automatic PR waits for `resume <id> --pr`. A reviewer that edits files is ignored and its edits discarded with a copy; quota or an unreadable reply skips the review with a note. A PR made after a review of the tested commit carries a `## Review` section.
+  - **A git worktree per job** (`"worktree": true`). The job runs in its own worktree, under `~/.orquestra/worktrees/<repo>-<hash>/<id>`, so your checkout is never switched and your uncommitted edits do not block it. Jobs, locks and the backup copies stay in your repository's `.orquestra/`, and the repository lock still runs one job at a time. `setup` (such as `npm ci`) runs in a new worktree before the base test; a setup that fails, or that leaves files git sees, stops the job with `setup_failed`. The worktree is removed when the job passes or opens its PR, and on `drop` or `archive`. The card shows its folder, with a button that opens it in a new window.
 
-- A git worktree per job, so the job never shares the working tree with the person. It needs a setup command in `project.json` (such as `npm ci`), because a new worktree has no `node_modules`.
+Not yet:
 
 - Quota texts captured from real runs, to confirm the ones taken from the CLIs.
 
@@ -99,11 +103,11 @@ npm run compile                    # from the root: also builds dist/orchestrato
 
 ```
 orquestra providers [--json]
-orquestra plan "<request>" [--provider claude|codex]
-orquestra replan <id> "<answers or changes>"
-orquestra run "<request>" [--yes] [--pr] [--provider claude|codex]
+orquestra plan "<request>" [--provider claude|codex] [--context <file>]...
+orquestra replan <id> "<answers or changes>" [--context <file>]...
+orquestra run "<request>" [--yes] [--pr] [--provider claude|codex] [--context <file>]...
 orquestra status [id] [--json]
-orquestra resume [id] [--yes] [--discard] [--pr | --no-pr] [--provider claude|codex] [--skip <step>]
+orquestra resume [id] [--yes] [--discard] [--pr | --no-pr] [--provider claude|codex] [--skip <step>] [--wait]
 orquestra skip <id> <step>
 orquestra list [--json]
 orquestra drop <id>
@@ -111,7 +115,8 @@ orquestra archive <id>
 ```
 
 - `--stdin` makes `plan` and `run` read the request, and `replan` the reply, from standard input instead of the arguments. The tab always uses it, so long text, quotes and line breaks reach the planner intact.
-- `resume --provider` changes the preferred model of the job from there on. `resume --skip <step>` skips a step that was not committed, then resumes. `resume --no-pr` drops a pull request the job asked for before.
+- `--context <file>` attaches a file the planner reads before planning (specs, examples, notes); repeat it for more files, up to 10 per job. A file of the repository goes by its path: the planner reads it and lists it in the `context` of the steps that need it. A text file from outside the repository goes in full into the planner prompt (up to 60,000 characters each, 120,000 in all), since the models only read inside the repository; the planner is told to copy into `doneWhen` what the steps need from it. Files on the deny list, inside `.git` and binary files from outside are refused before any job is created. `replan --context` adds files to a plan that is not confirmed yet. In the tab, **Attach files** opens the file picker; the page only sees the names.
+- `resume --provider` changes the preferred model of the job from there on. `resume --skip <step>` skips a step that was not committed, then resumes. `resume --no-pr` drops a pull request the job asked for before. `resume --wait` on a job paused by quota waits until the time the limit message gave, then resumes.
 - `--json` prints machine-readable output for `providers`, `list` and `status`.
 - `resume --discard` drops uncommitted leftovers from an interrupted step. It only works while you are on the job's own branch.
 - `drop <id>` deletes a job whose plan was never confirmed, with its `.runs/` folder. A job that already started editing cannot be dropped: archive it instead.
@@ -139,7 +144,10 @@ The packaged copy (`dist/orchestrator/cli.js`) is built for Node 20 and tested o
   "prDraft": false,
   "language": "English",
   "models": { "claude": { "plan": "opus", "cheap": "haiku" }, "codex": { "full": "gpt-5-codex" } },
-  "baselineTest": true
+  "baselineTest": true,
+  "review": true,
+  "worktree": false,
+  "setup": "npm ci"
 }
 ```
 
@@ -152,6 +160,8 @@ The packaged copy (`dist/orchestrator/cli.js`) is built for Node 20 and tested o
 - `language` is the language of the goal, the step titles (and so of the commit subjects) and `doneWhen`. Without it, the planner writes in the language of the request. Set it when the repository commits in one language and requests come in another.
 - `models` gives `--model` per path (`plan`, `cheap`, `full`, `repair`) for `claude` and `codex`. A name never starts with `-`. Leave it out and each CLI uses its default model.
 - `baselineTest` (default `true`) runs the project test once on the starting commit after planning. Turn it off for a test that takes too long to run twice.
+- `review` (default `false`; **Create** in the tab writes `true`) has the other model review the branch after a green test (see phase 7).
+- `worktree` (default `false`) runs each job in its own git worktree. `setup` is the command that prepares a new worktree (install the dependencies), a string or a list like the test command; it runs only in worktree mode.
 
 Calibration lives in `~/.orquestra/calibration.json`, or `$ORQUESTRA_HOME`.
 
@@ -163,9 +173,14 @@ Calibration lives in `~/.orquestra/calibration.json`, or `$ORQUESTRA_HOME`.
 | --- | --- |
 | `units.test.ts` | Calibration, router, quota texts, packet budget, planner JSON, `project.json` defaults, job times, commit message |
 | `runner.test.ts` | Phase 0 with the fake provider: quota handover, pause and resume, repairs, invalid plans, denied files, worker commits, files outside the step, lock |
+| `quota-handoff.test.ts` | Partial edits in both directions for steps and repairs, tracked/new/deleted files, unavailable or failing continuation, backup and usage accounting, file restrictions before handover |
 | `flow-edges.test.ts` | Short check, a worker that changes nothing, a provider that throws, a planner that edits, quota while planning or repairing, a repair that touches a denied file or commits, repairs with no change, `maxRepairCycles: 0`, a test that hangs, `resume --discard`, dirty trees |
 | `claude.test.ts` | Claude adapter: arguments, output parsing, environment, version and flag probe, the CLI end to end |
 | `codex-pr.test.ts` | Codex adapter and phase 4: push, PR text, reused PR, failed `gh`, missing login or remote |
+| `attach.test.ts` | `--context`: repository and outside files, what is refused (deny list, `.git`, binary, too large, missing, too many), the planner prompt, a reply that adds files |
+| `reset.test.ts` | Reading when the quota comes back: Unix time, `resets_at`, `resets_in_seconds`, durations, clock times with and without a zone or a date, daylight saving, times in the past or too far ahead; the job keeps it and `status` shows it |
+| `review.test.ts` | The review reply read strictly, the other model reviewing read-only and approving, problems that become a repair and a second review, problems left that hold the PR, no other model, quota or an unreadable reply never stopping the job, no call with `review` off |
+| `worktree.test.ts` | A job in its own worktree with your checkout untouched and your edits not blocking it, the worktree removed at the end, `setup` run once, a failing setup or one that leaves files stopping with `setup_failed` and resume trying again, the worktree taken away on `drop` and `archive`, an uncommitted `project.json` still stopping a new job |
 | `ui.test.ts` | What the tab uses: `--stdin`, `--json`, `drop`, Stop (SIGTERM kills the model too) |
 | `modules.test.ts` | Validation of every `project.json` field (timeout limits, deny entries written as a path from the root or as a folder), processes (no shell for lists, timeout kills the whole group, spawn errors), binary lookup in `PATH` and editor extensions, job store and stale locks, Codex output noise, `status` text, CLI usage errors |
 | `plan-flow.test.ts` | Questions and the reply, plan without answering, replan from the previous plan, skip before and after confirmation, twice the turns after a turn limit, turns per file and reference, a model per path, the worker summary in the commit and the PR, a whole long title, progress in the log, the base test and a test that leaves files, a checkout moved in the middle of a step, the copy of what is discarded (and no copy of a secret), the repository lock, a deleted branch, the PR base, archive |

@@ -1,4 +1,5 @@
 // O que o `status` mostra: estado, passos e os quatro tempos, com a espera de cota à parte.
+import { attachmentName } from './attach';
 import { quotaWaitMs, wallMs } from './job';
 import type { Job, Step, TestRecord } from './types';
 
@@ -17,6 +18,12 @@ function mark(step: Step): string {
 	return ' ';
 }
 
+/** Arquivos de contexto do pedido; o de fora do repositório leva o nome e a marca. */
+function contextLine(job: Job): string | undefined {
+	if (!job.attachments?.length) return undefined;
+	return job.attachments.map((a) => (a.text === undefined ? a.path : `${attachmentName(a)} (outside the repository)`)).join(', ');
+}
+
 function testLine(t: TestRecord): string {
 	return `${t.passed ? 'passed' : 'failed'} — ${t.command} (${t.timedOut ? 'timeout' : `exit ${String(t.exitCode)}`}, ${formatDuration(t.durationMs)})`;
 }
@@ -33,6 +40,8 @@ export function formatStatus(job: Job, now: Date): string {
 	const lines: string[] = [];
 	lines.push(`Job ${job.id}  ${job.state}${job.reason ? ` — ${job.reason}` : ''}`);
 	lines.push(`Request: ${job.request}`);
+	const context = contextLine(job);
+	if (context) lines.push(`Context: ${context}`);
 	lines.push(`Branch:  ${job.branch}`);
 	if (job.questions?.length) {
 		lines.push('Questions:');
@@ -46,6 +55,9 @@ export function formatStatus(job: Job, now: Date): string {
 			lines.push(`  [${mark(s)}] ${s.id}. ${s.title} (${extra})`);
 			if (s.summary) lines.push(`        ${s.summary}`);
 		}
+	}
+	for (const [id, block] of Object.entries(job.quota)) {
+		if (block) lines.push(`Quota:   ${id} — ${block.reason}${block.resetsAt ? `; resets at ${block.resetsAt}` : ''}`);
 	}
 	if (job.repairCycles) lines.push(`Repairs: ${job.repairCycles}`);
 	const model = Object.entries(job.timing.modelMs)
@@ -68,6 +80,12 @@ export function formatStatus(job: Job, now: Date): string {
 		lines.push(`Base test: ${testLine(job.baselineTest)}${leftovers}`);
 	}
 	if (job.lastTest) lines.push(`Last test: ${testLine(job.lastTest)}`);
+	if (job.review) {
+		const stale = job.review.sha !== job.lastTest?.sha ? ` (of ${job.review.sha.slice(0, 8)}, before the last commit)` : '';
+		if (job.review.approved) lines.push(`Review:  approved by ${job.review.provider}${stale}`);
+		else lines.push(`Review:  ${job.review.provider} found problems${stale}:`, ...job.review.problems.map((p) => `  - ${p}`));
+	}
+	if (job.worktree) lines.push(`Worktree: ${job.worktree}`);
 	const base = job.prBase ?? job.baseBranch;
 	if (job.pr) lines.push(`PR:      ${job.pr.url}`);
 	else if (job.prError) lines.push(`PR:      not opened — ${job.prError}`);
@@ -78,6 +96,8 @@ export function formatStatus(job: Job, now: Date): string {
 export function formatPlan(job: Job): string {
 	if (!job.plan) return job.questions?.length ? formatQuestions(job) : 'No plan yet.';
 	const lines = [`Goal: ${job.plan.goal}`];
+	const context = contextLine(job);
+	if (context) lines.push(`Context: ${context}`);
 	let turns = 0;
 	for (const s of job.steps.length ? job.steps : job.plan.steps.map((p): Step => ({ ...p, status: 'pending', attempts: 0 }))) {
 		lines.push(`  ${s.id}. ${s.title}${s.status === 'skipped' ? ' (skipped)' : ''}`);

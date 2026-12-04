@@ -1,16 +1,20 @@
 // O dono do fluxo. Os modelos só executam o passo que ele entrega; quem commita e testa é ele.
+import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
-import { buildPacket, CAPS } from './budget';
+import { buildPacket, CAPS, MAX_REVIEW_PROBLEMS } from './budget';
 import { calibrationFile, loadCalibration, recordOutcome, recordTurns, saveCalibration, type Calibration } from './calibrate';
 import * as g from './git';
 import { acquireLock, acquireRepoLock, jobsDir, loadJob, newJob, saveJob, transition, type Lock, type StopDetail } from './job';
-import { parsePlannerReply } from './plan';
+import { parsePlannerReply, parseReviewReply } from './plan';
 import type { Publisher } from './pr';
 import { commandLabel, isAllowed, isDenied } from './project';
 import { choosePath, MAX_TURNS, otherProvider, pickProvider, stepExtraTurns, stepTurns } from './router';
 import { firstTextLine } from './text';
-import type { Job, PlanStep, ProjectConfig, Provider, ProviderId, ReasonCode, RoutePath, RunResult, Step, WorkPacket } from './types';
+import { resolveAttachments } from './attach';
+import { parseResetAt } from './reset';
+import type { Attachment, Job, PlanStep, ProjectConfig, Provider, ProviderId, ReasonCode, RoutePath, RunResult, Step, WorkPacket } from './types';
 import { runCommand, verify } from './verify';
 
 /** Falhas de tarefa no mesmo passo antes de parar para a pessoa. */
@@ -38,10 +42,17 @@ export interface Context {
 	/** Push e PR depois do teste verde (fase 4). Só é usado quando a tarefa pediu `--pr`. */
 	publisher?: Publisher;
 	/**
-	 * Relê o `.orquestra/project.json` da árvore (a CLI). Chamado depois de trocar para o branch da tarefa: retomada
+	 * Relê o `.orquestra/project.json` da árvore `dir` (a CLI). Chamado depois de trocar para o branch da tarefa: retomada
 	 * de outro branch, a deny list, o teste e os modelos são os do branch da tarefa. Sem ele, `project` vale até o fim.
 	 */
-	reloadProject?: () => Pick<Context, 'project' | 'providers' | 'publisher'>;
+	reloadProject?: (dir: string) => Pick<Context, 'project' | 'providers' | 'publisher'>;
+	/**
+	 * Raiz do repositório onde ficam `.orquestra/jobs` e os locks, quando `cwd` é a worktree da tarefa. Ausente: `cwd`.
+	 * Só `jobContext` preenche.
+	 */
+	store?: string;
+	/** Pasta das worktrees (`worktree` no projeto). Ausente: `~/.orquestra/worktrees`. */
+	worktreeRoot?: string;
 }
 
 export class DirtyTreeError extends Error {
@@ -58,8 +69,11 @@ function log(ctx: Context, message: string): void {
 	ctx.log?.(message);
 }
 
+/** Onde o job é gravado: a raiz do repositório, também quando a tarefa roda numa worktree. */
+const storeOf = (ctx: Context) => ctx.store ?? ctx.cwd;
+
 function save(ctx: Context, job: Job): void {
-	saveJob(ctx.cwd, job, nowOf(ctx));
+	saveJob(storeOf(ctx), job, nowOf(ctx));
 }
 
 function note(ctx: Context, job: Job, text: string): void {
@@ -110,23 +124,27 @@ async function choosePrBase(ctx: Context, baseCommit: string, startBranch: strin
 	return startBranch;
 }
 
-export async function createJob(ctx: Context, request: string, provider?: ProviderId): Promise<Job> {
+export async function createJob(ctx: Context, request: string, provider?: ProviderId, attachments?: Attachment[]): Promise<Job> {
 	if (!request.trim()) throw new Error('The request is empty');
 	const repo = await lockRepository(ctx.cwd, 'new job');
 	try {
 		await g.excludeJobsDir(ctx.cwd);
 		const dirty = await g.changedFiles(ctx.cwd);
-		if (dirty.length) {
-			const onlyConfig = dirty.every((f) => f === '.orquestra/project.json');
-			throw new DirtyTreeError(dirty, onlyConfig
+		// Numa worktree a tarefa parte do último commit e a árvore da pessoa fica de fora; só a configuração conta.
+		const configDirty = dirty.includes('.orquestra/project.json');
+		if (dirty.length && (!ctx.project.worktree || configDirty)) {
+			const onlyConfig = ctx.project.worktree || dirty.every((f) => f === '.orquestra/project.json');
+			throw new DirtyTreeError(onlyConfig ? ['.orquestra/project.json'] : dirty, onlyConfig
 				? 'Commit .orquestra/project.json first: the job branch must carry the config the test runs with (do not stash it, or the defaults apply).'
 				: 'Commit or stash your work before starting a job.');
 		}
+		if (dirty.length) log(ctx, `Your uncommitted changes (${dirty.slice(0, 5).join(', ')}${dirty.length > 5 ? ', …' : ''}) stay in your tree: the job starts from the last commit, in a worktree of its own.`);
 		const baseCommit = await g.head(ctx.cwd);
 		const branch = await g.currentBranch(ctx.cwd);
 		const startBranch = branch === 'HEAD' ? undefined : branch;
 		const job = newJob({
 			request: request.trim(),
+			attachments,
 			baseBranch: ctx.project.baseBranch,
 			baseCommit,
 			startBranch,
@@ -192,7 +210,7 @@ function discardUsage(job: Job, result: RunResult): void {
 /** Guarda a saída bruta de cada chamada que falhou: é dela que sai uma fixture de cota nova. */
 function saveFailedRun(ctx: Context, job: Job, provider: ProviderId, packet: WorkPacket, result: RunResult): void {
 	try {
-		const dir = path.join(jobsDir(ctx.cwd), `${job.id}.runs`);
+		const dir = path.join(jobsDir(storeOf(ctx)), `${job.id}.runs`);
 		fs.mkdirSync(dir, { recursive: true });
 		const name = `${String(job.budget.calls).padStart(3, '0')}-${provider}-${packet.kind}${packet.step ? `-${packet.step.id}` : ''}.txt`;
 		const body = [
@@ -214,7 +232,7 @@ function saveFailedRun(ctx: Context, job: Job, provider: ProviderId, packet: Wor
  */
 function backupFiles(ctx: Context, job: Job, label: string, files: string[]): { dir?: string; skipped: string[] } {
 	try {
-		const runs = path.join(jobsDir(ctx.cwd), `${job.id}.runs`);
+		const runs = path.join(jobsDir(storeOf(ctx)), `${job.id}.runs`);
 		const base = `discarded-${String(job.budget.calls).padStart(3, '0')}-${label}`;
 		let name = base;
 		for (let n = 2; fs.existsSync(path.join(runs, name)); n++) name = `${base}-${n}`;
@@ -244,7 +262,7 @@ function backupFiles(ctx: Context, job: Job, label: string, files: string[]): { 
 			total += stat.size;
 			copied++;
 		}
-		return { dir: copied ? path.relative(ctx.cwd, dir).replace(/\\/g, '/') : undefined, skipped };
+		return { dir: copied ? path.relative(storeOf(ctx), dir).replace(/\\/g, '/') : undefined, skipped };
 	} catch {
 		return { skipped: files };
 	}
@@ -285,9 +303,10 @@ async function discard(ctx: Context, job: Job, label: string): Promise<void> {
 
 function blockForQuota(ctx: Context, job: Job, provider: Provider, result: RunResult, where: string): void {
 	const reason = firstLine(result);
-	job.quota[provider.id] = { at: nowOf(ctx).toISOString(), reason };
+	const resetsAt = parseResetAt([result.error, result.stderr, result.output, result.raw].filter(Boolean).join('\n'), nowOf(ctx));
+	job.quota[provider.id] = { at: nowOf(ctx).toISOString(), reason, ...(resetsAt ? { resetsAt: resetsAt.toISOString() } : {}) };
 	transition(job, 'blocked_quota', nowOf(ctx), `${provider.id} hit its quota during ${where}`, { code: 'quota' });
-	log(ctx, `${provider.id} hit its quota during ${where}.`);
+	log(ctx, `${provider.id} hit its quota during ${where}${resetsAt ? `; it resets at ${resetsAt.toISOString()}` : ''}.`);
 }
 
 /** Sem modelo para seguir: pausa por cota, ou para a pessoa se nenhum modelo sequer está instalado. */
@@ -371,6 +390,8 @@ function routeFor(ctx: Context, step: PlanStep, cal: Calibration): Step['route']
  * novo parte do que está no checkout agora: o branch da tarefa nasce desse commit, e o PR vai para onde ele mandar.
  */
 async function startHere(ctx: Context, job: Job): Promise<void> {
+	// A worktree fica no commit de onde a tarefa partiu: o checkout da pessoa pode andar à vontade.
+	if (ctx.store) return;
 	const headNow = await g.head(ctx.cwd);
 	const branch = await g.currentBranch(ctx.cwd);
 	const startBranch = branch === 'HEAD' ? undefined : branch;
@@ -400,7 +421,108 @@ async function runBaseline(ctx: Context, job: Job): Promise<void> {
 	save(ctx, job);
 }
 
+// ---------------------------------------------------------------- worktree
+
+/** Pasta da worktree de uma tarefa: fora do repositório, para nenhuma ferramenta do projeto ver duas cópias do código. */
+export function worktreePath(ctx: Pick<Context, 'cwd' | 'worktreeRoot'>, jobId: string): string {
+	const root = ctx.worktreeRoot ?? path.join(os.homedir(), '.orquestra', 'worktrees');
+	const repo = path.resolve(ctx.cwd);
+	const tag = crypto.createHash('sha256').update(process.platform === 'win32' ? repo.toLowerCase() : repo).digest('hex').slice(0, 8);
+	return path.join(root, `${path.basename(repo)}-${tag}`, jobId);
+}
+
+/**
+ * Caminho comparável: o git escreve o nome longo, e o `os.tmpdir()` do Windows pode vir com o curto (`KAUAN~1`).
+ * `realpath` resolve os dois quando a pasta existe; no Windows a caixa não conta.
+ */
+function samePath(p: string): string {
+	let full = path.resolve(p);
+	try {
+		full = fs.realpathSync.native(full);
+	} catch {
+		// Pasta que já não existe: fica o caminho como veio.
+	}
+	return process.platform === 'win32' ? full.toLowerCase() : full;
+}
+
+/** Worktrees que o git conhece neste repositório. */
+async function listWorktrees(root: string): Promise<Set<string>> {
+	const out = (await g.git(root, ['worktree', 'list', '--porcelain'], true)).stdout;
+	return new Set(out.split(/\r?\n/).filter((l) => l.startsWith('worktree ')).map((l) => samePath(l.slice('worktree '.length))));
+}
+
+async function isWorktree(root: string, dir: string): Promise<boolean> {
+	return (await listWorktrees(root)).has(samePath(dir));
+}
+
+/**
+ * O contexto em que a tarefa roda. Sem `worktree` no projeto, o próprio. Com ele, a worktree da tarefa (criada aqui
+ * na primeira vez, no commit base ou no branch da tarefa, e preparada pelo `setup`), com os jobs ainda na raiz.
+ * `undefined`: o `setup` falhou e a tarefa parou para a pessoa.
+ */
+export async function jobContext(ctx: Context, job: Job): Promise<Context | undefined> {
+	if (ctx.store || !ctx.project.worktree) return ctx;
+	const root = ctx.cwd;
+	const dir = job.worktree ?? worktreePath(ctx, job.id);
+	const known = await isWorktree(root, dir);
+	if (!known) {
+		if (fs.existsSync(dir) && fs.readdirSync(dir).length) {
+			throw new Error(`${dir} exists and is not a worktree of this repository; move it away and resume`);
+		}
+		fs.mkdirSync(path.dirname(dir), { recursive: true });
+		await g.git(root, ['worktree', 'prune']);
+		// Tarefa que já tem branch (a worktree sumiu no meio): a nova parte dele, com os passos já commitados.
+		const onBranch = job.planConfirmed && (await g.branchExists(root, job.branch));
+		await g.git(root, onBranch ? ['worktree', 'add', dir, job.branch] : ['worktree', 'add', '--detach', dir, job.baseCommit]);
+		job.worktree = undefined;
+		note(ctx, job, `worktree created in ${dir}`);
+	}
+	const work: Context = { ...ctx, cwd: dir, store: root };
+	if (!job.worktree) {
+		// `worktree` só fica gravado depois do `setup`: um que falhou roda de novo na retomada.
+		if (ctx.project.setup) {
+			log(ctx, `Preparing the worktree: ${commandLabel(ctx.project.setup)}`);
+			const setup = await verify(ctx.project.setup, dir, ctx.project.testTimeoutSec, () => nowOf(ctx));
+			job.timing.testMs += setup.durationMs;
+			if (!setup.passed) {
+				stopForHuman(ctx, job, `the setup command failed in the worktree ${dir} (${setup.timedOut ? 'timeout' : `exit ${String(setup.exitCode)}`}): fix \`setup\` in .orquestra/project.json, or the project, then resume. Last lines:\n${setup.tail.split('\n').slice(-10).join('\n')}`, { code: 'setup_failed' });
+				return undefined;
+			}
+			// O que o setup gerou (node_modules, build) tem de estar no .gitignore, ou viraria mudança do primeiro passo.
+			const left = await g.changedFiles(dir);
+			if (left.length) {
+				stopForHuman(ctx, job, `the setup command leaves files in the worktree that git sees (${left.slice(0, 10).join(', ')}): add them to .gitignore, commit it and resume`, { code: 'setup_failed' });
+				return undefined;
+			}
+		}
+		job.worktree = dir;
+		save(ctx, job);
+	}
+	return work;
+}
+
+/** Tira a worktree da tarefa, se houver. O branch fica. Chamado no fim da tarefa, ao descartar e ao arquivar. */
+export async function removeWorktree(root: string, job: Job, worktreeRoot?: string): Promise<boolean> {
+	// Sem `worktree` gravado, pode haver uma pela metade (setup que falhou) no lugar de sempre.
+	const dir = job.worktree ?? worktreePath({ cwd: root, worktreeRoot }, job.id);
+	const known = await isWorktree(root, dir);
+	if (!job.worktree && !known) return false;
+	if (known) {
+		const removed = await g.git(root, ['worktree', 'remove', '--force', dir], true);
+		// No Windows um arquivo aberto (um editor, um antivírus) segura a pasta: o git desiste e a pasta sai à mão.
+		if (removed.code !== 0) fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+	} else if (fs.existsSync(dir)) {
+		fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+	}
+	await g.git(root, ['worktree', 'prune'], true);
+	job.worktree = undefined;
+	return true;
+}
+
 export async function planJob(ctx: Context, job: Job): Promise<Outcome> {
+	const work = await jobContext(ctx, job);
+	if (!work) return 'halted';
+	ctx = work;
 	let retryNote: string | undefined;
 	let turnHits = job.planTurnLimitHits ?? 0;
 	const cal = loadCalibration(ctx.calibrationPath ?? calibrationFile());
@@ -436,6 +558,7 @@ export async function planJob(ctx: Context, job: Job): Promise<Outcome> {
 				stepTurns: CAPS.full.maxTurns,
 				previousPlan: job.previousPlan,
 				dialog: job.dialog,
+				attachments: job.attachments,
 			},
 		});
 		job.plannerProvider = provider.id;
@@ -568,11 +691,18 @@ function learnTurns(ctx: Context, route: RoutePath, step: Step, turns: number): 
 async function executeSteps(ctx: Context, job: Job): Promise<Outcome> {
 	let cal = loadCalibration(ctx.calibrationPath ?? calibrationFile());
 	const retryNotes = new Map<string, string>();
+	let handoff: { from: ProviderId; results: RunResult[] } | undefined;
 	steps: for (;;) {
 		const step = job.steps.find((s) => s.status === 'pending');
 		if (!step) return 'continue';
 		const pick = await pickProvider(job, ctx.providers, { sticky: step.attempts > 0 ? step.provider : undefined });
-		if (!pick.provider) return haltNoProvider(ctx, job, pick.reasons);
+		if (!pick.provider) {
+			if (handoff) {
+				for (const r of handoff.results) discardUsage(job, r);
+				await discard(ctx, job, `step-${step.id}`);
+			}
+			return haltNoProvider(ctx, job, pick.reasons);
+		}
 		const provider = pick.provider;
 		if (job.state !== 'running') transition(job, 'running', nowOf(ctx), `step ${step.id} on ${provider.id}`);
 		step.status = 'running';
@@ -599,13 +729,18 @@ async function executeSteps(ctx: Context, job: Job): Promise<Outcome> {
 			model,
 		};
 		// O motivo da última falha também volta depois de uma retomada, guardado no passo.
-		const packet = buildPacket({ ...input, retryNote: retryNotes.get(step.id) ?? step.lastFailure });
+		const inherited = handoff?.results ?? [];
+		const continuing = !!handoff;
+		const packet = buildPacket({ ...input, retryNote: retryNotes.get(step.id) ?? step.lastFailure,
+			handoff: handoff?.from, diff: handoff ? await g.workingDiff(ctx.cwd) : undefined });
+		handoff = undefined;
 		const live = job.steps.filter((s) => s.status !== 'skipped');
 		const position = `${live.indexOf(step) + 1}/${live.length}`;
 		log(ctx, `Step ${step.id} (${position}) "${step.title}" on ${provider.id}${model ? ` (${model})` : ''} (${route}, ${packet.maxTurns} turns, ~${packet.estimatedTokens} tokens)…`);
 		let result = await callProvider(ctx, job, provider, packet);
 		// Todas as chamadas desta tentativa: se ela for descartada, o uso de todas conta como descartado.
 		const results = [result];
+		const allResults = () => [...inherited, ...results];
 		let fixed = false;
 		let failure: Failure | undefined;
 		let changed: string[] = [];
@@ -621,23 +756,32 @@ async function executeSteps(ctx: Context, job: Job): Promise<Outcome> {
 			}
 
 			// Na correção, a árvore já tinha as edições da primeira chamada: só a resposta dela diz se houve entrega.
-			const usable = fixed ? !result.error && result.exitCode === 0 : (await g.changedFiles(ctx.cwd)).length > 0;
-			if (hitQuota(provider, result, usable)) {
-				for (const r of results) discardUsage(job, r);
-				await discard(ctx, job, `step-${step.id}`);
-				step.status = 'pending';
-				blockForQuota(ctx, job, provider, result, `step ${step.id}`);
-				save(ctx, job);
-				continue steps;
-			}
+			const usable = fixed || continuing ? !result.error && result.exitCode === 0 : (await g.changedFiles(ctx.cwd)).length > 0;
 
 			changed = await g.changedFiles(ctx.cwd);
 			const denied = changed.filter((f) => isDenied(f, ctx.project.deny));
 			if (denied.length) {
-				for (const r of results) discardUsage(job, r);
+				for (const r of allResults()) discardUsage(job, r);
 				await discard(ctx, job, `step-${step.id}`);
 				step.status = 'pending';
 				return stopForHuman(ctx, job, `step ${step.id} touched denied files (${denied.join(', ')}); changes discarded`, { code: 'denied_files', step: step.id });
+			}
+			if (hitQuota(provider, result, usable)) {
+				const outside = step.files.length ? changed.filter((f) => !isAllowed(f, step.files)) : [];
+				if (outside.length) {
+					const saved = backupFiles(ctx, job, `outside-${step.id}`, outside);
+					await g.revertFiles(ctx.cwd, outside);
+					note(ctx, job, `step ${step.id}: reverted the changes outside the step (${outside.join(', ')})${saved.dir ? `; a copy is in ${saved.dir}/` : ''}`);
+					if (saved.skipped.length) note(ctx, job, `discarded without a copy: ${saved.skipped.join(', ')}`);
+				}
+				if ((await g.changedFiles(ctx.cwd)).length) {
+					handoff = { from: provider.id, results: allResults() };
+					note(ctx, job, `step ${step.id}: keeping partial edits for the next model`);
+				} else for (const r of allResults()) discardUsage(job, r);
+				step.status = 'pending';
+				blockForQuota(ctx, job, provider, result, `step ${step.id}`);
+				save(ctx, job);
+				continue steps;
 			}
 
 			failure = undefined;
@@ -676,7 +820,7 @@ async function executeSteps(ctx: Context, job: Job): Promise<Outcome> {
 							failure = { code: 'no_change', text: 'worker changed no files (the short check undid the change)' };
 						} else if (extra.length) {
 							// Sem isso, o que a checagem gera entraria como mudança do passo seguinte, ou no commit dele.
-							for (const r of results) discardUsage(job, r);
+							for (const r of allResults()) discardUsage(job, r);
 							await discard(ctx, job, `step-${step.id}`);
 							step.status = 'pending';
 							return stopForHuman(ctx, job, `the short check leaves files behind (${extra.join(', ')}); add them to .gitignore (or .git/info/exclude), then resume; the changes of step ${step.id} were discarded`, { code: 'test_dirty', step: step.id });
@@ -703,7 +847,7 @@ async function executeSteps(ctx: Context, job: Job): Promise<Outcome> {
 		}
 
 		if (failure) {
-			for (const r of results) discardUsage(job, r);
+			for (const r of allResults()) discardUsage(job, r);
 			await discard(ctx, job, `step-${step.id}`);
 			step.status = 'pending';
 			step.attempts += 1;
@@ -737,13 +881,19 @@ async function executeSteps(ctx: Context, job: Job): Promise<Outcome> {
 
 type RepairResult = 'committed' | 'nochange' | 'halted';
 
-async function repairOnce(ctx: Context, job: Job, cycle: number): Promise<RepairResult> {
+/** `reviewProblems`: reparo pedido pela revisão, com o teste verde; sem ele, o reparo é do teste que falhou. */
+async function repairOnce(ctx: Context, job: Job, cycle: number, reviewProblems?: string[]): Promise<RepairResult> {
+	let handoff: { from: ProviderId; results: RunResult[] } | undefined;
 	const last = [...job.steps].reverse().find((s) => s.provider)?.provider ?? job.preferredProvider;
 	// No segundo reparo, o outro modelo vê só o diff, se estiver disponível.
 	const prefer = cycle >= 2 ? otherProvider(last, ctx.providers) ?? last : last;
 	for (;;) {
 		const pick = await pickProvider(job, ctx.providers, { prefer });
 		if (!pick.provider) {
+			if (handoff) {
+				for (const r of handoff.results) discardUsage(job, r);
+				await discard(ctx, job, `repair-${cycle}`);
+			}
 			haltNoProvider(ctx, job, pick.reasons);
 			return 'halted';
 		}
@@ -765,30 +915,28 @@ async function repairOnce(ctx: Context, job: Job, cycle: number): Promise<Repair
 			doneTitles: cycle >= 2 ? [] : job.steps.filter((s) => s.status === 'done').map((s) => s.title),
 			allowedFiles: allowed,
 			deny: ctx.project.deny,
-			diff: await g.diffSince(ctx.cwd, job.baseCommit),
-			testTail: job.lastTest?.tail,
+			diff: [await g.diffSince(ctx.cwd, job.baseCommit), ...(handoff ? ['Uncommitted repair edits:', await g.workingDiff(ctx.cwd)] : [])].join('\n'),
+			handoff: handoff?.from,
+			testTail: reviewProblems ? undefined : job.lastTest?.tail,
+			...(reviewProblems ? { reviewProblems } : {}),
 			model,
 			maxTurns: Math.min(CAPS.repair.maxTurns * 2 ** (job.repairTurnLimitHits ?? 0), MAX_TURNS),
 		});
 		log(ctx, `Repair ${cycle} on ${provider.id}${model ? ` (${model})` : ''} (~${packet.estimatedTokens} tokens)…`);
 		const result = await callProvider(ctx, job, provider, packet);
+		const results = [...(handoff?.results ?? []), result];
+		const continuing = !!handoff;
+		handoff = undefined;
 
 		const moved = (await gitTouched(ctx, guard)) ?? (await checkoutMoved(ctx, job, before));
 		if (moved) {
 			stopForHuman(ctx, job, `${moved.text} (repair ${cycle}, ${provider.id})`, { code: moved.code });
 			return 'halted';
 		}
-		if (hitQuota(provider, result, (await g.changedFiles(ctx.cwd)).length > 0)) {
-			discardUsage(job, result);
-			await discard(ctx, job, `repair-${cycle}`);
-			blockForQuota(ctx, job, provider, result, `repair ${cycle}`);
-			save(ctx, job);
-			continue;
-		}
 		const changed = await g.changedFiles(ctx.cwd);
 		const denied = changed.filter((f) => isDenied(f, ctx.project.deny));
 		if (denied.length) {
-			discardUsage(job, result);
+			for (const r of results) discardUsage(job, r);
 			await discard(ctx, job, `repair-${cycle}`);
 			stopForHuman(ctx, job, `repair ${cycle} touched denied files (${denied.join(', ')}); changes discarded`, { code: 'denied_files' });
 			return 'halted';
@@ -796,23 +944,158 @@ async function repairOnce(ctx: Context, job: Job, cycle: number): Promise<Repair
 		// O reparo fica nos arquivos do plano: apagar o teste ou trocar o script de teste não conserta nada.
 		const outside = anyFile ? [] : changed.filter((f) => !isAllowed(f, allowed));
 		if (outside.length) {
-			discardUsage(job, result);
+			for (const r of results) discardUsage(job, r);
 			await discard(ctx, job, `repair-${cycle}`);
 			stopForHuman(ctx, job, `repair ${cycle} changed files outside the plan (${outside.join(', ')}); changes discarded`, { code: 'outside_files' });
 			return 'halted';
 		}
+		if (hitQuota(provider, result, continuing ? !result.error && result.exitCode === 0 : changed.length > 0)) {
+			if (changed.length) {
+				handoff = { from: provider.id, results };
+				note(ctx, job, `repair ${cycle}: keeping partial edits for the next model`);
+			} else for (const r of results) discardUsage(job, r);
+			blockForQuota(ctx, job, provider, result, `repair ${cycle}`);
+			save(ctx, job);
+			continue;
+		}
 		if (result.error || result.exitCode !== 0 || !changed.length) {
 			if (result.hitTurnLimit) job.repairTurnLimitHits = (job.repairTurnLimitHits ?? 0) + 1;
-			discardUsage(job, result);
+			for (const r of results) discardUsage(job, r);
 			await discard(ctx, job, `repair-${cycle}`);
 			note(ctx, job, `repair ${cycle} on ${provider.id} produced no usable change: ${changed.length ? firstLine(result) : 'no files changed'}`);
 			return 'nochange';
 		}
 		const summary = summaryOf(result.output);
-		const sha = await g.commitFiles(ctx.cwd, changed, `Repair ${cycle}: fix failing test`, job.id, `repair-${cycle}`, summary);
+		const subject = reviewProblems ? `Repair ${cycle}: address the review` : `Repair ${cycle}: fix failing test`;
+		const sha = await g.commitFiles(ctx.cwd, changed, subject, job.id, `repair-${cycle}`, summary);
 		note(ctx, job, `repair ${cycle} committed ${sha.slice(0, 8)}${summary ? `: ${summary}` : ''}`);
 		return 'committed';
 	}
+}
+
+// ---------------------------------------------------------------- revisão
+
+/** Duas revisões no máximo: a primeira, e outra depois do reparo que ela pediu. */
+export const MAX_REVIEWS = 2;
+
+/** A última revisão é do commit testado e achou problemas: o PR automático espera a pessoa. */
+export function reviewOpen(job: Job): boolean {
+	return !!job.review && !job.review.approved && job.review.sha === job.lastTest?.sha;
+}
+
+/** O modelo que fez mais passos: a revisão vai para o outro, que não escreveu o código. */
+function authorOf(job: Job): ProviderId {
+	const count = new Map<ProviderId, number>();
+	for (const s of job.steps) if (s.status === 'done' && s.provider) count.set(s.provider, (count.get(s.provider) ?? 0) + 1);
+	let best: ProviderId = job.preferredProvider;
+	let most = 0;
+	for (const [id, n] of count) if (n > most) [best, most] = [id, n];
+	return best;
+}
+
+type ReviewOutcome = 'approved' | 'problems' | 'skipped' | 'halted';
+
+/**
+ * Uma revisão só leitura do branch testado. Ela nunca para a tarefa por conta própria: sem modelo, com cota ou
+ * com resposta inválida, a tarefa segue sem revisão e o motivo fica nos eventos.
+ */
+async function reviewOnce(ctx: Context, job: Job): Promise<ReviewOutcome> {
+	const author = authorOf(job);
+	const prefer = otherProvider(author, ctx.providers) ?? author;
+	for (;;) {
+		const pick = await pickProvider(job, ctx.providers, { prefer });
+		if (!pick.provider) {
+			note(ctx, job, `review skipped: no model available (${pick.reasons.join('; ') || 'none configured'})`);
+			save(ctx, job);
+			return 'skipped';
+		}
+		const provider = pick.provider;
+		const before = await g.head(ctx.cwd);
+		const guard = await g.gitGuardSnapshot(ctx.cwd);
+		const model = modelFor(ctx, provider.id, 'review') ?? modelFor(ctx, provider.id, 'plan');
+		const packet = buildPacket({
+			jobId: job.id,
+			kind: 'review',
+			cwd: ctx.cwd,
+			path: 'review',
+			goal: job.plan?.goal ?? job.request,
+			request: job.request,
+			doneTitles: [],
+			allowedFiles: [],
+			deny: ctx.project.deny,
+			diff: await g.diffSince(ctx.cwd, job.baseCommit),
+			model,
+			review: {
+				steps: job.steps.filter((s) => s.status === 'done').map((s) => ({ title: s.title, doneWhen: s.doneWhen })),
+				testCommand: commandLabel(ctx.project.test),
+				language: ctx.project.language,
+			},
+		});
+		log(ctx, `Review on ${provider.id}${model ? ` (${model})` : ''}${provider.id === author ? ', the same model that wrote the steps: the other one is not available' : ''}…`);
+		const result = await callProvider(ctx, job, provider, packet);
+		const moved = (await gitTouched(ctx, guard)) ?? (await checkoutMoved(ctx, job, before));
+		if (moved) {
+			stopForHuman(ctx, job, `${moved.text} (review, ${provider.id})`, { code: moved.code });
+			return 'halted';
+		}
+		const touched = await g.changedFiles(ctx.cwd);
+		if (touched.length) {
+			// O revisor é só leitura (Claude sem ferramenta de escrita, Codex com sandbox só leitura fora do Windows).
+			discardUsage(job, result);
+			await discard(ctx, job, 'review');
+			note(ctx, job, `review ignored: files changed while the reviewer was reading (${touched.join(', ')}); they were discarded with a copy`);
+			save(ctx, job);
+			return 'skipped';
+		}
+		let reply: { approved: boolean; problems: string[] } | undefined;
+		let invalid = '';
+		try {
+			reply = parseReviewReply(result.output, MAX_REVIEW_PROBLEMS);
+		} catch (err) {
+			invalid = (err as Error).message;
+		}
+		if (hitQuota(provider, result, !!reply)) {
+			// Cota na revisão não pausa a tarefa: o outro modelo tenta, e sem ele a revisão fica para trás.
+			discardUsage(job, result);
+			const resetsAt = parseResetAt([result.error, result.stderr, result.output, result.raw].filter(Boolean).join('\n'), nowOf(ctx));
+			job.quota[provider.id] = { at: nowOf(ctx).toISOString(), reason: firstLine(result), ...(resetsAt ? { resetsAt: resetsAt.toISOString() } : {}) };
+			log(ctx, `${provider.id} hit its quota during the review.`);
+			save(ctx, job);
+			continue;
+		}
+		if (!reply) {
+			discardUsage(job, result);
+			note(ctx, job, `review skipped: ${result.error || result.exitCode !== 0 ? firstLine(result) : `the reviewer did not reply as asked (${invalid})`}`);
+			save(ctx, job);
+			return 'skipped';
+		}
+		job.review = { provider: provider.id, approved: reply.approved, problems: reply.problems, sha: before, at: nowOf(ctx).toISOString() };
+		job.reviewRounds = (job.reviewRounds ?? 0) + 1;
+		note(ctx, job, reply.approved ? `review by ${provider.id}: approved` : `review by ${provider.id}: ${reply.problems.length} problem(s)`);
+		save(ctx, job);
+		return reply.approved ? 'approved' : 'problems';
+	}
+}
+
+/**
+ * Com `review` no projeto e o teste verde: revisa o commit testado e, se a revisão achar problemas e ainda houver
+ * reparo, conserta e pede o teste de novo (`retest`). Sem reparo, a tarefa termina com os problemas à vista.
+ */
+async function reviewWhenAsked(ctx: Context, job: Job): Promise<'done' | 'retest' | 'halted'> {
+	if (!ctx.project.review || !job.lastTest?.sha) return 'done';
+	if (job.review?.sha === job.lastTest.sha || (job.reviewRounds ?? 0) >= MAX_REVIEWS) return 'done';
+	const outcome = await reviewOnce(ctx, job);
+	if (outcome === 'halted') return 'halted';
+	if (outcome !== 'problems' || !job.review) return 'done';
+	if ((job.reviewRounds ?? 0) >= MAX_REVIEWS || job.repairCycles >= ctx.project.maxRepairCycles) return 'done';
+	const cycle = job.repairCycles + 1;
+	transition(job, 'blocked_test', nowOf(ctx), `review found problems; repair ${cycle}`);
+	save(ctx, job);
+	const repaired = await repairOnce(ctx, job, cycle, job.review.problems);
+	if (repaired === 'halted') return 'halted';
+	job.repairCycles = cycle;
+	save(ctx, job);
+	return repaired === 'committed' ? 'retest' : 'done';
 }
 
 async function verifyAndRepair(ctx: Context, job: Job): Promise<Outcome> {
@@ -832,9 +1115,19 @@ async function verifyAndRepair(ctx: Context, job: Job): Promise<Outcome> {
 			}
 			save(ctx, job);
 			if (test.passed) {
+				const reviewed = await reviewWhenAsked(ctx, job);
+				if (reviewed === 'halted') return 'halted';
+				if (reviewed === 'retest') {
+					runTest = true;
+					continue;
+				}
 				transition(job, 'passed', nowOf(ctx), `test passed: ${test.command}`);
 				save(ctx, job);
-				log(ctx, `Test passed. Branch ${job.branch} is ready.`);
+				if (reviewOpen(job)) {
+					log(ctx, `Test passed, but the review by ${job.review?.provider} found problems in ${job.branch}:\n${job.review?.problems.map((p) => `  - ${p}`).join('\n')}`);
+				} else {
+					log(ctx, `Test passed. Branch ${job.branch} is ready.`);
+				}
 				return 'continue';
 			}
 			log(ctx, `Test failed (${test.timedOut ? 'timeout' : `exit ${String(test.exitCode)}`}).`);
@@ -976,6 +1269,10 @@ async function drive(ctx: Context, job: Job, opts: RunOptions): Promise<Job> {
 		return job;
 	}
 	await g.excludeJobsDir(ctx.cwd);
+	// Com `worktree` no projeto, daqui em diante tudo roda na worktree da tarefa; os jobs continuam na raiz.
+	const work = await jobContext(ctx, job);
+	if (!work) return job;
+	ctx = work;
 	if (!job.plan) {
 		const dirty = await g.changedFiles(ctx.cwd);
 		if (dirty.length) throw dirtyBeforePlanning(job, dirty);
@@ -1031,12 +1328,26 @@ async function drive(ctx: Context, job: Job, opts: RunOptions): Promise<Job> {
 		if (!discarding) return stopForTestLeftovers(ctx, job, dirty);
 	}
 	await ensureCleanOnBranch(ctx, job, opts);
-	if (ctx.reloadProject) Object.assign(ctx, ctx.reloadProject());
+	if (ctx.reloadProject) Object.assign(ctx, ctx.reloadProject(ctx.cwd));
 	await reconcile(ctx, job);
 	save(ctx, job);
 	if ((await executeSteps(ctx, job)) === 'halted') return job;
 	if ((await verifyAndRepair(ctx, job)) === 'halted') return job;
-	if (job.wantPr) await publish(ctx, job);
+	if (job.wantPr && reviewOpen(job)) {
+		// O PR sai só depois de alguém olhar: `resume --pr` (ou "Abrir PR" na aba) é essa decisão.
+		job.prError = `the review found problems; check them, then open the pull request with \`orquestra resume ${job.id} --pr\``;
+		note(ctx, job, 'pull request held back by the review');
+		save(ctx, job);
+	} else if (job.wantPr) {
+		await publish(ctx, job);
+	}
+	// Tarefa pronta: o branch tem tudo, e a worktree só segurava o branch (a pessoa não conseguiria trocar para ele).
+	// `job.state` mudou dentro das chamadas acima; o TypeScript ainda o vê como antes delas.
+	const finished = ['passed', 'pr_open'].includes(job.state as string);
+	if (ctx.store && finished && (await removeWorktree(ctx.store, job, ctx.worktreeRoot))) {
+		note(ctx, job, `worktree removed; branch ${job.branch} is kept`);
+		save(ctx, job);
+	}
 	return job;
 }
 
@@ -1057,6 +1368,10 @@ export async function resumeJob(ctx: Context, id: string, opts: RunOptions = {})
 				// Teste já verde: só falta o PR. Nada de modelo, nada de teste de novo.
 				return await drive(ctx, job, opts);
 			}
+			// As conferências de árvore suja abaixo valem para onde a tarefa roda: a worktree, quando há uma.
+			const work = await jobContext(ctx, job);
+			if (!work) return job;
+			ctx = work;
 			if ((opts.skip || opts.provider) && job.planConfirmed) {
 				// Pular e trocar de modelo só ficam gravados se a retomada consegue começar.
 				const dirty = await g.changedFiles(ctx.cwd);
@@ -1106,7 +1421,7 @@ export async function resumeJob(ctx: Context, id: string, opts: RunOptions = {})
  * Responde às perguntas do planner ou pede mudanças num plano ainda não confirmado. A fala entra na conversa,
  * o plano anterior fica de referência e o planner faz um plano novo. Nada é editado.
  */
-export async function replanJob(ctx: Context, id: string, text: string): Promise<Job> {
+export async function replanJob(ctx: Context, id: string, text: string, contextFiles: readonly string[] = [], from = ctx.cwd): Promise<Job> {
 	if (!text.trim()) throw new Error('Say what to change in the plan, or answer the questions');
 	const lock = acquireLock(ctx.cwd, id);
 	try {
@@ -1114,14 +1429,19 @@ export async function replanJob(ctx: Context, id: string, text: string): Promise
 		try {
 			const job = loadJob(ctx.cwd, id);
 			if (job.planConfirmed) throw new Error(`Job ${id} already started editing; its plan can no longer change`);
+			// Um arquivo recusado para tudo antes de o plano mudar.
+			const added = resolveAttachments(ctx.cwd, from, contextFiles, ctx.project.deny, job.attachments);
+			const work = await jobContext(ctx, job);
+			if (!work) return job;
+			ctx = work;
 			await g.excludeJobsDir(ctx.cwd);
 			const dirty = await g.changedFiles(ctx.cwd);
 			if (dirty.length) throw dirtyBeforePlanning(job, dirty);
-			// Sem plano novo, o anterior volta como era: sem o pedido de mudança na conversa (pedir de novo não o repete),
-			// e partindo do commit onde foi feito, com o teste na base dele.
+			// Sem plano novo, o anterior volta como era: sem o pedido de mudança na conversa (pedir de novo não o repete)
+			// nem os arquivos anexados com ele, e partindo do commit onde foi feito, com o teste na base dele.
 			const kept = job.plan
 				? { plan: job.plan, steps: job.steps, previousPlan: job.previousPlan, dialog: job.dialog, baseCommit: job.baseCommit,
-					startBranch: job.startBranch, prBase: job.prBase, baselineTest: job.baselineTest }
+					startBranch: job.startBranch, prBase: job.prBase, baselineTest: job.baselineTest, attachments: job.attachments }
 				: undefined;
 			await startHere(ctx, job);
 			const restore = () => {
@@ -1136,6 +1456,7 @@ export async function replanJob(ctx: Context, id: string, text: string): Promise
 			};
 			if (job.plan) job.previousPlan = job.plan;
 			addDialog(job, 'person', text, nowOf(ctx));
+			if (added.length) job.attachments = [...(job.attachments ?? []), ...added];
 			job.plan = undefined;
 			job.steps = [];
 			job.questions = undefined;

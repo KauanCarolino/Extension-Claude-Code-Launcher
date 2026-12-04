@@ -92,6 +92,25 @@ export function parsePlannerReply(text: string, deny: readonly string[]): Planne
 	return { kind: 'plan', plan: { goal: r.goal.trim(), steps } };
 }
 
+/** Resposta do revisor: aprovado, ou a lista do que consertar. Problema vazio ou repetido sai; aprovar com problemas é reprovar. */
+export function parseReviewReply(text: string, maxProblems = 5): { approved: boolean; problems: string[] } {
+	let raw: unknown;
+	try {
+		raw = JSON.parse(extractJson(text));
+	} catch (err) {
+		throw new Error(`invalid JSON: ${(err as Error).message}`);
+	}
+	if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('the review must be an object');
+	const r = raw as Record<string, unknown>;
+	if (typeof r.approved !== 'boolean') throw new Error('approved must be true or false');
+	if (r.problems !== undefined && (!Array.isArray(r.problems) || !r.problems.every((p) => typeof p === 'string'))) {
+		throw new Error('problems must be a list of strings');
+	}
+	const problems = [...new Set(((r.problems as string[] | undefined) ?? []).map((p) => clipAtWord(p.trim(), 500)).filter(Boolean))].slice(0, maxProblems);
+	if (!r.approved && !problems.length) throw new Error('a review that does not approve must list the problems');
+	return { approved: r.approved && !problems.length, problems };
+}
+
 /** Só o plano: perguntas no lugar dele são um erro aqui. */
 export function parsePlan(text: string, deny: readonly string[]): Plan {
 	const reply = parsePlannerReply(text, deny);

@@ -150,7 +150,7 @@ export function validRequest(text: unknown): text is string {
 }
 
 export type OrchestraAction =
-	| { kind: 'plan'; provider?: OrchestraProvider }
+	| { kind: 'plan'; provider?: OrchestraProvider; context?: string[] }
 	| { kind: 'replan'; id: string }
 	| { kind: 'confirm'; id: string; pr: boolean; dropPr?: boolean }
 	| { kind: 'resume'; id: string; discard: boolean; skip?: string; provider?: OrchestraProvider }
@@ -168,7 +168,8 @@ export type OrchestraAction =
  */
 export function actionArgs(action: OrchestraAction): string[] {
 	switch (action.kind) {
-		case 'plan': return ['plan', '--stdin', ...(action.provider ? ['--provider', action.provider] : [])];
+		case 'plan': return ['plan', '--stdin', ...(action.provider ? ['--provider', action.provider] : []),
+			...(action.context ?? []).flatMap((file) => ['--context', file])];
 		case 'replan': return ['replan', action.id, '--stdin'];
 		case 'confirm': return ['resume', action.id, '--yes', ...(action.pr ? ['--pr'] : action.dropPr ? ['--no-pr'] : [])];
 		case 'resume': return ['resume', action.id, ...(action.discard ? ['--discard'] : []),
@@ -195,6 +196,14 @@ export interface TestView { passed: boolean; command: string; exitCode: number |
 /** O que a página recebe de cada job: só os campos que ela mostra, com tipos conferidos. */
 export interface JobView {
 	id: string; state: string; reason?: string; reasonCode?: string; reasonStep?: string; request: string; branch: string;
+	/** Arquivos de contexto do pedido: o caminho no repositório, ou o nome de um arquivo de fora. O texto não vem. */
+	attachments: Array<{ name: string; outside: boolean }>;
+	/** Parado por cota: quando a primeira cota volta, se a mensagem de limite disse (ISO). */
+	resumeAt?: string;
+	/** Última revisão do branch. `current`: é do commit testado por último. */
+	review?: { provider: string; approved: boolean; problems: string[]; current: boolean };
+	/** Pasta da worktree da tarefa, enquanto ela existe. */
+	worktree?: string;
 	baseBranch: string; startBranch?: string; prBase?: string; preferredProvider?: string; plannerProvider?: string; createdAt: string; updatedAt: string;
 	goal?: string; planConfirmed: boolean; questions: string[]; dialog: Array<{ from: 'planner' | 'person'; text: string }>;
 	steps: JobStepView[]; repairCycles: number;
@@ -226,6 +235,31 @@ function testView(raw: unknown): TestView | undefined {
 		timedOut: t.timedOut === true, durationMs: num(t.durationMs) };
 }
 
+/** A primeira cota que volta, entre as que disseram quando. Data inválida ou ausente não conta. */
+function resumeAtView(raw: unknown): string | undefined {
+	const times = Object.values(obj(raw)).map((q) => Date.parse(str(obj(q).resetsAt, 64) ?? '')).filter((n) => Number.isFinite(n));
+	return times.length ? new Date(Math.min(...times)).toISOString() : undefined;
+}
+
+function reviewView(raw: unknown, testedSha: unknown): JobView['review'] {
+	const r = obj(raw);
+	if (typeof r.approved !== 'boolean' || typeof r.provider !== 'string') { return undefined; }
+	return {
+		provider: r.provider.slice(0, 16), approved: r.approved, problems: strings(r.problems, 5, 500),
+		current: typeof r.sha === 'string' && r.sha === testedSha,
+	};
+}
+
+function attachmentsView(raw: unknown): JobView['attachments'] {
+	if (!Array.isArray(raw)) { return []; }
+	return raw.slice(0, 20).map((value) => obj(value)).filter((a) => typeof a.path === 'string' && a.path)
+		.map((a) => {
+			const outside = typeof a.text === 'string';
+			const file = (a.path as string).replace(/\\/g, '/');
+			return { name: (outside ? file.slice(file.lastIndexOf('/') + 1) : file).slice(0, 300), outside };
+		});
+}
+
 /** Converte o JSON gravado pela CLI. Um arquivo de outra versão, ou ilegível, vira `undefined`. */
 export function jobView(raw: unknown): JobView | undefined {
 	const j = obj(raw);
@@ -253,6 +287,10 @@ export function jobView(raw: unknown): JobView | undefined {
 		.map((d) => ({ from: d.from as 'planner' | 'person', text: (d.text as string).slice(0, 1000) })) : [];
 	return {
 		id: j.id, state: j.state, reason: str(j.reason, 1000), reasonCode: str(j.reasonCode, 32), reasonStep: str(j.reasonStep, 32),
+		attachments: attachmentsView(j.attachments),
+		resumeAt: j.state === 'blocked_quota' ? resumeAtView(j.quota) : undefined,
+		review: reviewView(j.review, obj(j.lastTest).sha),
+		worktree: typeof j.worktree === 'string' && j.worktree.length < 1000 && path.isAbsolute(j.worktree) ? j.worktree : undefined,
 		request: str(j.request, 8000) ?? '', branch: str(j.branch, 300) ?? '', baseBranch: str(j.baseBranch, 300) ?? '',
 		startBranch: str(j.startBranch, 300), prBase: str(j.prBase, 300), preferredProvider: str(j.preferredProvider, 16), plannerProvider: str(j.plannerProvider, 16),
 		createdAt: str(j.createdAt, 64) ?? '', updatedAt: str(j.updatedAt, 64) ?? '',
@@ -386,6 +424,7 @@ export function stopHint(job: JobView): string | undefined {
 			return t('Apareceram arquivos na árvore durante o teste do projeto. Se o teste os escreve, ponha-os no .gitignore (ou em .git/info/exclude) e apague-os; se são seus, commite ou guarde. Depois confirme o plano de novo.');
 		}
 			return t('Apareceram arquivos na árvore durante o teste ou a checagem do projeto. Se o teste os escreve, ponha-os no .gitignore (ou em .git/info/exclude) e apague-os; se são seus, commite ou guarde. Depois retome.');
+		case 'setup_failed': return t('O preparo da worktree (setup no .orquestra/project.json) falhou ou deixou arquivos que o git vê. Corrija o setup, ou ponha o que ele gera no .gitignore, e retome.');
 		default: return undefined;
 	}
 }
@@ -394,6 +433,12 @@ export function stopHint(job: JobView): string | undefined {
 export function chatContext(job: JobView): string {
 	const lines = [t('Continue esta tarefa do orquestrador no branch {0}.', job.branch), '', t('Pedido: {0}', job.request)];
 	if (job.goal) { lines.push(t('Objetivo: {0}', job.goal)); }
+	const files = job.attachments.filter((a) => !a.outside).map((a) => a.name);
+	if (files.length) { lines.push(t('Arquivos de contexto: {0}', files.join(', '))); }
+	if (job.worktree) { lines.push(t('A tarefa roda na worktree {0}: abra essa pasta para continuar nela.', job.worktree)); }
+	if (job.review && !job.review.approved && job.review.current) {
+		lines.push('', t('A revisão de {0} apontou:', job.review.provider), ...job.review.problems.map((p) => `- ${p}`));
+	}
 	if (job.reason) { lines.push(t('Onde parou: {0}', job.reason)); }
 	const step = job.steps.find((s) => s.id === job.reasonStep);
 	if (step) {
@@ -442,5 +487,6 @@ export function projectTemplate(packageJson: string | undefined): string {
 		const scripts = obj(obj(JSON.parse(packageJson ?? '')).scripts);
 		if (typeof scripts.test !== 'string') { test = 'echo "set the test command in .orquestra/project.json" && exit 1'; }
 	} catch { /* sem package.json: fica npm test, para a pessoa trocar */ }
-	return `${JSON.stringify({ test, baseBranch: 'main', maxRepairCycles: 2, defaultProvider: 'claude', allowBash: [], remote: 'origin', prDraft: false }, null, 2)}\n`;
+	// Projeto novo já nasce com a revisão cruzada: uma chamada a mais por tarefa, e o PR só sai aprovado ou com o aval da pessoa.
+	return `${JSON.stringify({ test, baseBranch: 'main', maxRepairCycles: 2, defaultProvider: 'claude', allowBash: [], remote: 'origin', prDraft: false, review: true }, null, 2)}\n`;
 }

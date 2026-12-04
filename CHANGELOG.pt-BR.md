@@ -4,6 +4,14 @@ O projeto segue [Versionamento Semântico](https://semver.org/lang/pt-BR/) a par
 
 ## Não publicado
 
+### Adicionado
+
+- **Orquestrador: arquivos de contexto.** **Anexar arquivos**, no formulário do pedido da aba Orquestrador (e `--context <arquivo>` na CLI, em `plan`, `run` e `replan`), envia especificações, exemplos ou anotações junto com o pedido. Um arquivo do repositório vai pelo caminho: o planner o lê e o repassa aos passos que precisam dele. Um arquivo de texto de fora do repositório vai inteiro para o planner (até 60.000 caracteres). O card da tarefa lista os arquivos anexados.
+- **Orquestrador: a troca por cota leva o trabalho em andamento.** Quando um modelo atinge a cota no meio de um passo ou de um reparo, o outro modelo recebe as edições não commitadas e um aviso para terminá-las, em vez de recomeçar da árvore limpa. Vale nos dois sentidos, do Claude para o Codex e do Codex para o Claude. O plano e os passos commitados já passavam; a conversa do modelo não passa.
+- **Orquestrador: retomar quando a cota volta.** Quando a mensagem de limite diz a hora em que a cota volta, a tarefa guarda essa hora e o card a mostra. Com a configuração nova `claudeCodeLauncher.orchestrator.autoResume` (ligada por padrão), a aba retoma a tarefa nessa hora, com o VS Code aberto. No terminal, `orquestra resume <id> --wait` espera por ela.
+- **Orquestrador: revisão cruzada.** Com `"review": true` no `.orquestra/project.json` (ou **Revisão cruzada** nas configurações do orquestrador), depois do teste verde o outro modelo revisa o branch só lendo. Os problemas que ele acha viram um reparo; os que sobram aparecem no card e no PR, e um PR automático espera por você. Projetos novos criados pela aba já vêm com ela ligada.
+- **Orquestrador: uma worktree por tarefa.** Com `"worktree": true` (ou **Uma worktree por tarefa**), a tarefa roda numa worktree git própria em `~/.orquestra/worktrees/`, então o seu checkout nunca troca de branch e você continua editando enquanto ela roda. `"setup"` (por exemplo `npm ci`) prepara a worktree nova. A worktree some quando a tarefa passa, é descartada ou arquivada, e o card tem um botão para abri-la numa janela nova.
+
 ### Alterado
 
 - **Orquestrador: um passo é corrigido no lugar em vez de refeito.** Quando a checagem curta falha, ou o modelo fica sem turnos depois de já ter editado arquivos, o mesmo modelo recebe mais uma chamada com as edições não commitadas e o que falta, e as termina em vez de começar de novo. Só se essa chamada também falhar as mudanças são descartadas (com cópia, como antes) e o passo é tentado de novo.

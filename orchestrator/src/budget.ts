@@ -1,6 +1,7 @@
 // Economia: o que o orquestrador envia e quantos turnos ele autoriza. Não existe saldo oficial para consultar.
+import { attachmentName } from './attach';
 import { MAX_PLAN_STEPS } from './plan';
-import type { DialogEntry, PacketKind, Plan, PlanStep, RoutePath, WorkPacket } from './types';
+import type { Attachment, DialogEntry, PacketKind, Plan, PlanStep, RoutePath, WorkPacket } from './types';
 
 export const CAPS: Record<RoutePath, { maxTurns: number; maxTokens: number }> = {
 	// Uma chamada só leitura. Os turnos são as leituras de arquivo de que ele precisa para listar os arquivos certos.
@@ -9,7 +10,12 @@ export const CAPS: Record<RoutePath, { maxTurns: number; maxTokens: number }> = 
 	cheap: { maxTurns: 6, maxTokens: 3000 },
 	full: { maxTurns: 10, maxTokens: 12000 },
 	repair: { maxTurns: 10, maxTokens: 10000 },
+	// Só leitura: o diff inteiro do branch e algumas leituras para conferir o que ele não mostra.
+	review: { maxTurns: 8, maxTokens: 16000 },
 };
+
+/** Problemas que uma revisão pode devolver: mais que isso vira lista de gosto, não de conserto. */
+export const MAX_REVIEW_PROBLEMS = 5;
 
 export const TEST_TAIL_LINES = 80;
 /** Falas da conversa sobre o plano que voltam ao planner: as mais recentes, até este total de caracteres. */
@@ -46,6 +52,8 @@ export interface PlanningInput {
 	stepTurns: number;
 	previousPlan?: Plan;
 	dialog?: DialogEntry[];
+	/** Arquivos de contexto que a pessoa anexou ao pedido. */
+	attachments?: Attachment[];
 }
 
 function plannerRules(input: PacketInput): string[] {
@@ -97,15 +105,57 @@ export interface PacketInput {
 	 * terminou. O texto diz o que faltou; o worker corrige em cima delas em vez de começar de novo.
 	 */
 	fix?: string;
+	/** Outro modelo deixou edições parciais ao atingir a cota. */
+	handoff?: string;
 	/** Teto de turnos desta chamada. Ausente: o do caminho. */
 	maxTurns?: number;
 	model?: string;
 	planning?: PlanningInput;
+	/** Revisão: os passos feitos, para o revisor comparar com o pedido. */
+	review?: ReviewInput;
+	/** Reparo pedido pela revisão, no lugar de um teste vermelho: os problemas que ela achou. */
+	reviewProblems?: string[];
+}
+
+export interface ReviewInput {
+	steps: Array<{ title: string; doneWhen: string }>;
+	testCommand: string;
+	language?: string;
+}
+
+function renderReview(input: PacketInput, diff: string | undefined): string {
+	const r = input.review;
+	const language = r?.language ? `in ${r.language}` : 'in the same language as the request';
+	const parts = [
+		'You are reviewing a branch that another model wrote. Do not edit any file.',
+		`The project test (${r?.testCommand || 'the project test'}) already passes. Judge whether the change does what the person asked, completely, without breaking anything else.`,
+		'Look for: parts of the request that were not done; wrong behavior; code that only makes the test pass (special cases for the test, tests weakened or deleted); leftovers such as debug or commented-out code; changes nobody asked for.',
+		'Do not report style preferences or optional improvements: only problems a careful reviewer would ask to fix before merging. You may read files of the repository to check what the diff does not show.',
+		`Reply with JSON only, no prose: {"approved":true} or {"approved":false,"problems":["..."]}. At most ${MAX_REVIEW_PROBLEMS} problems, each one sentence that names the file, written ${language}.`,
+		'',
+		`Request: ${input.request ?? input.goal}`,
+		`Goal of the plan: ${input.goal}`,
+	];
+	if (r?.steps.length) parts.push('', 'Steps the workers committed:', ...r.steps.map((s) => `- ${s.title} (done when: ${s.doneWhen})`));
+	parts.push('', 'Diff of the branch:', '```diff', diff || '(empty)', '```');
+	return parts.join('\n');
 }
 
 function renderPlan(input: PacketInput): string {
 	const parts = [...plannerRules(input), '', `Request: ${input.request ?? input.goal}`];
 	const p = input.planning;
+	const repo = (p?.attachments ?? []).filter((a) => a.text === undefined);
+	const outside = (p?.attachments ?? []).filter((a) => a.text !== undefined);
+	if (repo.length) {
+		parts.push('', 'The person attached these repository files as context. Read them before planning, and list each one in the context of the steps that need it:', ...repo.map((a) => `- ${a.path}`));
+	}
+	if (outside.length) {
+		parts.push('', 'The person also attached files from outside the repository, in full below. Workers never see them: write into doneWhen every detail from them that a step needs (names, values, formats, wording).');
+		for (const a of outside) {
+			const name = attachmentName(a);
+			parts.push('', `----- ${name} -----`, (a.text ?? '').replace(/\s+$/, ''), `----- end of ${name} -----`);
+		}
+	}
 	if (p?.previousPlan) {
 		parts.push('', 'Your previous plan, which the person asked to change:', `Goal: ${p.previousPlan.goal}`);
 		for (const s of p.previousPlan.steps) parts.push(`${s.id}. ${s.title} [${s.files.join(', ')}]`);
@@ -128,17 +178,23 @@ function renderPlan(input: PacketInput): string {
 
 function render(input: PacketInput, doneTitles: string[], diff: string | undefined, testTail: string | undefined): string {
 	if (input.kind === 'plan') return renderPlan(input);
+	if (input.kind === 'review') return renderReview(input, diff);
 	const parts: string[] = [WORKER_RULES, '', `Goal: ${input.goal}`];
 	if (input.step) {
 		parts.push('', `Current step ${input.step.id}: ${input.step.title}`, `Done when: ${input.step.doneWhen}`);
 	}
-	if (input.kind === 'repair') parts.push('', 'The project test failed. Fix the code so it passes.');
+	if (input.kind === 'repair' && input.reviewProblems?.length) {
+		parts.push('', 'The project test passes, but a review of the branch found these problems. Fix them without breaking the test:', ...input.reviewProblems.map(bullet));
+	} else if (input.kind === 'repair') {
+		parts.push('', 'The project test failed. Fix the code so it passes.');
+	}
 	if (doneTitles.length) parts.push('', 'Steps already committed:', ...doneTitles.map((t) => `- ${t}`));
 	// Lista vazia no plano quer dizer "qualquer arquivo fora da deny list", e o worker precisa ler isso, não "nenhum".
 	parts.push('', 'Allowed files:', ...(input.allowedFiles.length ? input.allowedFiles.map((f) => `- ${f}`) : ['- any file that does not match the deny list']));
 	if (input.context?.length) parts.push('', 'Read for context (do not edit):', ...input.context.map((f) => `- ${f}`));
 	parts.push('', 'Deny list:', ...input.deny.map((d) => `- ${d}`));
 	if (input.retryNote) parts.push('', `Previous attempt failed: ${input.retryNote}`);
+	if (input.handoff) parts.push('', `${input.handoff} started this work and hit its quota. Its uncommitted edits are still in the working tree and included in the diff below. Review and finish them in place; do not start over or undo the parts that are right. Read the working tree for any diff content omitted by the budget.`);
 	if (input.fix) {
 		parts.push(
 			'',
@@ -146,7 +202,7 @@ function render(input: PacketInput, doneTitles: string[], diff: string | undefin
 			'Do not start over and do not undo the parts that are right: fix or finish the work in place.',
 		);
 	}
-	if (diff) parts.push('', input.fix ? 'Uncommitted edits of this step:' : 'Branch diff so far:', '```diff', diff, '```');
+	if (diff) parts.push('', input.handoff ? 'Work so far (including uncommitted edits):' : input.fix ? 'Uncommitted edits of this step:' : 'Branch diff so far:', '```diff', diff, '```');
 	if (testTail) parts.push('', `Last ${TEST_TAIL_LINES} lines of the test output:`, '```', testTail, '```');
 	return parts.join('\n');
 }
@@ -191,7 +247,7 @@ export function buildPacket(input: PacketInput): WorkPacket {
 		cwd: input.cwd,
 		path: input.path,
 		maxTurns: input.maxTurns ?? cap.maxTurns,
-		readOnly: input.kind === 'plan',
+		readOnly: input.kind === 'plan' || input.kind === 'review',
 		goal: input.goal,
 		step: input.step,
 		doneTitles,

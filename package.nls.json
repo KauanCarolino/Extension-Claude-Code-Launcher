@@ -75,5 +75,6 @@
   "command.showPermissions": "Show Permissions",
   "command.showHooks": "Show Hooks",
   "command.showOrchestra": "Show Orchestrator",
-  "config.orchestrator.cliPath": "Absolute path to the orquestra CLI (its cli.js or an executable) used by the Orchestrator tab. Empty: the orchestrator built next to the extension (development), then the CLI included in the extension, then orquestra on PATH. Applies to the machine: a project's settings do not change this option."
+  "config.orchestrator.cliPath": "Absolute path to the orquestra CLI (its cli.js or an executable) used by the Orchestrator tab. Empty: the orchestrator built next to the extension (development), then the CLI included in the extension, then orquestra on PATH. Applies to the machine: a project's settings do not change this option.",
+  "config.orchestrator.autoResume": "When a job of the Orchestrator tab is paused by quota and the limit message said when the quota comes back, resume the job on its own at that time (while VS Code is open)."
 }

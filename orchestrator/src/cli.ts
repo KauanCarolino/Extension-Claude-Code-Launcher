@@ -2,30 +2,34 @@
 // orquestra plan | replan | run | status | resume | skip | list | drop | archive | providers
 import * as fs from 'node:fs';
 import * as readline from 'node:readline/promises';
+import { resolveAttachments } from './attach';
 import { repoRoot } from './git';
-import { acquireLock, archiveJob, dropJob, listJobs, loadJob, releaseHeldLocks, saveJob } from './job';
+import { acquireLock, archiveJob, dropJob, listJobs, loadJob, releaseHeldLocks, resumeAt, saveJob } from './job';
 import { killActiveChildren } from './proc';
 import { loadProject } from './project';
 import { GhPublisher } from './pr';
 import { ClaudeProvider } from './providers/claude';
 import { CodexProvider } from './providers/codex';
-import { createJob, DirtyTreeError, lockRepository, planJob, replanJob, resumeJob, runJob, skipStep, type Context } from './runner';
+import { createJob, DirtyTreeError, lockRepository, planJob, removeWorktree, replanJob, resumeJob, runJob, skipStep, type Context } from './runner';
 import { formatList, formatPlan, formatQuestions, formatStatus } from './status';
 import { PROVIDER_IDS, type Job, type ProjectConfig, type Provider, type ProviderId } from './types';
 
 const USAGE = `Usage:
   orquestra providers [--json]
-  orquestra plan "<request>" [--provider claude|codex]
-  orquestra replan <id> "<answers or changes>"
-  orquestra run "<request>" [--yes] [--pr] [--provider claude|codex]
+  orquestra plan "<request>" [--provider claude|codex] [--context <file>]...
+  orquestra replan <id> "<answers or changes>" [--context <file>]...
+  orquestra run "<request>" [--yes] [--pr] [--provider claude|codex] [--context <file>]...
   orquestra status [id] [--json]
-  orquestra resume [id] [--yes] [--discard] [--pr | --no-pr] [--provider claude|codex] [--skip <step>]
+  orquestra resume [id] [--yes] [--discard] [--pr | --no-pr] [--provider claude|codex] [--skip <step>] [--wait]
   orquestra skip <id> <step>
   orquestra list [--json]
   orquestra drop <id>
   orquestra archive <id>
 
+  --wait, on a job paused by quota, waits until the time the quota message gave, then resumes.
   --no-pr drops a pull request asked for before (run --pr, resume --pr): the job ends when the test passes.
+  --context attaches a file the planner reads before planning; repeat it for more files. A file of the repository goes
+    by its path; a text file from outside the repository goes in full to the planner (up to 60000 characters).
   --stdin reads the request of plan/run, or the reply of replan, from standard input instead of the arguments.
   --json prints machine-readable output for list, status and providers.`;
 
@@ -35,6 +39,7 @@ interface Args {
 	flags: Set<string>;
 	provider?: ProviderId;
 	skip?: string;
+	context: string[];
 }
 
 function parseArgs(argv: string[]): Args {
@@ -43,6 +48,7 @@ function parseArgs(argv: string[]): Args {
 	const flags = new Set<string>();
 	let provider: ProviderId | undefined;
 	let skip: string | undefined;
+	const context: string[] = [];
 	for (let i = 0; i < rest.length; i++) {
 		const a = rest[i];
 		if (a === '--provider') {
@@ -53,15 +59,20 @@ function parseArgs(argv: string[]): Args {
 			const v = rest[++i];
 			if (!v || v.startsWith('-')) throw new Error('--skip needs the id of a step');
 			skip = v;
+		} else if (a === '--context') {
+			const v = rest[++i];
+			if (!v) throw new Error('--context needs a file');
+			context.push(v);
 		} else if (a.startsWith('--')) {
-			if (!['--yes', '--pr', '--no-pr', '--discard', '--json', '--stdin'].includes(a)) throw new Error(`Unknown option ${a}`);
+			if (!['--yes', '--pr', '--no-pr', '--discard', '--json', '--stdin', '--wait'].includes(a)) throw new Error(`Unknown option ${a}`);
 			flags.add(a);
 		} else {
 			positional.push(a);
 		}
 	}
 	if (flags.has('--pr') && flags.has('--no-pr')) throw new Error('Use --pr or --no-pr, not both');
-	return { command, positional, flags, provider, skip };
+	if (context.length && !['plan', 'replan', 'run'].includes(command)) throw new Error('--context works with plan, replan and run');
+	return { command, positional, flags, provider, skip, context };
 }
 
 function providers(project: ProjectConfig): Provider[] {
@@ -102,6 +113,18 @@ function planOutput(job: Job): { text: string; code: number } {
 	return { text: `${formatStatus(job, new Date())}\n`, code: 1 };
 }
 
+/** `resume --wait`: dorme até a cota voltar, na hora que a mensagem de limite deu, com meio minuto de folga. */
+async function waitForQuota(job: Job): Promise<void> {
+	if (job.state !== 'blocked_quota') return;
+	const at = resumeAt(job);
+	if (!at) throw new Error(`the quota message did not say when it resets; run \`orquestra resume ${job.id}\` later`);
+	const until = at.getTime() + 30_000;
+	if (until <= Date.now()) return;
+	process.stderr.write(`Waiting until ${new Date(until).toLocaleString()} for the quota to reset (Ctrl+C to stop)…\n`);
+	// Em pedaços de uma hora: o setTimeout do Node não passa de ~24 dias, e o relógio pode pular numa suspensão.
+	while (Date.now() < until) await new Promise((resolve) => setTimeout(resolve, Math.min(until - Date.now(), 3600_000)));
+}
+
 /** Argumento posicional obrigatório; sem ele, `message` explica o que faltou. */
 function required(value: string | undefined, message: string): string {
 	if (!value) throw new Error(message);
@@ -127,18 +150,20 @@ async function main(argv: string[]): Promise<number> {
 		...setup(project),
 		log: (m) => process.stderr.write(`${m}\n`),
 		confirmPlan: async (job) => (yes ? true : askConfirm(job)),
-		reloadProject: () => setup(loadProject(cwd)),
+		reloadProject: (dir) => setup(loadProject(dir)),
 	};
 	const pr = args.flags.has('--pr');
 	const json = args.flags.has('--json');
 	// A interface do editor manda o texto pelo stdin: texto longo, aspas e quebras de linha chegam intactos.
 	const text = (fromArgs: string[]) => (args.flags.has('--stdin') ? fs.readFileSync(0, 'utf8') : fromArgs.join(' '));
+	// Caminhos relativos partem da pasta do terminal, que pode ser uma subpasta do repositório.
+	const attachments = () => resolveAttachments(cwd, process.cwd(), args.context, project.deny);
 
 	switch (args.command) {
 		case 'plan': {
 			const repo = await lockRepository(cwd, 'plan');
 			try {
-				const job = await createJob(ctx, text(args.positional), args.provider);
+				const job = await createJob(ctx, text(args.positional), args.provider, attachments());
 				const lock = acquireLock(cwd, job.id);
 				try {
 					await planJob(ctx, job);
@@ -154,7 +179,7 @@ async function main(argv: string[]): Promise<number> {
 		}
 		case 'replan': {
 			const id = required(args.positional[0], 'replan needs a job id');
-			const job = await replanJob(ctx, id, text(args.positional.slice(1)));
+			const job = await replanJob(ctx, id, text(args.positional.slice(1)), args.context, process.cwd());
 			if (job.plan && job.state !== 'planning') {
 				process.stdout.write(`${formatStatus(job, new Date())}\n\nNo new plan came out: the plan above is the previous one, and the change was not applied. Once the reason above is solved, ask again with \`orquestra replan ${id} "<changes>"\`.\n`);
 				return 1;
@@ -171,7 +196,7 @@ async function main(argv: string[]): Promise<number> {
 			}
 			const repo = await lockRepository(cwd, 'run');
 			try {
-				const job = await createJob(ctx, text(args.positional), args.provider);
+				const job = await createJob(ctx, text(args.positional), args.provider, attachments());
 				await runJob(ctx, job, { discard: false, pr });
 				process.stdout.write(`${formatStatus(job, new Date())}\n`);
 				return finished(job) ? 0 : 1;
@@ -181,6 +206,7 @@ async function main(argv: string[]): Promise<number> {
 		}
 		case 'resume': {
 			const id = args.positional[0] ?? latest(cwd).id;
+			if (args.flags.has('--wait')) await waitForQuota(loadJob(cwd, id));
 			const job = await resumeJob(ctx, id, { discard: args.flags.has('--discard'), pr, noPr: args.flags.has('--no-pr'), skip: args.skip, provider: args.provider });
 			process.stdout.write(`${formatStatus(job, new Date())}\n`);
 			return finished(job) ? 0 : 1;
@@ -215,12 +241,18 @@ async function main(argv: string[]): Promise<number> {
 			return 0;
 		case 'drop': {
 			const id = required(args.positional[0], 'drop needs a job id');
+			const before = loadJob(cwd, id);
+			// Plano confirmado não sai (dropJob explica); antes disso, a worktree do planejamento vai junto.
+			if (!before.planConfirmed) await removeWorktree(cwd, before);
 			dropJob(cwd, id);
 			process.stdout.write(`Job ${id} dropped. Nothing had been edited.\n`);
 			return 0;
 		}
 		case 'archive': {
 			const id = required(args.positional[0], 'archive needs a job id');
+			const before = loadJob(cwd, id);
+			// O branch fica; a worktree (com o que ela tiver sem commit) sai, para a pessoa poder trocar para o branch.
+			if (await removeWorktree(cwd, before)) saveJob(cwd, before, new Date());
 			const job = archiveJob(cwd, id);
 			process.stdout.write(`Job ${id} archived in .orquestra/jobs/archive.${job.planConfirmed ? ` Branch ${job.branch} is untouched.` : ''}\n`);
 			return 0;

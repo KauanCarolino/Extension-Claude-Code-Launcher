@@ -72,6 +72,7 @@ O launcher roda onde o workspace está, como a extensão oficial: no WSL, por SS
 | `claudeCodeLauncher.showStatusBarItem` | `true` | Mostra o item **Claude** na barra de status |
 | `claudeCodeLauncher.hookExecutionMode` | `auto` | Como o hook é registrado; `disabled` desliga |
 | `claudeCodeLauncher.orchestrator.cliPath` | vazio | Outra cópia da CLI `orquestra` para a aba Orquestrador. Vazio usa a que vem com a extensão. Configuração da máquina: um projeto não a altera |
+| `claudeCodeLauncher.orchestrator.autoResume` | `true` | Retoma uma tarefa da aba Orquestrador pausada por cota na hora que a mensagem de limite deu, com o VS Code aberto |
 
 ## Mais detalhes
 

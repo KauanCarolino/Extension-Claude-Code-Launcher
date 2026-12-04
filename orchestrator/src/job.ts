@@ -3,7 +3,7 @@ import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { orquestraDir } from './project';
-import type { Job, JobState, ProviderId, ReasonCode } from './types';
+import type { Attachment, Job, JobState, ProviderId, ReasonCode } from './types';
 
 export function jobsDir(cwd: string): string {
 	return path.join(orquestraDir(cwd), 'jobs');
@@ -38,6 +38,7 @@ export function newJobId(now: Date): string {
 
 export interface NewJobInput {
 	request: string;
+	attachments?: Attachment[];
 	baseBranch: string;
 	baseCommit: string;
 	startBranch?: string;
@@ -55,6 +56,7 @@ export function newJob(input: NewJobInput): Job {
 		id,
 		slug,
 		request: input.request,
+		...(input.attachments?.length ? { attachments: input.attachments } : {}),
 		createdAt: at,
 		updatedAt: at,
 		state: 'planning',
@@ -344,6 +346,16 @@ export function archiveJob(cwd: string, id: string): Job {
 	} finally {
 		lock.release();
 	}
+}
+
+/**
+ * Quando um job parado por cota pode seguir: a primeira cota que volta, entre as que a mensagem de limite disse.
+ * `undefined` quando nenhuma disse, ou o job não está parado por cota.
+ */
+export function resumeAt(job: Job): Date | undefined {
+	if (job.state !== 'blocked_quota') return undefined;
+	const times = Object.values(job.quota).map((q) => (q?.resetsAt ? Date.parse(q.resetsAt) : NaN)).filter((t) => Number.isFinite(t));
+	return times.length ? new Date(Math.min(...times)) : undefined;
 }
 
 export function wallMs(job: Job, now: Date): number {

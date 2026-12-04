@@ -1,0 +1,119 @@
+// Revisão cruzada (`review` no projeto): o outro modelo lê o branch testado, e o que ele achar vira reparo ou aviso.
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { parseReviewReply } from '../src/plan';
+import { prBody } from '../src/pr';
+import type { Publisher } from '../src/pr';
+import { FakeProvider, type FakeScript } from '../src/providers/fake';
+import { createJob, runJob } from '../src/runner';
+import { formatStatus } from '../src/status';
+import { context, git, makeRepo, planJson, project, step } from './helpers';
+
+const PLAN = planJson([step('1', ['a.txt', 'b.txt'])]);
+const APPROVED = '{"approved":true}';
+const PROBLEMS = '{"approved":false,"problems":["b.txt is missing the footer the request asked for"]}';
+
+/** Claude planeja e escreve; o roteiro da revisão é do Codex. */
+function pair(review: FakeScript, repair: FakeScript = () => ({ files: { 'b.txt': 'footer' } })) {
+	const claude = new FakeProvider({
+		id: 'claude',
+		script: (p, n) => (p.kind === 'plan' ? { output: PLAN } : p.kind === 'repair' ? repair(p, n) : p.kind === 'review' ? { output: APPROVED } : { files: { 'a.txt': 'A' } }),
+	});
+	const codex = new FakeProvider({ id: 'codex', script: review });
+	return { claude, codex };
+}
+
+test('review: the reply is read strictly', () => {
+	assert.deepEqual(parseReviewReply('```json\n{"approved":true}\n```'), { approved: true, problems: [] });
+	assert.deepEqual(parseReviewReply('{"approved":false,"problems":["x"," x ","",  "y"]}'), { approved: false, problems: ['x', 'y'] });
+	assert.deepEqual(parseReviewReply('{"approved":true,"problems":["but this"]}'), { approved: false, problems: ['but this'] }, 'problems mean not approved');
+	assert.equal(parseReviewReply(`{"approved":false,"problems":${JSON.stringify(['1', '2', '3', '4', '5', '6', '7'])}}`).problems.length, 5);
+	assert.throws(() => parseReviewReply('{"approved":false}'), /must list the problems/);
+	assert.throws(() => parseReviewReply('{"ok":true}'), /approved must be/);
+	assert.throws(() => parseReviewReply('looks good to me'), /invalid JSON/);
+});
+
+test('review: the other model reads the tested branch, read-only, and approves', async () => {
+	const cwd = makeRepo();
+	const { claude, codex } = pair(() => ({ output: APPROVED }));
+	const ctx = context(cwd, [claude, codex], project(['a.txt=A'], { review: true }));
+	const job = await runJob(ctx, await createJob(ctx, 'write a and b'));
+	assert.equal(job.state, 'passed', job.reason);
+	const review = codex.calls.find((c) => c.kind === 'review');
+	assert.ok(review, 'codex reviewed, since claude wrote the steps');
+	assert.equal(review.readOnly, true);
+	assert.match(review.prompt, /Request: write a and b/);
+	assert.match(review.prompt, /\+A/, 'the branch diff goes to the reviewer');
+	assert.deepEqual([job.review?.provider, job.review?.approved, job.review?.sha], ['codex', true, job.lastTest?.sha]);
+	assert.match(formatStatus(job, new Date()), /Review: {2}approved by codex/);
+	assert.match(prBody(job), /## Review\n\nReviewed and approved by codex\./);
+});
+
+test('review: problems become one repair, the test runs again, and a second review approves', async () => {
+	const cwd = makeRepo();
+	const { claude, codex } = pair((_p, n) => ({ output: n === 1 ? PROBLEMS : APPROVED }));
+	const ctx = context(cwd, [claude, codex], project(['a.txt=A'], { review: true }));
+	const job = await runJob(ctx, await createJob(ctx, 'write a and b'));
+	assert.equal(job.state, 'passed', job.reason);
+	assert.equal(job.reviewRounds, 2);
+	assert.equal(job.repairCycles, 1);
+	assert.equal(job.review?.approved, true);
+	const repair = claude.calls.find((c) => c.kind === 'repair');
+	assert.ok(repair);
+	assert.match(repair.prompt, /a review of the branch found these problems[^\n]*\n- b\.txt is missing the footer/i);
+	assert.doesNotMatch(repair.prompt, /The project test failed/);
+	assert.equal(git(cwd, 'log', '-1', '--format=%s', job.branch), 'Repair 1: address the review');
+	assert.equal(git(cwd, 'show', `${job.branch}:b.txt`), 'footer');
+});
+
+test('review: problems that remain hold the pull request back until the person decides', async () => {
+	const cwd = makeRepo();
+	const { claude, codex } = pair(() => ({ output: PROBLEMS }));
+	let opened = 0;
+	const publisher: Publisher = { available: async () => ({ ok: true }), open: async () => ({ url: `https://github.com/o/r/pull/${++opened}`, reused: false }) };
+	const ctx = context(cwd, [claude, codex], project(['a.txt=A'], { review: true, maxRepairCycles: 0 }), { publisher });
+	const job = await runJob(ctx, await createJob(ctx, 'write a and b'), { pr: true });
+	assert.equal(job.state, 'passed');
+	assert.equal(opened, 0, 'no pull request on its own');
+	assert.match(job.prError ?? '', /the review found problems/);
+	assert.match(formatStatus(job, new Date()), /Review: {2}codex found problems:\n {2}- b\.txt is missing the footer/);
+	assert.match(prBody(job), /codex found problems that were left for the person to judge:\n\n- b\.txt is missing/);
+});
+
+test('review: no other model, quota or a bad reply never stop the job', async () => {
+	// Só o Claude: ele revisa o que escreveu, e diz isso no log.
+	let cwd = makeRepo();
+	const solo = pair(() => ({ output: APPROVED })).claude;
+	const lines: string[] = [];
+	let ctx = context(cwd, [solo], project(['a.txt=A'], { review: true }), { log: (m) => lines.push(m) });
+	let job = await runJob(ctx, await createJob(ctx, 'write a'));
+	assert.equal(job.review?.provider, 'claude');
+	assert.ok(lines.some((l) => /the same model that wrote the steps/.test(l)));
+
+	// Codex sem cota na revisão: o Claude revisa no lugar, e a tarefa termina.
+	cwd = makeRepo();
+	let models = pair(() => ({ quota: true, stderr: 'try again in 2 hours' }));
+	ctx = context(cwd, [models.claude, models.codex], project(['a.txt=A'], { review: true }));
+	job = await runJob(ctx, await createJob(ctx, 'write a'));
+	assert.equal(job.state, 'passed', job.reason);
+	assert.equal(job.review?.provider, 'claude');
+	assert.ok(job.quota.codex?.resetsAt, 'the quota is noted, with its reset time');
+
+	// Resposta que não é o JSON pedido: sem revisão, com o motivo nos eventos.
+	cwd = makeRepo();
+	models = pair(() => ({ output: 'Looks fine to me!' }));
+	ctx = context(cwd, [models.claude, models.codex], project(['a.txt=A'], { review: true }));
+	job = await runJob(ctx, await createJob(ctx, 'write a'));
+	assert.equal(job.state, 'passed');
+	assert.equal(job.review, undefined);
+	assert.ok(job.events.some((e) => /review skipped: the reviewer did not reply as asked/.test(e.note ?? '')));
+});
+
+test('review: off by default, no call is made', async () => {
+	const cwd = makeRepo();
+	const { claude, codex } = pair(() => ({ output: APPROVED }));
+	const ctx = context(cwd, [claude, codex], project(['a.txt=A']));
+	const job = await runJob(ctx, await createJob(ctx, 'write a'));
+	assert.equal(job.state, 'passed');
+	assert.equal([...claude.calls, ...codex.calls].filter((c) => c.kind === 'review').length, 0);
+});

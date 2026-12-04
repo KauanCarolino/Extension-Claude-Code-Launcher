@@ -27,11 +27,16 @@ test('phase 0: a quota hit hands the step to the other model and the committed s
 		script: (p) => {
 			if (p.kind === 'plan') return { output: twoSteps };
 			if (p.step?.id === '1') return { files: { 'a.txt': 'A' } };
-			// Edição pela metade e depois a cota: a metade não pode sobrar para o Codex.
+			// Edição pela metade e depois a cota: o Codex termina em cima dela.
 			return { files: { 'b.txt': 'half' }, quota: true };
 		},
 	});
-	const codex = new FakeProvider({ id: 'codex', script: writes({ '2': 'B' }) });
+	const codex = new FakeProvider({ id: 'codex', script: (p) => {
+		assert.equal(read(cwd, 'b.txt'), 'half');
+		assert.match(p.diff ?? '', /\+half/);
+		assert.match(p.prompt, /claude started this work and hit its quota/);
+		return { files: { 'b.txt': 'B' } };
+	} });
 	const ctx = context(cwd, [claude, codex], project(['a.txt=A', 'b.txt=B']));
 
 	const job = await runJob(ctx, await createJob(ctx, 'write a and b'));

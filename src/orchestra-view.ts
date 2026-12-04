@@ -13,7 +13,12 @@ import {
 
 /** Linhas do log ao vivo que a página mostra; o canal de saída guarda tudo. */
 const LOG_LINES = 14;
+/** O mesmo teto da CLI (`MAX_ATTACHMENTS`): mais que isso ela recusa o pedido. */
+const MAX_CONTEXT_FILES = 10;
 const SETTING = 'claudeCodeLauncher.orchestrator.cliPath';
+const AUTO_RESUME = 'claudeCodeLauncher.orchestrator.autoResume';
+/** Folga depois da hora dada pela mensagem de limite: o relógio do provedor e o daqui não batem no segundo. */
+const AUTO_RESUME_GRACE_MS = 60_000;
 const SHOW_TAB = 'claude-code-launcher.showOrchestra';
 
 interface Running {
@@ -41,6 +46,13 @@ const localFolders = (): Folder[] => (vscode.workspace.workspaceFolders ?? [])
 	// Duas pastas do mesmo repositório são a mesma escolha: fica o nome da primeira.
 	.filter((folder, index, all) => all.findIndex((other) => other.root === folder.root) === index);
 
+/** Nome de um anexo na página: o caminho no repositório, ou o nome do arquivo de fora. */
+function contextName(root: string, file: string): { name: string; outside: boolean } {
+	const rel = path.relative(root, file);
+	const outside = !rel || rel.startsWith('..') || path.isAbsolute(rel);
+	return { name: outside ? path.basename(file) : rel.split(path.sep).join('/'), outside };
+}
+
 /** Mata a CLI. No Windows vai a árvore inteira; no resto, a CLI recebe SIGTERM e encerra o modelo e o teste ela mesma. */
 function stopProcess(child: ChildProcess): void {
 	if (!child.pid || child.exitCode !== null) { return; }
@@ -65,8 +77,13 @@ export class OrchestraController implements vscode.Disposable {
 	/** Resultado do último "Planejar": a página só limpa o pedido digitado quando um job nasceu dele. */
 	private planOutcome: { seq: number; created: boolean } | undefined;
 	private planSeq = 0;
+	/** Arquivos de contexto escolhidos para o próximo "Planejar", em caminho absoluto. A página só vê os nomes. */
+	private contextFiles: string[] = [];
 	private postTimer: NodeJS.Timeout | undefined;
 	private jobsTimer: NodeJS.Timeout | undefined;
+	private resumeTimer: NodeJS.Timeout | undefined;
+	/** Retomadas automáticas já tentadas, por job e horário: uma cota que não voltou não vira laço. */
+	private autoTried = new Set<string>();
 	private watchers: vscode.Disposable[] = [];
 	private disposed = false;
 	private readonly output = vscode.window.createOutputChannel('Orquestra');
@@ -75,15 +92,37 @@ export class OrchestraController implements vscode.Disposable {
 		private readonly viewVisible: () => boolean = () => true) {
 		this.rewatch();
 		context.subscriptions.push(this.output,
-			vscode.workspace.onDidChangeWorkspaceFolders(() => { this.folderIndex = 0; this.rewatch(); this.refreshJobs(0); }),
+			vscode.workspace.onDidChangeWorkspaceFolders(() => { this.folderIndex = 0; this.contextFiles = []; this.rewatch(); this.refreshJobs(0); }),
 			vscode.workspace.onDidChangeConfiguration((event) => {
 				if (event.affectsConfiguration(SETTING)) { this.cliChecked = false; this.providers = undefined; void this.refresh(true); }
+				if (event.affectsConfiguration(AUTO_RESUME)) { this.schedulePost(0); }
 			}));
+		// Um relógio de meio minuto, não um timer até a hora: sobrevive a suspender e acordar a máquina.
+		this.resumeTimer = setInterval(() => { void this.autoResume(); }, 30_000);
+	}
+
+	private autoResumeOn(): boolean {
+		return vscode.workspace.getConfiguration().get<boolean>(AUTO_RESUME, true) !== false;
+	}
+
+	/**
+	 * Retoma sozinho um job parado por cota quando a hora que a mensagem de limite deu passou. Uma vez por job e
+	 * horário: se a cota ainda não voltou, a CLI grava o horário novo, e só ele agenda outra tentativa.
+	 */
+	private async autoResume(now = Date.now()): Promise<void> {
+		if (this.disposed || this.running || !this.autoResumeOn()) { return; }
+		const job = this.jobs.find((j) => j.state === 'blocked_quota' && j.resumeAt
+			&& Date.parse(j.resumeAt) + AUTO_RESUME_GRACE_MS <= now && !this.autoTried.has(`${j.id}@${j.resumeAt}`));
+		if (!job?.resumeAt) { return; }
+		this.autoTried.add(`${job.id}@${job.resumeAt}`);
+		this.output.appendLine(t('[cota de volta: retomando {0} sozinho]', job.id));
+		void vscode.window.showInformationMessage(t('Orquestrador: a cota voltou; retomando a tarefa "{0}".', job.request.split('\n')[0].slice(0, 80)));
+		await this.run({ kind: 'resume', id: job.id, discard: false }, t('Retomando: a cota voltou…'));
 	}
 
 	dispose(): void {
 		this.disposed = true;
-		clearTimeout(this.postTimer); clearTimeout(this.jobsTimer);
+		clearTimeout(this.postTimer); clearTimeout(this.jobsTimer); clearInterval(this.resumeTimer);
 		this.watchers.forEach((w) => w.dispose());
 		// Fechar o editor não deixa um modelo editando sozinho.
 		if (this.running) { stopProcess(this.running.child); }
@@ -327,6 +366,8 @@ export class OrchestraController implements vscode.Disposable {
 				defaultProvider: project.defaultProvider === 'codex' ? 'codex' : 'claude',
 				modelTimeoutSec: project.modelTimeoutSec ?? 1800,
 				maxRepairCycles: project.maxRepairCycles ?? 2,
+				review: project.review === true,
+				worktree: project.worktree === true,
 			} : null,
 			projectError,
 			cli: cli ? { found: true, source: cli.source } : { found: false },
@@ -335,6 +376,8 @@ export class OrchestraController implements vscode.Disposable {
 			running: running ? { label: running.label, kind: running.kind, jobId: running.jobId, startedAt: running.startedAt, log: running.log.slice(-LOG_LINES), stopping: running.stopping } : null,
 			lastError: this.lastError ?? null,
 			planOutcome: this.planOutcome ?? null,
+			contextFiles: folder ? this.contextFiles.map((file) => contextName(folder.root, file)) : [],
+			autoResume: this.autoResumeOn(),
 			// A saída do teste só serve ao contexto do chat, montado aqui: não vai para a página.
 			jobs: this.jobs.map((job) => {
 				const { lastTest, ...rest } = job;
@@ -362,11 +405,14 @@ export class OrchestraController implements vscode.Disposable {
 	private async plan(provider: OrchestraProvider | undefined, text: string): Promise<void> {
 		const folder = this.folder();
 		const before = new Set(this.jobs.map((j) => j.id));
-		const finished = await this.start({ kind: 'plan', provider }, t('Planejando…'), text);
+		const context = [...this.contextFiles];
+		const finished = await this.start({ kind: 'plan', provider, context }, t('Planejando…'), text);
 		if (!finished) { return; }
 		const jobs = folder ? await readJobs(folder.root) : [];
 		if (folder && folder.root === this.folder()?.root) { this.jobs = jobs; }
 		const created = jobs.find((j) => !before.has(j.id));
+		// Os anexos foram com o job; os escolhidos durante o planejamento ficam para o próximo pedido.
+		if (created) { this.contextFiles = this.contextFiles.filter((file) => !context.includes(file)); }
 		this.planOutcome = { seq: ++this.planSeq, created: !!created };
 		this.schedulePost(0);
 		if (created && !finished.stopped && !finished.error) { void this.notify(created); }
@@ -380,7 +426,11 @@ export class OrchestraController implements vscode.Disposable {
 				case 'orchestra.refresh': await this.refresh(key === 'providers'); return;
 				case 'orchestra.folder': {
 					const index = Number(key);
-					if (Number.isInteger(index) && index >= 0 && index < localFolders().length) { this.folderIndex = index; this.providers = undefined; await this.refresh(true); }
+					if (Number.isInteger(index) && index >= 0 && index < localFolders().length) {
+						// Anexos de outra pasta seriam de fora do repositório desta.
+						if (index !== this.folderIndex) { this.contextFiles = []; }
+						this.folderIndex = index; this.providers = undefined; await this.refresh(true);
+					}
 					return;
 				}
 				case 'orchestra.plan': {
@@ -437,6 +487,9 @@ export class OrchestraController implements vscode.Disposable {
 					this.schedulePost(0);
 				} return;
 				case 'orchestra.openPr': if (job?.prUrl) { await vscode.env.openExternal(vscode.Uri.parse(job.prUrl, true)); } return;
+				case 'orchestra.openWorktree': if (job?.worktree && fs.existsSync(job.worktree)) {
+					await vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(job.worktree), { forceNewWindow: true });
+				} return;
 				case 'orchestra.chat': if (job) { await this.continueInChat(job); } return;
 				case 'orchestra.details': {
 					const folder = this.folder();
@@ -448,6 +501,12 @@ export class OrchestraController implements vscode.Disposable {
 					this.output.show(true);
 					return;
 				}
+				case 'orchestra.attach': await this.attach(); return;
+				case 'orchestra.detach': {
+					const index = Number(key);
+					if (Number.isInteger(index) && index >= 0 && index < this.contextFiles.length) { this.contextFiles.splice(index, 1); this.schedulePost(0); }
+					return;
+				}
 				case 'orchestra.log': this.output.show(true); return;
 				case 'orchestra.createProject': if (!this.running) { await this.createProject(); } return;
 				case 'orchestra.saveProject': if (!this.running && text) { await this.saveProject(text); } return;
@@ -456,6 +515,27 @@ export class OrchestraController implements vscode.Disposable {
 		} catch (error) {
 			void vscode.window.showErrorMessage(t('Orquestrador: {0}', error instanceof Error ? error.message : String(error)));
 		}
+	}
+
+	/**
+	 * Escolhe arquivos de contexto para o próximo pedido. A CLI confere cada um ao planejar (deny list, texto,
+	 * tamanho); aqui só não entram repetidos nem passam do teto.
+	 */
+	private async attach(): Promise<void> {
+		const folder = this.folder();
+		if (!folder) { return; }
+		const picked = await vscode.window.showOpenDialog({
+			canSelectMany: true, canSelectFiles: true, canSelectFolders: false,
+			defaultUri: vscode.Uri.file(folder.root), openLabel: t('Anexar'), title: t('Arquivos de contexto para o pedido'),
+		});
+		if (!picked?.length) { return; }
+		const files = picked.filter((uri) => uri.scheme === 'file').map((uri) => uri.fsPath);
+		const next = [...new Set([...this.contextFiles, ...files])];
+		if (next.length > MAX_CONTEXT_FILES) {
+			void vscode.window.showWarningMessage(t('Orquestrador: no máximo {0} arquivos de contexto por pedido.', String(MAX_CONTEXT_FILES)));
+		}
+		this.contextFiles = next.slice(0, MAX_CONTEXT_FILES);
+		this.schedulePost(0);
 	}
 
 	/**
@@ -517,8 +597,13 @@ export class OrchestraController implements vscode.Disposable {
 		for (const [provider, byRoute] of Object.entries(chosen)) {
 			if (Object.keys(byRoute).length) { nextModels[provider] = byRoute; } else { delete nextModels[provider]; }
 		}
+		// As duas chaves são opcionais na mensagem: uma página antiga não as manda, e o arquivo fica como estava.
+		for (const key of ['review', 'worktree']) {
+			if (input[key] !== undefined && typeof input[key] !== 'boolean') { throw new Error(`Invalid ${key}`); }
+		}
+		const flags = Object.fromEntries(['review', 'worktree'].filter((key) => input[key] !== undefined).map((key) => [key, input[key]]));
 		const next = { ...original, defaultProvider: input.defaultProvider, modelTimeoutSec: input.modelTimeoutSec,
-			maxRepairCycles: input.maxRepairCycles, models: nextModels };
+			maxRepairCycles: input.maxRepairCycles, ...flags, models: nextModels };
 		await fs.promises.mkdir(path.dirname(file), { recursive: true });
 		await fs.promises.writeFile(file, `${JSON.stringify(next, null, 2)}\n`, 'utf8');
 		this.schedulePost(0);

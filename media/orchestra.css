@@ -89,3 +89,12 @@
 .oq-meta-value { min-width: 0; word-break: break-word; }
 .oq-job-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin: 6px 0 0 20px; }
 .oq-job-actions .sk-icon-btn { width: 24px; height: 24px; border-color: transparent; margin-left: auto; }
+
+.oq-context { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.oq-context-file { max-width: 100%; padding-right: 2px; }
+.oq-context-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.oq-context-file .sk-icon-btn { width: 18px; height: 18px; border-color: transparent; }
+
+.oq-resume-at { margin: 3px 0 0 20px; font-size: var(--text-sm); color: var(--muted); }
+.oq-review { margin-left: 20px; }
+.oq-meta .sk-icon-btn { width: 20px; height: 20px; border-color: transparent; flex: none; }

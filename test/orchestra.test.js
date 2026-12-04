@@ -94,6 +94,8 @@ test('locks left by a CLI killed by force: only the files that name its pid, in 
 test('actions: the request goes through stdin, ids never become options', () => {
 	assert.deepEqual(o.actionArgs({ kind: 'plan' }), ['plan', '--stdin']);
 	assert.deepEqual(o.actionArgs({ kind: 'plan', provider: 'codex' }), ['plan', '--stdin', '--provider', 'codex']);
+	assert.deepEqual(o.actionArgs({ kind: 'plan', context: ['/repo/docs/spec.md', '/home/me/notes.txt'] }),
+		['plan', '--stdin', '--context', '/repo/docs/spec.md', '--context', '/home/me/notes.txt'], 'each context file is its own option');
 	assert.deepEqual(o.actionArgs({ kind: 'confirm', id: '20261126-a1b2c3', pr: true }), ['resume', '20261126-a1b2c3', '--yes', '--pr']);
 	assert.deepEqual(o.actionArgs({ kind: 'confirm', id: 'x', pr: false }), ['resume', 'x', '--yes']);
 	assert.deepEqual(o.actionArgs({ kind: 'confirm', id: 'x', pr: false, dropPr: true }), ['resume', 'x', '--yes', '--no-pr'],
@@ -164,6 +166,19 @@ test('jobs: only the fields the page shows, checked; PR links only over https', 
 	assert.equal(o.jobView(job({ pr: { url: 'not a url' } })).prUrl, undefined);
 	assert.equal(o.jobView(job({ pr: { url: `https://github.com/${'a'.repeat(2100)}` } })).prUrl, undefined, 'an overlong link is dropped');
 	assert.equal(o.jobView(job({ pr: { url: 42 } })).prUrl, undefined);
+	assert.deepEqual(o.jobView(job({ attachments: [{ path: 'docs/spec.md' }, { path: 'C:\\Users\\me\\notes.txt', text: 'secret-ish text' }, { path: 42 }] })).attachments,
+		[{ name: 'docs/spec.md', outside: false }, { name: 'notes.txt', outside: true }], 'the page gets names, never the text or the outside folder');
+	assert.deepEqual(o.jobView(job()).attachments, []);
+	const quota = { claude: { since: 'x', reason: 'limit', resetsAt: '2026-12-02T18:00:00.000Z' }, codex: { since: 'x', reason: 'limit', resetsAt: '2026-12-02T15:00:00.000Z' } };
+	assert.equal(o.jobView(job({ state: 'blocked_quota', quota })).resumeAt, '2026-12-02T15:00:00.000Z', 'the first quota that comes back');
+	assert.equal(o.jobView(job({ state: 'needs_human', quota })).resumeAt, undefined, 'only a job paused by quota resumes on its own');
+	assert.equal(o.jobView(job({ state: 'blocked_quota', quota: { claude: { resetsAt: 'soon' } } })).resumeAt, undefined);
+	const reviewed = (sha) => o.jobView(job({ state: 'passed', lastTest: { passed: true, command: 'npm test', sha: 'abc' }, review: { provider: 'codex', approved: false, problems: ['a leak', 3], sha } }));
+	assert.deepEqual(reviewed('abc').review, { provider: 'codex', approved: false, problems: ['a leak'], current: true });
+	assert.equal(reviewed('old').review.current, false, 'a review of an older commit is stale');
+	assert.equal(o.jobView(job({ review: { provider: 'codex' } })).review, undefined);
+	assert.equal(o.jobView(job({ worktree: path.resolve('/wt/job') })).worktree, path.resolve('/wt/job'));
+	assert.equal(o.jobView(job({ worktree: 'relative/wt' })).worktree, undefined, 'only an absolute folder can be opened');
 	assert.equal(o.jobView(job({ version: 2 })), undefined);
 	assert.equal(o.jobView(job({ id: '--evil' })), undefined);
 	assert.equal(o.jobView(null), undefined);
@@ -235,6 +250,11 @@ test('jobs: the stop is told in the interface language, and the chat context car
 		'Último teste (npm test) falhou:', 'AssertionError: 5 !== -1']) {
 		assert.ok(text.includes(part), part);
 	}
+	assert.match(o.stopHint(o.jobView(job({ reasonCode: 'setup_failed' }))), /O preparo da worktree/);
+	const wt = path.resolve('/wt/job');
+	const more = o.chatContext(o.jobView(job({ state: 'passed', planConfirmed: true, worktree: wt, lastTest: { passed: true, command: 'npm test', sha: 'abc' },
+		review: { provider: 'codex', approved: false, problems: ['a leak in add'], sha: 'abc' } })));
+	for (const part of [`A tarefa roda na worktree ${wt}`, 'A revisão de codex apontou:', '- a leak in add']) { assert.ok(more.includes(part), part); }
 });
 
 test('jobs: read from .orquestra/jobs, newest first; broken or foreign files are skipped', async () => {
@@ -264,4 +284,5 @@ test('providers, errors and the project template', () => {
 	assert.equal(JSON.parse(o.projectTemplate('{"scripts":{"test":"node --test"}}')).test, 'npm test');
 	assert.match(JSON.parse(o.projectTemplate('{"scripts":{}}')).test, /set the test command/);
 	assert.equal(JSON.parse(o.projectTemplate(undefined)).baseBranch, 'main');
+	assert.equal(JSON.parse(o.projectTemplate(undefined)).review, true, 'a new project gets the cross review');
 });

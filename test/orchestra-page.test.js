@@ -226,7 +226,7 @@ test('models of both providers and execution limits are sent for each route', ()
 	assert.equal(command, 'orchestra.saveProject');
 	assert.deepEqual(JSON.parse(payload.text), {
 		models: { claude: { plan: 'opus', cheap: 'haiku', full: 'sonnet', repair: 'opus' }, codex: { plan: 'gpt-5', cheap: '', full: 'gpt-5-codex', repair: '' } },
-		defaultProvider: 'claude', modelTimeoutSec: 900, maxRepairCycles: 1 });
+		defaultProvider: 'claude', modelTimeoutSec: 900, maxRepairCycles: 1, review: false, worktree: false });
 });
 
 test('the default provider comes first and the model tab follows it', () => {
@@ -315,4 +315,61 @@ test('a configured model version remains selectable until replaced by a tier or 
 	ui.choose('oq-model-plan', '');
 	ui.click('Salvar configurações');
 	assert.equal(JSON.parse(ui.messages.at(-1)[1].text).models.claude.plan, '');
+});
+
+test('context files: the extension picks them, the page shows their names, removes one by position and lists them on the job', () => {
+	const ui = page();
+	ui.render(state());
+	ui.click('Anexar arquivos');
+	assert.deepEqual(ui.messages.at(-1), ['orchestra.attach', {}]);
+	ui.render(state({ contextFiles: [{ name: 'docs/spec.md', outside: false }, { name: 'notes.txt', outside: true }] }));
+	const remove = ui.field('oq-request').parent.all().filter((node) => node.attributes['aria-label'] === 'Tirar notes.txt');
+	assert.equal(remove.length, 1);
+	remove[0].dispatch('click');
+	assert.deepEqual(ui.messages.at(-1), ['orchestra.detach', { key: '1' }]);
+	ui.render(state({ contextFiles: Array.from({ length: 10 }, (_, i) => ({ name: `f${i}.md`, outside: false })) }));
+	assert.equal(ui.button('Anexar arquivos').disabled, true, 'no more than the CLI takes');
+
+	ui.render(state({ jobs: [job({ attachments: [{ name: 'docs/spec.md', outside: false }, { name: 'notes.txt', outside: true }] })] }));
+	assert.match(ui.field(`oq-job:${ID}`).parent.textContent, /docs\/spec\.md, notes\.txt \(fora do repositório\)/);
+});
+
+test('a job paused by quota says when it comes back; a review with problems holds the PR in view; the worktree opens in a new window', () => {
+	const ui = page();
+	const paused = job({ state: 'blocked_quota', reasonCode: 'quota', hint: 'Cota esgotada.', actions: ['resume', 'archive'], resumeAt: '2026-12-02T15:00:00.000Z' });
+	ui.render(state({ jobs: [paused], autoResume: true }));
+	assert.match(ui.field(`oq-job:${ID}`).parent.textContent, /A cota volta às .+; a tarefa retoma sozinha\./);
+	ui.render(state({ jobs: [paused], autoResume: false }));
+	assert.doesNotMatch(ui.field(`oq-job:${ID}`).parent.textContent, /retoma sozinha/, 'with the setting off, only the time');
+
+	const wt = 'C:\wt\job';
+	const passed = (review) => job({ state: 'passed', reasonCode: undefined, hint: undefined, reason: undefined, questions: [], actions: ['pr', 'archive'], planConfirmed: true, goal: 'g', worktree: wt, review });
+	ui.render(state({ jobs: [passed({ provider: 'codex', approved: false, problems: ['a leak in add'], current: true })] }));
+	const card = ui.field(`oq-job:${ID}`).parent;
+	assert.match(card.textContent, /A revisão de codex apontou problemas:a leak in add/);
+	const open = card.all().filter((node) => node.attributes['aria-label'] === 'Abrir a worktree numa janela nova');
+	assert.equal(open.length, 1);
+	open[0].dispatch('click');
+	assert.deepEqual(ui.messages.at(-1), ['orchestra.openWorktree', { id: ID }]);
+	ui.render(state({ jobs: [passed({ provider: 'codex', approved: false, problems: ['a leak in add'], current: false })] }));
+	assert.doesNotMatch(ui.field(`oq-job:${ID}`).parent.textContent, /apontou problemas/, 'a review of an older commit is not shown as open');
+	ui.render(state({ jobs: [passed({ provider: 'claude', approved: true, problems: [], current: true })] }));
+	assert.match(ui.field(`oq-job:${ID}`).parent.textContent, /aprovada por claude/);
+});
+
+test('cross review and one worktree per job are saved with the project', () => {
+	const ui = page();
+	ui.render(settings());
+	ui.click('Configurações do orquestrador');
+	assert.equal(ui.field('oq-review').checked, false);
+	const review = ui.field('oq-review');
+	review.checked = true;
+	review.dispatch('change');
+	const tree = ui.field('oq-worktree');
+	tree.checked = true;
+	tree.dispatch('change');
+	ui.click('Salvar configurações');
+	const saved = JSON.parse(ui.messages.at(-1)[1].text);
+	assert.equal(saved.review, true);
+	assert.equal(saved.worktree, true);
 });

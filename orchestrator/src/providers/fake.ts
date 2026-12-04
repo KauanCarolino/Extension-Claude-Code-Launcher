@@ -82,7 +82,9 @@ export class FakeProvider implements Provider {
 			...(action.model ? { model: action.model } : {}),
 		};
 		if (action.quota) {
-			return { exitCode: 1, output: '', stderr: this.quotaText, durationMs: Date.now() - started, ...extra };
+			// `stderr` junto com a cota: o resto da mensagem de limite, como o horário em que ela volta.
+			const stderr = action.stderr ? `${this.quotaText}\n${action.stderr}` : this.quotaText;
+			return { exitCode: 1, output: '', stderr, durationMs: Date.now() - started, ...extra };
 		}
 		if (action.hitTurnLimit) {
 			return { exitCode: 1, output: '', stderr: '', error: 'fake error_max_turns', durationMs: Date.now() - started, hitTurnLimit: true, ...extra };

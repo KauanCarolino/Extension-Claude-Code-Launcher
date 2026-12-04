@@ -482,6 +482,11 @@
           "default": "",
           "description": "%config.orchestrator.cliPath%"
         },
+        "claudeCodeLauncher.orchestrator.autoResume": {
+          "type": "boolean",
+          "default": true,
+          "description": "%config.orchestrator.autoResume%"
+        },
         "claudeCodeLauncher.hookExecutionMode": {
           "type": "string",
           "scope": "machine",

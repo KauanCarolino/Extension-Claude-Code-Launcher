@@ -54,6 +54,14 @@ export function prBody(job: Job): string {
 		const t = job.lastTest;
 		lines.push('## Test', '', `\`${t.command}\` ${t.passed ? 'passed' : 'failed'} (exit ${String(t.exitCode)}, ${formatDuration(t.durationMs)}) on the last commit of this branch.`, '');
 	}
+	if (job.review && job.review.sha === job.lastTest?.sha) {
+		// Quem abre o PR com problemas apontados decidiu isso: os problemas vão junto, para quem revisa o PR.
+		lines.push('## Review', '', job.review.approved
+			? `Reviewed and approved by ${job.review.provider}.`
+			: `${job.review.provider} found problems that were left for the person to judge:`);
+		if (!job.review.approved) lines.push('', ...job.review.problems.map((p) => `- ${p}`));
+		lines.push('');
+	}
 	lines.push('---', '', `Opened by orquestra, job \`${job.id}\`. Each commit carries the \`${g.JOB_TRAILER}\` and \`${g.STEP_TRAILER}\` trailers.`);
 	return `${lines.join('\n')}\n`;
 }

@@ -42,7 +42,8 @@ export type ReasonCode =
 	| 'checkout_changed'
 	| 'branch_missing'
 	| 'test_failed'
-	| 'test_dirty';
+	| 'test_dirty'
+	| 'setup_failed';
 
 export interface PlanStep {
 	id: string;
@@ -86,6 +87,8 @@ export interface Step extends PlanStep {
 export interface QuotaBlock {
 	at: string;
 	reason: string;
+	/** Quando a cota volta, se a mensagem de limite disse. A aba e `resume --wait` retomam nessa hora. */
+	resetsAt?: string;
 }
 
 export interface TestRecord {
@@ -120,11 +123,22 @@ export interface DialogEntry {
 	at: string;
 }
 
+/**
+ * Arquivo que a pessoa anexou ao pedido. Sem `text`: caminho relativo à raiz do repositório, que o planner lê.
+ * Com `text`: arquivo de fora do repositório (`path` absoluto), lido quando foi anexado e enviado ao planner.
+ */
+export interface Attachment {
+	path: string;
+	text?: string;
+}
+
 export interface Job {
 	version: 1;
 	id: string;
 	slug: string;
 	request: string;
+	/** Arquivos de contexto do pedido (`--context`). */
+	attachments?: Attachment[];
 	createdAt: string;
 	updatedAt: string;
 	state: JobState;
@@ -187,15 +201,32 @@ export interface Job {
 	calibrationRecorded: boolean;
 	/** Pedido com `--pr`: depois do teste verde, o orquestrador envia o branch e abre o PR. */
 	wantPr?: boolean;
+	/** Última revisão do branch (`review` no projeto). */
+	review?: ReviewRecord;
+	/** Revisões feitas nesta tarefa: no máximo duas, com um reparo entre elas. */
+	reviewRounds?: number;
+	/** Pasta da worktree da tarefa (`worktree` no projeto). Sai quando a tarefa termina ou é arquivada. */
+	worktree?: string;
 	pr?: { url: string };
 	/** Por que o último push ou `gh pr create` falhou; `resume --pr` tenta de novo sem refazer nada. */
 	prError?: string;
 	events: JobEvent[];
 }
 
-export type PacketKind = 'plan' | 'step' | 'repair';
+export type PacketKind = 'plan' | 'step' | 'repair' | 'review';
 
-export type RoutePath = 'cheap' | 'full' | 'repair' | 'plan';
+export type RoutePath = 'cheap' | 'full' | 'repair' | 'plan' | 'review';
+
+/** Revisão do branch por um modelo, depois do teste verde: o que ele achou e em qual commit. */
+export interface ReviewRecord {
+	provider: ProviderId;
+	approved: boolean;
+	/** Problemas que pedem conserto antes do merge; vazio quando aprovou. */
+	problems: string[];
+	/** Commit revisado. Um commit novo no branch pede outra revisão. */
+	sha: string;
+	at: string;
+}
 
 /** O que atravessa para o modelo. O repositório inteiro e a sessão do outro modelo ficam de fora. */
 export interface WorkPacket {
@@ -281,4 +312,10 @@ export interface ProjectConfig {
 	models: ModelMap;
 	/** Roda o teste no commit base depois de planejar, para avisar antes da confirmação se ele já falha ou deixa arquivos. */
 	baselineTest: boolean;
+	/** Depois do teste verde, o outro modelo revisa o branch inteiro antes de a tarefa terminar. */
+	review: boolean;
+	/** Cada tarefa roda numa worktree própria, fora da árvore da pessoa. */
+	worktree: boolean;
+	/** Comando que prepara uma worktree nova antes do planejamento, como `npm ci`. */
+	setup?: string | string[];
 }
