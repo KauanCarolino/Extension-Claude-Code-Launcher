@@ -4,6 +4,34 @@ A local CLI that takes a request and drives Claude Code and Codex, each through 
 
 It lives outside the extension's `src/` and out of the extension's lint. Its source is not in the `.vsix`, but the extension build (`scripts/build.cjs`) bundles it with esbuild into a single file, `dist/orchestrator/cli.js`, which the `.vsix` carries. The CLI has no dependencies besides Node, and the quota texts from `fixtures/quota/` are embedded in that file, since the package does not carry the folder.
 
+## Extension controls and recovery
+
+The extension's **Orchestrator** tab is a controller for this CLI. Use **Conversations** for interactive Claude chat and **Changes** for reviewing conversation edits. Use the orchestrator for a planned task with step commits and a project test.
+
+In **Orchestrator settings**, the form edits the test command, base branch, planning language and default provider. **Advanced** adds per-provider stage models, the model call timeout, repair cycles (0–2), cross review and worktrees. **Save settings** creates or updates `.orquestra/project.json`, preserving other fields; commit the configuration before planning. **Discard changes** resets the form draft, not a running task's edits. Permissions, `setup`, `baselineTest`, `testTimeoutSec`, remote and draft PR settings still require the JSON. These are extension controls over existing project fields, not new CLI configuration commands. **Open settings** for the CLI path opens editor settings; an empty path uses the bundled CLI.
+
+With no project file, the effective defaults are `npm test`, `main`, Claude preferred, two repair cycles, a 900-second test timeout, a 1,800-second model timeout, base test enabled, and review/worktree disabled. Models use each provider CLI's default (review falls back to the planning model); the planning language follows the request. PR creation is opt-in, with `origin` and non-draft PRs by default. The separate **Create project configuration** action writes and opens a starter template with `review: true`; it uses `npm test`, or a failing placeholder when a readable `package.json` has no test script. Saving the form from defaults does not implicitly enable review.
+
+From **Tasks**, select an available provider, describe the result, optionally **Attach files**, then **Generate plan** (`plan`). Answer questions with **Answer and plan** (`replan`), or **Plan without answering** (`resume`). Inspect completion criteria, files, references, turn caps and the base test. **Ask for changes** / **Redo the plan** uses `replan`; the trash icon uses `skip` before confirmation (the last remaining step cannot be removed). A failed replan can restore the previous plan without applying your request.
+
+**Confirm and run** uses `resume --yes`: it creates the job branch, executes and commits the steps, then runs the test. **Open a PR at the end** adds `--pr`; deselecting an earlier PR request uses `--no-pr`. Before confirming, inspect the branch, test command, affected files, base test and PR destination on the card. Confirmation freezes the plan. The card shows stage, done/skipped counts and next action. Expand it or open the **Orquestra** output channel for details. Check the last test, current review and PR separately: `passed` does not promise review approval or a PR. Cross-review findings can hold an automatic PR; inspect them before **Open PR** (`resume --yes --pr`). **View PR** opens an existing URL.
+
+| Stop or missing prerequisite | Recovery |
+| --- | --- |
+| Provider unavailable | Read its diagnostic, install/sign in as needed, then **Check again**. Select an available provider explicitly; the preferred provider being unavailable blocks planning with that selection. Only one of Claude/Codex is required. |
+| GitHub unavailable | Plan and run locally without PR. `gh` authentication and a suitable remote are needed for PR creation; enable them and open the PR later. |
+| Local changes | Commit or stash them. Alternatively configure and commit `worktree: true` (and `setup` when needed); the job runs separately, but an uncommitted project configuration still blocks it. |
+| Base test fails before edits | Fix the test/environment or include its repair in the plan. The baseline failure is informational; subsequent repairs could otherwise spend quota on it. Generated files must be ignored/cleaned before confirmation if the test dirties the tree. |
+| Quota pause | Handover can use the other provider. If none can continue, wait or **Resume**. With `autoResume` on (default), the extension attempts once at a known reset time while VS Code is open. Without a known time, resume manually; CLI `resume --wait` refuses an unknown reset time. |
+| Interrupted run | Read the reason and **Resume**; commit trailers let the CLI reconcile completed steps. Preserve wanted edits before **Resume, discarding leftovers** (`resume --discard`), which drops uncommitted leftovers only on the job branch. Backup copies exclude denied/large files and are not a complete backup. |
+| Remaining failure | Use the offered retry, provider switch or eligible step skip. **Continue in chat** copies context and opens Claude chat; it does not transfer the CLI provider's conversation history. **Archive** moves local task records out of the list and keeps the branch; it removes a job worktree if present. |
+
+**Recent tasks** loads at most 20 non-archived jobs from the selected folder, ordered by creation time descending, not last activity. Search is a case-insensitive substring of request or goal only; it does not search IDs, files, logs, archives or older unloaded jobs. Filters are **All**, **In progress** (including quota waits), **Awaiting action** (questions, confirmation, recovery) and **Completed** (test passed or PR open). Counts cover all loaded jobs before search. **Clear filters** resets both controls. These are view filters, not CLI search flags or pagination; use `list` and `status <id>` for older jobs.
+
+## Local records and provider processing
+
+Job records, diagnostic output, attachment snapshots and discarded-edit copies are stored locally in `.orquestra/`; calibration lives under `~/.orquestra/` (or `$ORQUESTRA_HOME`). The project configuration is intended for version control, while job records are excluded. Local persistence does not mean model processing stays on disk: requests, attached text/images and repository context can be sent through Claude/Codex CLIs to the chosen providers. Quota handover can send partial edits and task context to the other provider, without transferring provider conversation history. Check attachments and account/provider data policies before sending; capture exclusions are not a blanket guarantee about model inputs. An opted-in PR pushes the branch and PR content to GitHub.
+
 ## Status: phases 0 to 6 (Claude and Codex, up to the PR, the editor tab and the plan conversation)
 
 Done:
@@ -160,7 +188,7 @@ The packaged copy (`dist/orchestrator/cli.js`) is built for Node 20 and tested o
 - `language` is the language of the goal, the step titles (and so of the commit subjects) and `doneWhen`. Without it, the planner writes in the language of the request. Set it when the repository commits in one language and requests come in another.
 - `models` gives `--model` per path (`plan`, `cheap`, `full`, `repair`, `review`) for `claude` and `codex`; `review` falls back to `plan`. A name never starts with `-`. Leave it out and each CLI uses its default model.
 - `baselineTest` (default `true`) runs the project test once on the starting commit after planning. Turn it off for a test that takes too long to run twice.
-- `review` (default `false`; **Create** in the tab writes `true`) has the other model review the branch after a green test (see phase 7).
+- `review` (default `false`; **Create project configuration** in the tab writes `true`) has the other model review the branch after a green test (see phase 7).
 - `worktree` (default `false`) runs each job in its own git worktree. `setup` is the command that prepares a new worktree (install the dependencies), a string or a list like the test command; it runs only in worktree mode.
 
 Calibration lives in `~/.orquestra/calibration.json`, or `$ORQUESTRA_HOME`.
