@@ -346,3 +346,67 @@ test('planning validates the effective provider without requiring GitHub or swit
 	assert.match(o.planProviderError(snapshot(true, false, 'codex')), /codex/);
 	assert.match(o.planProviderError(snapshot(false, false), 'codex'), /Escolha outro.*Conferir de novo/);
 });
+
+
+test('project settings: CLI defaults, saved values and validated partial merges', () => {
+	const defaults = o.projectSettings({});
+	assert.deepEqual(defaults, {
+		test: 'npm test', baseBranch: 'main', testTimeoutSec: 900, language: null,
+		defaultProvider: 'claude', modelTimeoutSec: 1800, maxRepairCycles: 2,
+		review: false, worktree: false, models: {}, saved: {},
+	});
+	assert.equal(o.projectSettings(JSON.parse(o.projectTemplate(undefined))).review, true);
+	const original = {
+		test: ['node', '--test'], baseBranch: 'develop', testTimeoutSec: 42, language: 'Português',
+		models: { claude: { plan: 'opus', cheap: 'sonnet' }, codex: { full: 'gpt-5-codex' } },
+		setup: 'npm ci', deny: ['private/**'], remote: 'upstream', prDraft: true,
+		review: true, custom: { keep: true },
+	};
+	const before = JSON.stringify(original);
+	assert.deepEqual(o.mergeProjectSettings(original, {}), original);
+	const legacy = o.mergeProjectSettings(original, {
+		models: { claude: { plan: '', cheap: 'haiku' }, codex: { full: 'gpt-5-codex' } },
+		defaultProvider: 'codex', modelTimeoutSec: 1800, maxRepairCycles: 1,
+	});
+	for (const key of ['test', 'baseBranch', 'testTimeoutSec', 'language', 'setup', 'deny', 'remote', 'prDraft', 'review', 'custom']) {
+		assert.deepEqual(legacy[key], original[key], key + ' survives an older form');
+	}
+	const next = o.mergeProjectSettings(original, {
+		test: 'echo "$(untrusted)" && exit 1', baseBranch: 'release/v2', testTimeoutSec: 86400,
+		language: '  Português (Brasil)  ', models: { claude: { cheap: '' } },
+		setup: 'ignored', custom: 'ignored', review: false,
+	});
+	assert.equal(next.test, 'echo "$(untrusted)" && exit 1', 'commands remain plain data');
+	assert.equal(next.baseBranch, 'release/v2');
+	assert.equal(next.testTimeoutSec, 86400);
+	assert.equal(next.language, 'Português (Brasil)');
+	assert.deepEqual(next.models, { claude: { plan: 'opus' }, codex: original.models.codex });
+	assert.equal(next.setup, original.setup);
+	assert.deepEqual(next.custom, original.custom);
+	assert.equal(next.review, false);
+	assert.equal(JSON.stringify(original), before, 'the original is never mutated');
+	const state = o.projectSettings({ testTimeoutSec: 900, language: 'English' });
+	assert.deepEqual(state.saved, { testTimeoutSec: 900, language: 'English' });
+	assert.equal(state.test, 'npm test');
+	assert.ok(!Object.hasOwn(state.saved, 'test'));
+	assert.deepEqual(o.mergeProjectSettings({}, { test: [''], testTimeoutSec: 1, language: '日本語' }),
+		{ test: [''], testTimeoutSec: 1, language: '日本語' }, 'same command and language rules as parseProject');
+	for (const [key, values] of Object.entries({
+		test: ['', '   ', [], [1], null, 5], baseBranch: ['', null, 5],
+		testTimeoutSec: [0, -1, 86401, 1.5, '900', null, Infinity, NaN],
+		modelTimeoutSec: [0, 86401, 1.5], maxRepairCycles: [-1, 3, 1.5],
+		language: ['', 'a', 'x'.repeat(41), '-English', 'English; shell', 'en\nUS', null, 7],
+		defaultProvider: ['unknown', null], review: ['true', null], worktree: [0, null],
+		models: [null, [], { other: {} }, { claude: [] }, { claude: { bogus: 'opus' } }, { claude: { plan: '-bad' } }],
+	})) {
+		for (const value of values) {
+			assert.throws(() => o.mergeProjectSettings(original, { [key]: value }), Error, key + ': ' + JSON.stringify(value));
+		}
+	}
+	for (const bad of [null, [], 'text', 1]) {
+		assert.throws(() => o.projectSettings(bad));
+		assert.throws(() => o.mergeProjectSettings({}, bad));
+	}
+	assert.equal(JSON.stringify(original), before, 'invalid patches never mutate the original');
+	assert.deepEqual(o.mergeProjectSettings({}, { testTimeoutSec: undefined }), {});
+});
