@@ -245,8 +245,46 @@ test('models of both providers and execution limits are sent for each route', ()
 	const [command, payload] = ui.messages.at(-1);
 	assert.equal(command, 'orchestra.saveProject');
 	assert.deepEqual(JSON.parse(payload.text), {
-		models: { claude: { plan: 'opus', cheap: 'haiku', full: 'sonnet', repair: 'opus' }, codex: { plan: 'gpt-5', cheap: '', full: 'gpt-5-codex', repair: '' } },
+		models: { claude: { plan: 'opus', cheap: 'haiku', full: 'sonnet', repair: 'opus', review: '' }, codex: { plan: 'gpt-5', cheap: '', full: 'gpt-5-codex', repair: '', review: '' } },
 		defaultProvider: 'claude', modelTimeoutSec: 900, maxRepairCycles: 1, review: false, worktree: false });
+});
+
+test('Codex models come from the list the Codex CLI shows, with "Other model…" for a typed name', () => {
+	const codexModels = [{ id: 'gpt-6.2-sol', name: 'GPT-6.2-Sol', description: 'Fast, go-to model.' }, { id: 'gpt-6.2-astra', name: 'GPT-6.2-Astra' }];
+	const snapshot = { ...settings(), codexModels };
+	const ui = page();
+	ui.render(snapshot);
+	ui.click('Configurações do orquestrador');
+	const select = (key) => ui.field('oq-codex-select-' + key);
+	assert.deepEqual(select('plan').children.map((option) => option.value), ['', 'gpt-6.2-sol', 'gpt-6.2-astra', ' other']);
+	assert.deepEqual(select('plan').children.map((option) => option.textContent), ['Padrão da CLI', 'GPT-6.2-Sol', 'GPT-6.2-Astra', 'Outro modelo…']);
+	assert.equal(select('plan').children[1].title, 'Fast, go-to model.');
+	assert.equal(select('plan').value, '');
+	assert.equal(ui.field('oq-codex-model-plan').hidden, true, 'no text box while a listed model or the default is chosen');
+	// Um nome do arquivo que não está na lista aparece em "Outro modelo…", com o campo de texto à vista.
+	assert.equal(select('full').value, ' other');
+	assert.equal(ui.field('oq-codex-model-full').hidden, false);
+	assert.equal(ui.field('oq-codex-model-full').value, 'gpt-5-codex');
+
+	ui.choose('oq-codex-select-plan', 'gpt-6.2-astra');
+	ui.choose('oq-codex-select-review', ' other');
+	assert.equal(ui.field('oq-codex-model-review').hidden, false);
+	ui.render(snapshot);
+	ui.click('Configurações do orquestrador');
+	assert.equal(select('review').value, ' other', '"Other model…" survives a redraw before a name is typed');
+	assert.equal(ui.field('oq-codex-model-review').hidden, false);
+	ui.type('oq-codex-model-review', 'gpt-6.1-terra');
+	ui.click('Salvar configurações');
+	const [command, payload] = ui.messages.at(-1);
+	assert.equal(command, 'orchestra.saveProject');
+	assert.deepEqual(JSON.parse(payload.text).models.codex, { plan: 'gpt-6.2-astra', cheap: '', full: 'gpt-5-codex', repair: '', review: 'gpt-6.1-terra' });
+
+	// Sem o cache do Codex, a etapa volta a ser um campo de texto.
+	const plain = page();
+	plain.render(settings());
+	plain.click('Configurações do orquestrador');
+	assert.equal(plain.field('oq-codex-model-plan').tagName, 'input');
+	assert.equal(plain.field('oq-codex-model-plan').hidden, undefined);
 });
 
 test('the default provider comes first and the model tab follows it', () => {

@@ -6,6 +6,7 @@ O projeto segue [Versionamento Semântico](https://semver.org/lang/pt-BR/) a par
 
 ### Adicionado
 
+- **Orquestrador: imagens externas.** Anexe imagens PNG, JPEG, GIF ou WebP diretamente de fora do repositório. O planner recebe o conteúdo visual pelo Claude ou Codex, e a tarefa guarda uma cópia para retomar e replanejar (5 MB por imagem, 20 MB no total).
 - **Orquestrador: arquivos de contexto.** **Anexar arquivos**, no formulário do pedido da aba Orquestrador (e `--context <arquivo>` na CLI, em `plan`, `run` e `replan`), envia especificações, exemplos ou anotações junto com o pedido. Um arquivo do repositório vai pelo caminho: o planner o lê e o repassa aos passos que precisam dele. Um arquivo de texto de fora do repositório vai inteiro para o planner (até 60.000 caracteres). O card da tarefa lista os arquivos anexados.
 - **Orquestrador: a troca por cota leva o trabalho em andamento.** Quando um modelo atinge a cota no meio de um passo ou de um reparo, o outro modelo recebe as edições não commitadas e um aviso para terminá-las, em vez de recomeçar da árvore limpa. Vale nos dois sentidos, do Claude para o Codex e do Codex para o Claude. O plano e os passos commitados já passavam; a conversa do modelo não passa.
 - **Orquestrador: retomar quando a cota volta.** Quando a mensagem de limite diz a hora em que a cota volta, a tarefa guarda essa hora e o card a mostra. Com a configuração nova `claudeCodeLauncher.orchestrator.autoResume` (ligada por padrão), a aba retoma a tarefa nessa hora, com o VS Code aberto. No terminal, `orquestra resume <id> --wait` espera por ela.
@@ -17,6 +18,13 @@ O projeto segue [Versionamento Semântico](https://semver.org/lang/pt-BR/) a par
 - **Orquestrador: um passo é corrigido no lugar em vez de refeito.** Quando a checagem curta falha, ou o modelo fica sem turnos depois de já ter editado arquivos, o mesmo modelo recebe mais uma chamada com as edições não commitadas e o que falta, e as termina em vez de começar de novo. Só se essa chamada também falhar as mudanças são descartadas (com cópia, como antes) e o passo é tentado de novo.
 - **Orquestrador: arquivos fora do passo são revertidos, não o passo inteiro.** O orquestrador devolve esses arquivos ao que eram (uma cópia vai para `.orquestra/jobs/<id>.runs/`) e mantém o resto do trabalho do passo. O passo só falha quando não sobra nada depois disso.
 - **Orquestrador: tetos de turnos.** O caminho curto agora começa com 6 turnos em vez de 4. O teto de cada caminho também aprende com os turnos que passos reais do Claude usaram (o percentil 90, a partir de 8 passos, nunca abaixo do teto fixo), guardados em `~/.orquestra/calibration.json`.
+
+### Corrigido
+
+- **Orquestrador: um modelo para a revisão.** `models.<cli>.review` no `.orquestra/project.json` (e **Revisão** nos modelos das configurações do orquestrador) agora escolhe o modelo do revisor. Antes, a CLI recusava essa chave e a revisão sempre rodava no modelo de `plan`, que continua sendo o padrão.
+- **Orquestrador: Parar não trava mais.** No macOS e no Linux, uma CLI que ainda roda 10 segundos depois de **Parar** recebe SIGKILL, e a aba não fica mais em "parando" para sempre.
+- **Orquestrador: uma lista de modelos do Codex.** Nas configurações do orquestrador, cada etapa do Codex agora é uma lista dos modelos que o CLI do Codex mostra para a sua conta (lida do cache dele, `~/.codex/models_cache.json`), mais **Outro modelo…** para um nome digitado. Antes era só um campo de texto. Sem esse cache, continua sendo.
+- **Orquestrador: retomar quando a cota volta, em todas as pastas.** Com várias pastas no workspace, uma tarefa pausada por cota é retomada sozinha em qualquer uma delas, não só na pasta escolhida na aba.
 
 ## 1.4.0 — 2026-12-03
 

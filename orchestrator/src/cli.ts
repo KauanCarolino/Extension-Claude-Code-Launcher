@@ -29,7 +29,7 @@ const USAGE = `Usage:
   --wait, on a job paused by quota, waits until the time the quota message gave, then resumes.
   --no-pr drops a pull request asked for before (run --pr, resume --pr): the job ends when the test passes.
   --context attaches a file the planner reads before planning; repeat it for more files. A file of the repository goes
-    by its path; a text file from outside the repository goes in full to the planner (up to 60000 characters).
+    by its path; external text goes in full (up to 60000 characters), images as visual input (PNG/JPEG/GIF/WebP, up to 5 MB each).
   --stdin reads the request of plan/run, or the reply of replan, from standard input instead of the arguments.
   --json prints machine-readable output for list, status and providers.`;
 

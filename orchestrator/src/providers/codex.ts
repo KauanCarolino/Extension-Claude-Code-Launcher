@@ -96,7 +96,7 @@ export function sandboxArgs(readOnly: boolean | undefined, platform: NodeJS.Plat
 	return ['--sandbox', readOnly ? 'read-only' : 'workspace-write', '-c', 'approval_policy=never'];
 }
 
-export function buildArgs(packet: Pick<WorkPacket, 'readOnly' | 'model'>, platform: NodeJS.Platform = process.platform): string[] {
+export function buildArgs(packet: Pick<WorkPacket, 'readOnly' | 'model'>, platform: NodeJS.Platform = process.platform, images: readonly string[] = []): string[] {
 	return [
 		'exec',
 		'--json',
@@ -105,13 +105,14 @@ export function buildArgs(packet: Pick<WorkPacket, 'readOnly' | 'model'>, platfo
 		'never',
 		...sandboxArgs(packet.readOnly, platform),
 		...(packet.model ? ['--model', packet.model] : []),
+		...images.flatMap((file) => ['--image', file]),
 		'-',
 	];
 }
 
 /** Todas as flags que o adapter usa, mais uma inexistente antes do prompt: o parser cita só ela se aceitou as outras. */
 export function probeArgs(): string[] {
-	return ['exec', '--json', '--ephemeral', '--color', 'never', ...sandboxArgs(false), '--model', 'gpt-5-codex', PROBE_FLAG, '-'];
+	return ['exec', '--json', '--ephemeral', '--color', 'never', ...sandboxArgs(false), '--model', 'gpt-5-codex', '--image', 'orquestra-probe.png', PROBE_FLAG, '-'];
 }
 
 export function parseVersion(text: string): string | undefined {
@@ -287,16 +288,28 @@ export class CodexProvider implements Provider {
 		const status = await this.available();
 		if (!status.ok || !this.bin) throw new Error(status.reason ?? 'codex is not available');
 		const progress = createProgress(packet, hooks);
-		const proc = await runFile(this.bin, buildArgs(packet), {
-			cwd: packet.cwd,
-			input: packet.prompt,
-			timeoutMs: this.opts.timeoutMs,
-			env: this.env,
-			onStdoutLine: hooks?.progress ? (line) => codexProgress(line, progress) : undefined,
-		});
-		const result = parseCodexOutput(proc, this.opts.timeoutMs);
-		// O JSONL do Codex não diz o modelo: fica o que foi pedido, quando foi.
-		return packet.model ? { ...result, model: packet.model } : result;
+		// O CLI lê --image antes de iniciar o sandbox. Cópias privadas duram só esta chamada.
+		const imageDir = packet.images?.length ? fs.mkdtempSync(path.join(os.tmpdir(), 'orquestra-images-')) : undefined;
+		try {
+			const images = (packet.images ?? []).map(({ image }, i) => {
+				const ext = image.mediaType.split('/')[1];
+				const file = path.join(imageDir!, `${i}.${ext}`);
+				fs.writeFileSync(file, Buffer.from(image.data, 'base64'), { mode: 0o600 });
+				return file;
+			});
+			const proc = await runFile(this.bin, buildArgs(packet, process.platform, images), {
+				cwd: packet.cwd,
+				input: packet.prompt,
+				timeoutMs: this.opts.timeoutMs,
+				env: this.env,
+				onStdoutLine: hooks?.progress ? (line) => codexProgress(line, progress) : undefined,
+			});
+			const result = parseCodexOutput(proc, this.opts.timeoutMs);
+			// O JSONL do Codex não diz o modelo: fica o que foi pedido, quando foi.
+			return packet.model ? { ...result, model: packet.model } : result;
+		} finally {
+			if (imageDir) fs.rmSync(imageDir, { recursive: true, force: true });
+		}
 	}
 
 	/** A última mensagem do agente fica de fora: o limite do Codex vem num evento de erro, não no texto do modelo. */

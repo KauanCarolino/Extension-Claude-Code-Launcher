@@ -176,6 +176,8 @@ test('jobs: only the fields the page shows, checked; PR links only over https', 
 	assert.deepEqual(o.jobView(job({ attachments: [{ path: 'docs/spec.md' }, { path: 'C:\\Users\\me\\notes.txt', text: 'secret-ish text' }, { path: 42 }] })).attachments,
 		[{ name: 'docs/spec.md', outside: false }, { name: 'notes.txt', outside: true }], 'the page gets names, never the text or the outside folder');
 	assert.deepEqual(o.jobView(job()).attachments, []);
+	assert.deepEqual(o.jobView(job({ attachments: [{ path: '/tmp/Imagem colada.png', image: { mediaType: 'image/png', data: 'private-image-bytes' } }] })).attachments,
+		[{ name: 'Imagem colada.png', outside: true }], 'image data and the outside folder never reach the page');
 	const quota = { claude: { since: 'x', reason: 'limit', resetsAt: '2026-12-02T18:00:00.000Z' }, codex: { since: 'x', reason: 'limit', resetsAt: '2026-12-02T15:00:00.000Z' } };
 	assert.equal(o.jobView(job({ state: 'blocked_quota', quota })).resumeAt, '2026-12-02T15:00:00.000Z', 'the first quota that comes back');
 	assert.equal(o.jobView(job({ state: 'needs_human', quota })).resumeAt, undefined, 'only a job paused by quota resumes on its own');
@@ -292,4 +294,43 @@ test('providers, errors and the project template', () => {
 	assert.match(JSON.parse(o.projectTemplate('{"scripts":{}}')).test, /set the test command/);
 	assert.equal(JSON.parse(o.projectTemplate(undefined)).baseBranch, 'main');
 	assert.equal(JSON.parse(o.projectTemplate(undefined)).review, true, 'a new project gets the cross review');
+});
+
+test('stop: a CLI that ignores SIGTERM gets SIGKILL after the grace period, so the tab never stays "stopping"', { skip: process.platform === 'win32' && 'taskkill on Windows' }, async () => {
+	const { spawn } = require('node:child_process');
+	// Ignora o SIGTERM e avisa quando o handler já está instalado.
+	const child = spawn(process.execPath, ['-e', "process.on('SIGTERM', () => {}); console.log('ready'); setInterval(() => {}, 1000)"]);
+	await new Promise((resolve) => child.stdout.once('data', resolve));
+	const exited = new Promise((resolve) => child.once('exit', (code, signal) => resolve(signal)));
+	o.stopProcess(child, 200);
+	assert.equal(await exited, 'SIGKILL');
+
+	// Uma CLI que sai com o SIGTERM não leva SIGKILL nenhum.
+	const polite = spawn(process.execPath, ['-e', "console.log('ready'); setInterval(() => {}, 1000)"]);
+	await new Promise((resolve) => polite.stdout.once('data', resolve));
+	const signal = await new Promise((resolve) => { polite.once('exit', (code, s) => resolve(s)); o.stopProcess(polite, 200); });
+	assert.equal(signal, 'SIGTERM');
+	// Já saiu: parar de novo não faz nada.
+	o.stopProcess(polite, 200);
+});
+
+test('codex models: the list the Codex CLI caches for the account, in its order, without hidden models', () => {
+	const cache = JSON.stringify({ fetched_at: '2026-12-05T22:20:06Z', identity: 'abc', models: [
+		{ slug: 'gpt-6.1-terra', display_name: 'GPT-6.1 Terra', priority: 3, visibility: 'list', description: 'Visual understanding.' },
+		{ slug: 'gpt-6.2-sol', display_name: 'GPT-6.2-Sol', priority: 1, visibility: 'list', description: 'Fast, go-to model.', context_window: 1 },
+		{ slug: 'gpt-reserve', display_name: 'GPT-Reserve', priority: 2, visibility: 'hide' },
+		{ slug: '--dangerously-bypass', display_name: 'Bad', priority: 0, visibility: 'list' },
+		{ slug: 'gpt-6.2-sol', display_name: 'Duplicate', priority: 4, visibility: 'list' },
+		{ slug: 'no-name', visibility: 'list' },
+	] });
+	assert.deepEqual(o.parseCodexModels(cache), [
+		{ id: 'gpt-6.2-sol', name: 'GPT-6.2-Sol', description: 'Fast, go-to model.' },
+		{ id: 'gpt-6.1-terra', name: 'GPT-6.1 Terra', description: 'Visual understanding.' },
+		{ id: 'no-name', name: 'no-name' },
+	]);
+	assert.deepEqual(o.parseCodexModels('not json'), []);
+	assert.deepEqual(o.parseCodexModels('{"models":"x"}'), []);
+	assert.equal(o.codexHome({ CODEX_HOME: '/opt/codex' }, '/home/me'), '/opt/codex');
+	assert.equal(o.codexHome({ CODEX_HOME: 'relative' }, '/home/me'), path.join('/home/me', '.codex'));
+	assert.equal(o.codexHome({}, '/home/me'), path.join('/home/me', '.codex'));
 });

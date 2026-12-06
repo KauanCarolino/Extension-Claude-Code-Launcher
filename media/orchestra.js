@@ -209,7 +209,10 @@
 		['cheap', t('Passos curtos'), t('Tarefas simples de baixo risco')],
 		['full', t('Passos completos'), t('Tarefas maiores ou de maior risco')],
 		['repair', t('Reparos'), t('Correções após falhas nos testes')],
+		['review', t('Revisão'), t('Modelo que revisa o branch depois do teste verde; vazio usa o do planejamento')],
 	];
+	/** Valor do item "Outro modelo…" no seletor do Codex: nunca é um nome de modelo válido (começa com espaço). */
+	const CODEX_OTHER = ' other';
 	const PROVIDER_IDS = ['claude', 'codex'];
 	const PROVIDER_NAMES = { claude: 'Claude', codex: 'Codex' };
 	const CLAUDE_TIERS = [['haiku', 'Haiku'], ['sonnet', 'Sonnet'], ['opus', 'Opus']];
@@ -302,6 +305,9 @@
 		const draftKey = 'projectDraft:' + state.folderIndex;
 		const savingKey = 'projectSaving:' + state.folderIndex;
 		const savedKey = 'projectSavedAt:' + state.folderIndex;
+		/** Etapas do Codex com "Outro modelo…" escolhido e o nome ainda por digitar: a página redesenha a cada atualização. */
+		const otherKey = 'codexOther:' + state.folderIndex;
+		const otherRoutes = () => { const list = memo.get(otherKey); return Array.isArray(list) ? list : []; };
 		const current = projectValues(state.project);
 		const saving = memo.get(savingKey);
 		if (saving && sameValues(saving, current)) {
@@ -321,6 +327,8 @@
 		if (savedAt && !justSaved) { memo.set(savedKey, undefined); }
 		if (!PROVIDER_IDS.includes(modelTab)) { modelTab = values.defaultProvider; }
 
+		/** @type {Array<{ id: string, name: string, description?: string }>} */
+		const codexModels = Array.isArray(state.codexModels) ? state.codexModels.filter((m) => m && typeof m.id === 'string' && MODEL_NAME.test(m.id) && typeof m.name === 'string') : [];
 		const inputs = new Map();
 		const errorNodes = new Map();
 		function errorFor(key, input) {
@@ -394,19 +402,45 @@
 			claudeRow.append(modelSelect);
 			groups.claude.append(claudeRow);
 
-			// Codex: sem lista fixa de modelos, o nome é digitado e conferido com a regra da CLI.
+			// Codex: a lista que o próprio Codex mostra para a conta (o cache dele), mais "Outro modelo…" para um
+			// nome digitado. Sem o cache (Codex nunca aberto), só o campo de texto, conferido com a regra da CLI.
 			const codexRow = el('label', 'oq-config-field');
 			codexRow.append(el('span', 'oq-questions-title', label), el('span', 'oq-tip', hint));
 			const modelInput = el('input', 'oq-request oq-config-input');
 			modelInput.type = 'text';
 			modelInput.value = values.codex[key];
-			modelInput.placeholder = t('Padrão da CLI');
+			modelInput.placeholder = codexModels.length ? t('Nome do modelo') : t('Padrão da CLI');
 			modelInput.maxLength = 100;
 			modelInput.spellcheck = false;
 			modelInput.autocomplete = 'off';
 			modelInput.dataset.focusKey = 'oq-codex-model-' + key;
 			modelInput.disabled = busy;
 			modelInput.addEventListener('input', () => { values.codex[key] = modelInput.value; changed(); });
+			if (codexModels.length) {
+				const codexSelect = el('select', 'oq-select');
+				const listed = codexModels.some((model) => model.id === values.codex[key]);
+				for (const [model, name, description] of [['', t('Padrão da CLI'), ''], ...codexModels.map((m) => [m.id, m.name, m.description || '']), [CODEX_OTHER, t('Outro modelo…'), '']]) {
+					const option = el('option', null, name);
+					option.value = model;
+					if (description) { option.title = description; }
+					codexSelect.append(option);
+				}
+				codexSelect.value = listed ? values.codex[key] : (values.codex[key] || otherRoutes().includes(key)) ? CODEX_OTHER : '';
+				codexSelect.dataset.focusKey = 'oq-codex-select-' + key;
+				codexSelect.disabled = busy;
+				// O campo de texto só aparece para um nome fora da lista: um que veio do arquivo, ou "Outro modelo…".
+				modelInput.hidden = codexSelect.value !== CODEX_OTHER;
+				codexSelect.addEventListener('change', () => {
+					const other = codexSelect.value === CODEX_OTHER;
+					modelInput.hidden = !other;
+					values.codex[key] = other ? modelInput.value : codexSelect.value;
+					const rest = otherRoutes().filter((route) => route !== key);
+					memo.set(otherKey, other ? [...rest, key] : rest.length ? rest : undefined);
+					changed();
+					if (other) { modelInput.focus(); }
+				});
+				codexRow.append(codexSelect);
+			}
 			codexRow.append(modelInput, errorFor('codex:' + key, modelInput));
 			groups.codex.append(codexRow);
 		}
@@ -482,6 +516,7 @@
 		const discard = btn('btn-secondary btn-sm', 'discard', t('Descartar alterações'), () => {
 			memo.set(draftKey, undefined);
 			memo.set(savingKey, undefined);
+			memo.set(otherKey, undefined);
 			modelTab = '';
 			redraw();
 		}, busy);

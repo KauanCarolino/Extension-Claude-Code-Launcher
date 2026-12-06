@@ -80,8 +80,9 @@ export function denyRules(deny: readonly string[], write: boolean): string[] {
  * `stream-json` (que exige `--verbose`) manda um evento por linha enquanto o modelo trabalha: é de onde vem
  * o andamento na aba. A última linha é o mesmo `result` do `--output-format json`.
  */
-export function buildArgs(packet: Pick<WorkPacket, 'maxTurns' | 'readOnly' | 'model' | 'deny'>, allowBash: readonly string[]): string[] {
+export function buildArgs(packet: Pick<WorkPacket, 'maxTurns' | 'readOnly' | 'model' | 'deny' | 'images'>, allowBash: readonly string[]): string[] {
 	const args = ['-p', '--output-format', 'stream-json', '--verbose', '--max-turns', String(packet.maxTurns), '--no-session-persistence', '--permission-prompts', 'none'];
+	if (packet.images?.length) args.push('--input-format', 'stream-json');
 	if (packet.model) args.push('--model', packet.model);
 	if (packet.readOnly) {
 		// Sem ferramenta de escrita na lista, o planner não tem como editar.
@@ -97,11 +98,23 @@ export function buildArgs(packet: Pick<WorkPacket, 'maxTurns' | 'readOnly' | 'mo
 	return args;
 }
 
+/** Uma mensagem multimodal pelo stdin; base64 nunca entra nos argumentos nem no prompt salvo. */
+export function buildInput(packet: Pick<WorkPacket, 'prompt' | 'images'>): string {
+	if (!packet.images?.length) return packet.prompt;
+	return JSON.stringify({
+		type: 'user', parent_tool_use_id: null,
+		message: { role: 'user', content: [
+			{ type: 'text', text: packet.prompt },
+			...packet.images.map(({ image }) => ({ type: 'image', source: { type: 'base64', media_type: image.mediaType, data: image.data } })),
+		] },
+	}) + '\n';
+}
+
 /** Todas as flags que o adapter usa, mais uma inexistente: se o erro citar só ela, as outras foram aceitas. */
 export function probeArgs(mode = 'acceptEdits'): string[] {
 	return [
 		'-p', '--output-format', 'stream-json', '--verbose', '--max-turns', '1', '--no-session-persistence', '--permission-prompts', 'none',
-		'--model', 'sonnet', '--permission-mode', mode, '--tools', 'Read', '--allowedTools', 'Read', '--disallowedTools', 'Bash(git *),Read(**/.env),Edit(**/.env)',
+		'--input-format', 'stream-json', '--model', 'sonnet', '--permission-mode', mode, '--tools', 'Read', '--allowedTools', 'Read', '--disallowedTools', 'Bash(git *),Read(**/.env),Edit(**/.env)',
 		PROBE_FLAG,
 	];
 }
@@ -277,7 +290,7 @@ export class ClaudeProvider implements Provider {
 		const progress = createProgress(packet, hooks);
 		const proc = await runFile(this.bin, buildArgs(packet, this.opts.allowBash), {
 			cwd: packet.cwd,
-			input: packet.prompt,
+			input: buildInput(packet),
 			timeoutMs: this.opts.timeoutMs,
 			env: this.env,
 			onStdoutLine: hooks?.progress ? (line) => claudeProgress(line, progress) : undefined,

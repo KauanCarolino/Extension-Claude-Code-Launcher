@@ -3,6 +3,7 @@
  * e lê os jobs de `.orquestra/jobs/`. Quem planeja, edita, commita, testa e abre o PR é sempre a CLI,
  * num processo separado: a extensão só envia o pedido e mostra o estado.
  */
+import { execFile, type ChildProcess } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { t } from './i18n';
@@ -133,6 +134,28 @@ export function locksOwnedBy(root: string, pid: number): string[] {
 	});
 }
 
+/** Tempo que a CLI tem para encerrar o modelo e o teste depois do SIGTERM, antes do SIGKILL. */
+export const STOP_GRACE_MS = 10_000;
+
+/**
+ * Mata a CLI. No Windows vai a árvore inteira; no resto, a CLI recebe SIGTERM e encerra o modelo e o teste ela mesma.
+ * Uma CLI que não sai no prazo leva SIGKILL: sem isso, a aba ficaria em "parando" para sempre. Os locks que ela
+ * deixar são apagados no fim da ação (ver `locksOwnedBy`).
+ */
+export function stopProcess(child: ChildProcess, graceMs = STOP_GRACE_MS, platform: string = process.platform): void {
+	if (!child.pid || child.exitCode !== null || child.signalCode !== null) { return; }
+	if (platform === 'win32') {
+		execFile('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true }, () => { /* já saiu */ });
+		return;
+	}
+	child.kill('SIGTERM');
+	const timer = setTimeout(() => {
+		if (child.exitCode === null && child.signalCode !== 'SIGKILL') { child.kill('SIGKILL'); }
+	}, graceMs);
+	timer.unref?.();
+	child.once('exit', () => clearTimeout(timer));
+}
+
 /** Id de job como a CLI cria (`20261126-a1b2c3`): nada que vire opção ou caminho. */
 export function validJobId(id: unknown): id is string {
 	return typeof id === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(id) && !id.startsWith('-');
@@ -254,7 +277,7 @@ function attachmentsView(raw: unknown): JobView['attachments'] {
 	if (!Array.isArray(raw)) { return []; }
 	return raw.slice(0, 20).map((value) => obj(value)).filter((a) => typeof a.path === 'string' && a.path)
 		.map((a) => {
-			const outside = typeof a.text === 'string';
+			const outside = typeof a.text === 'string' || !!a.image;
 			const file = (a.path as string).replace(/\\/g, '/');
 			return { name: (outside ? file.slice(file.lastIndexOf('/') + 1) : file).slice(0, 300), outside };
 		});
@@ -473,6 +496,42 @@ export function parseProviders(stdout: string): ProvidersView | undefined {
 			defaultProvider: str(raw.defaultProvider, 32),
 		};
 	} catch { return undefined; }
+}
+
+/** Um modelo do Codex para a lista das configurações: o id que vai para `--model` e o nome que a pessoa vê. */
+export interface CodexModelView { id: string; name: string; description?: string }
+
+/** Teto da lista: o Codex mostra uma dúzia; mais que isso não é a lista dele. */
+const MAX_CODEX_MODELS = 30;
+/** O mesmo formato de nome que a CLI aceita em `models` (orchestrator/src/project.ts). */
+const MODEL_NAME = /^[A-Za-z0-9][A-Za-z0-9._:/[\]-]{0,99}$/;
+
+/** Pasta do Codex, como o próprio CLI acha: `CODEX_HOME`, ou `~/.codex`. */
+export function codexHome(env: Record<string, string | undefined>, home: string): string {
+	const dir = env.CODEX_HOME?.trim();
+	return dir && path.isAbsolute(dir) ? dir : path.join(home, '.codex');
+}
+
+/**
+ * Modelos do `models_cache.json` que o Codex grava para a conta logada: só os que o seletor dele mostra
+ * (`visibility: "list"`), na ordem dele (`priority`). Arquivo ausente, ilegível ou de outro formato: lista vazia,
+ * e a aba volta ao campo de texto. Do arquivo só saem o id, o nome e a descrição; o resto fica onde está.
+ */
+export function parseCodexModels(text: string): CodexModelView[] {
+	let models: unknown;
+	try { models = obj(JSON.parse(text)).models; } catch { return []; }
+	if (!Array.isArray(models)) { return []; }
+	const seen = new Set<string>();
+	return models.map((value) => obj(value))
+		.filter((m): m is Record<string, unknown> & { slug: string } => m.visibility === 'list' && typeof m.slug === 'string' && MODEL_NAME.test(m.slug))
+		.map((m, index) => ({ m, order: optNum(m.priority) ?? Number.MAX_SAFE_INTEGER, index }))
+		.sort((a, b) => a.order - b.order || a.index - b.index)
+		.filter(({ m }) => !seen.has(m.slug) && !!seen.add(m.slug))
+		.slice(0, MAX_CODEX_MODELS)
+		.map(({ m }) => {
+			const description = str(m.description, 200)?.trim();
+			return { id: m.slug, name: str(m.display_name, 80)?.trim() || m.slug, ...(description ? { description } : {}) };
+		});
 }
 
 /** Última linha de erro da CLI (`orquestra: ...`), para a notificação. */

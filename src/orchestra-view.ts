@@ -1,14 +1,15 @@
-import { spawn, execFile, type ChildProcess } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import * as vscode from 'vscode';
 import { t } from './i18n';
 import { findExecutable } from './node-runtime';
 import {
-	actionArgs, atTurnCeiling, chatContext, cliError, jobActions, locksOwnedBy, otherProviderOf, parseProviders, projectTemplate, PROVIDERS, readJobs, repoRootOf, resolveCli, stopHint,
+	actionArgs, atTurnCeiling, chatContext, cliError, codexHome, parseCodexModels, jobActions, locksOwnedBy, otherProviderOf, parseProviders, projectTemplate, PROVIDERS, readJobs, repoRootOf, resolveCli, stopHint, stopProcess,
 	validJobId, validRequest, validStepId,
-	type CliCommand, type JobView, type OrchestraAction, type OrchestraProvider, type ProvidersView,
+	type CliCommand, type CodexModelView, type JobView, type OrchestraAction, type OrchestraProvider, type ProvidersView,
 } from './orchestra';
 
 /** Linhas do log ao vivo que a página mostra; o canal de saída guarda tudo. */
@@ -53,22 +54,16 @@ function contextName(root: string, file: string): { name: string; outside: boole
 	return { name: outside ? path.basename(file) : rel.split(path.sep).join('/'), outside };
 }
 
-/** Mata a CLI. No Windows vai a árvore inteira; no resto, a CLI recebe SIGTERM e encerra o modelo e o teste ela mesma. */
-function stopProcess(child: ChildProcess): void {
-	if (!child.pid || child.exitCode !== null) { return; }
-	if (process.platform === 'win32') {
-		execFile('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true }, () => { /* já saiu */ });
-	} else {
-		child.kill('SIGTERM');
-	}
-}
-
 /** Aba "Orquestrador" da view do launcher: pedido, plano, passos e PR, sempre pela CLI `orquestra`. */
 export class OrchestraController implements vscode.Disposable {
 	active = false;
 	private folderIndex = 0;
 	private jobs: JobView[] = [];
 	private providers: ProvidersView | undefined;
+	/** Modelos que o Codex lista para a conta (`~/.codex/models_cache.json`), para o seletor das configurações. */
+	private codexModels: CodexModelView[] = [];
+	/** Data de modificação do cache lido por último: sem mudança, ele não é lido de novo. */
+	private codexModelsMtime = -1;
 	private checkingProviders = false;
 	private cli: CliCommand | undefined;
 	private cliChecked = false;
@@ -84,6 +79,8 @@ export class OrchestraController implements vscode.Disposable {
 	private resumeTimer: NodeJS.Timeout | undefined;
 	/** Retomadas automáticas já tentadas, por job e horário: uma cota que não voltou não vira laço. */
 	private autoTried = new Set<string>();
+	/** Uma varredura da retomada automática por vez: ela lê os jobs de cada pasta antes de decidir. */
+	private autoResuming = false;
 	private watchers: vscode.Disposable[] = [];
 	private disposed = false;
 	private readonly output = vscode.window.createOutputChannel('Orquestra');
@@ -107,17 +104,30 @@ export class OrchestraController implements vscode.Disposable {
 
 	/**
 	 * Retoma sozinho um job parado por cota quando a hora que a mensagem de limite deu passou. Uma vez por job e
-	 * horário: se a cota ainda não voltou, a CLI grava o horário novo, e só ele agenda outra tentativa.
+	 * horário: se a cota ainda não voltou, a CLI grava o horário novo, e só ele agenda outra tentativa. Olha todas
+	 * as pastas do workspace, não só a escolhida na aba: um job de outra pasta também espera a cota.
 	 */
 	private async autoResume(now = Date.now()): Promise<void> {
-		if (this.disposed || this.running || !this.autoResumeOn()) { return; }
-		const job = this.jobs.find((j) => j.state === 'blocked_quota' && j.resumeAt
-			&& Date.parse(j.resumeAt) + AUTO_RESUME_GRACE_MS <= now && !this.autoTried.has(`${j.id}@${j.resumeAt}`));
-		if (!job?.resumeAt) { return; }
-		this.autoTried.add(`${job.id}@${job.resumeAt}`);
-		this.output.appendLine(t('[cota de volta: retomando {0} sozinho]', job.id));
-		void vscode.window.showInformationMessage(t('Orquestrador: a cota voltou; retomando a tarefa "{0}".', job.request.split('\n')[0].slice(0, 80)));
-		await this.run({ kind: 'resume', id: job.id, discard: false }, t('Retomando: a cota voltou…'));
+		if (this.disposed || this.running || this.autoResuming || !this.autoResumeOn()) { return; }
+		this.autoResuming = true;
+		try {
+			const due = (j: JobView) => j.state === 'blocked_quota' && !!j.resumeAt
+				&& Date.parse(j.resumeAt) + AUTO_RESUME_GRACE_MS <= now && !this.autoTried.has(`${j.id}@${j.resumeAt}`);
+			for (const folder of localFolders()) {
+				const jobs = folder.root === this.folder()?.root ? this.jobs : await readJobs(folder.root);
+				const job = jobs.find(due);
+				if (!job?.resumeAt) { continue; }
+				// A leitura acima é assíncrona: outra ação pode ter começado nesse meio tempo.
+				if (this.disposed || this.running) { return; }
+				this.autoTried.add(`${job.id}@${job.resumeAt}`);
+				this.output.appendLine(t('[cota de volta: retomando {0} sozinho]', job.id));
+				void vscode.window.showInformationMessage(t('Orquestrador: a cota voltou; retomando a tarefa "{0}".', job.request.split('\n')[0].slice(0, 80)));
+				await this.run({ kind: 'resume', id: job.id, discard: false }, t('Retomando: a cota voltou…'), undefined, folder);
+				return;
+			}
+		} finally {
+			this.autoResuming = false;
+		}
 	}
 
 	dispose(): void {
@@ -207,8 +217,7 @@ export class OrchestraController implements vscode.Disposable {
 	}
 
 	/** Uma ação longa por vez: o log vai para a aba e para o canal "Orquestra". Resolve quando a CLI sai. */
-	private async start(action: OrchestraAction, label: string, input?: string): Promise<Finished | undefined> {
-		const folder = this.folder();
+	private async start(action: OrchestraAction, label: string, input?: string, folder = this.folder()): Promise<Finished | undefined> {
 		const cli = await this.findCli();
 		if (this.running || !folder || !cli) { return undefined; }
 		const args = actionArgs(action);
@@ -271,10 +280,9 @@ export class OrchestraController implements vscode.Disposable {
 	 * Roda uma ação longa e, no fim, avisa o resultado com uma notificação: um job de vários minutos
 	 * termina enquanto a pessoa está em outra coisa. Erro da CLI já virou notificação de erro em `start`.
 	 */
-	private async run(action: OrchestraAction & { id: string }, label: string, input?: string): Promise<void> {
+	private async run(action: OrchestraAction & { id: string }, label: string, input?: string, folder = this.folder()): Promise<void> {
 		// A pasta da ação, não a escolhida no fim: as pastas do workspace podem mudar durante uma execução longa.
-		const folder = this.folder();
-		const finished = await this.start(action, label, input);
+		const finished = await this.start(action, label, input, folder);
 		if (!finished || finished.stopped || finished.error) { return; }
 		const jobs = folder ? await readJobs(folder.root) : [];
 		// A lista da aba é da pasta escolhida agora; a da ação só serve para achar o job do aviso.
@@ -324,12 +332,30 @@ export class OrchestraController implements vscode.Disposable {
 		}, delay);
 	}
 
+	/**
+	 * Relê a lista de modelos do Codex quando o cache dele mudou. O Codex renova esse arquivo sozinho; a extensão
+	 * só lê. Um arquivo enorme ali não é o cache dele.
+	 */
+	private async loadCodexModels(): Promise<void> {
+		const file = path.join(codexHome(process.env, os.homedir()), 'models_cache.json');
+		try {
+			const stat = await fs.promises.stat(file);
+			if (stat.mtimeMs === this.codexModelsMtime) { return; }
+			this.codexModelsMtime = stat.mtimeMs;
+			this.codexModels = stat.size > 8 * 1024 * 1024 ? [] : parseCodexModels(await fs.promises.readFile(file, 'utf8'));
+		} catch {
+			this.codexModelsMtime = -1;
+			this.codexModels = [];
+		}
+	}
+
 	/** Atualiza tudo. `providers` refaz a checagem dos CLIs (mais lenta). */
 	async refresh(providers = false): Promise<void> {
 		// Uma CLI que faltava pode ter aparecido (npm run compile, npm link): procura de novo.
 		if (!this.cli) { this.cliChecked = false; }
 		const folder = this.folder();
 		this.jobs = folder ? await readJobs(folder.root) : [];
+		await this.loadCodexModels();
 		await this.post();
 		if (providers || (!this.providers && !this.checkingProviders)) { void this.checkProviders(); }
 	}
@@ -377,6 +403,7 @@ export class OrchestraController implements vscode.Disposable {
 			lastError: this.lastError ?? null,
 			planOutcome: this.planOutcome ?? null,
 			contextFiles: folder ? this.contextFiles.map((file) => contextName(folder.root, file)) : [],
+			codexModels: this.codexModels,
 			autoResume: this.autoResumeOn(),
 			// A saída do teste só serve ao contexto do chat, montado aqui: não vai para a página.
 			jobs: this.jobs.map((job) => {
@@ -575,7 +602,7 @@ export class OrchestraController implements vscode.Disposable {
 		if (!input || typeof input !== 'object' || Array.isArray(input)) { throw new Error('Invalid project settings'); }
 		const models = input.models as Record<string, unknown>;
 		if (!models || typeof models !== 'object' || Array.isArray(models)) { throw new Error('Invalid models'); }
-		const routes = ['plan', 'cheap', 'full', 'repair'];
+		const routes = ['plan', 'cheap', 'full', 'repair', 'review'];
 		const modelName = /^[A-Za-z0-9][A-Za-z0-9._:/[\]-]{0,99}$/;
 		const chosen: Record<string, Record<string, string>> = {};
 		for (const provider of ['claude', 'codex']) {

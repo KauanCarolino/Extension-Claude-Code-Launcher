@@ -38,8 +38,8 @@ export const DEFAULT_PROJECT: ProjectConfig = {
 	worktree: false,
 };
 
-/** Caminhos que aceitam um modelo próprio em `models`. */
-export const MODEL_PATHS: readonly RoutePath[] = ['plan', 'cheap', 'full', 'repair'];
+/** Caminhos que aceitam um modelo próprio em `models`. Sem `review`, a revisão usa o modelo de `plan`. */
+export const MODEL_PATHS: readonly RoutePath[] = ['plan', 'cheap', 'full', 'repair', 'review'];
 
 /** Nome de modelo como os CLIs aceitam (`sonnet`, `claude-opus-5-5`, `gpt-5-codex`, `opus[1m]`). Nunca começa com `-`. */
 const MODEL_NAME = /^[A-Za-z0-9][A-Za-z0-9._:/[\]-]{0,99}$/;

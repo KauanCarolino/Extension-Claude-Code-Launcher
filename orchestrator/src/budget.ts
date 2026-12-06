@@ -144,7 +144,8 @@ function renderReview(input: PacketInput, diff: string | undefined): string {
 function renderPlan(input: PacketInput): string {
 	const parts = [...plannerRules(input), '', `Request: ${input.request ?? input.goal}`];
 	const p = input.planning;
-	const repo = (p?.attachments ?? []).filter((a) => a.text === undefined);
+	const repo = (p?.attachments ?? []).filter((a) => a.text === undefined && !a.image);
+	const images = (p?.attachments ?? []).filter((a) => a.image);
 	const outside = (p?.attachments ?? []).filter((a) => a.text !== undefined);
 	if (repo.length) {
 		parts.push('', 'The person attached these repository files as context. Read them before planning, and list each one in the context of the steps that need it:', ...repo.map((a) => `- ${a.path}`));
@@ -155,6 +156,9 @@ function renderPlan(input: PacketInput): string {
 			const name = attachmentName(a);
 			parts.push('', `----- ${name} -----`, (a.text ?? '').replace(/\s+$/, ''), `----- end of ${name} -----`);
 		}
+	}
+	if (images.length) {
+		parts.push('', 'The person attached these images as visual context (in the same order as the image inputs below). Inspect them before planning. Workers do not receive these external images: describe every visual requirement they need in doneWhen; do not put external image paths in files or context.', ...images.map((a) => `- ${attachmentName(a)}`));
 	}
 	if (p?.previousPlan) {
 		parts.push('', 'Your previous plan, which the person asked to change:', `Goal: ${p.previousPlan.goal}`);
@@ -243,6 +247,9 @@ export function buildPacket(input: PacketInput): WorkPacket {
 
 	return {
 		jobId: input.jobId,
+		...(input.kind === 'plan' && input.planning?.attachments?.some((a) => a.image) ? {
+			images: input.planning.attachments.filter((a) => a.image).map((a) => ({ name: attachmentName(a), image: a.image! })),
+		} : {}),
 		kind: input.kind,
 		cwd: input.cwd,
 		path: input.path,

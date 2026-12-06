@@ -13,7 +13,7 @@ if (args.includes('--version')) {
 	process.exit(0);
 }
 
-const WITH_VALUE = new Set(['--output-format', '--max-turns', '--permission-prompts', '--permission-mode', '--tools', '--allowedTools', '--disallowedTools', '--model']);
+const WITH_VALUE = new Set(['--input-format', '--output-format', '--max-turns', '--permission-prompts', '--permission-mode', '--tools', '--allowedTools', '--disallowedTools', '--model']);
 const BOOL = new Set(['-p', '--no-session-persistence', '--verbose']);
 const opts = {};
 for (let i = 0; i < args.length; i++) {

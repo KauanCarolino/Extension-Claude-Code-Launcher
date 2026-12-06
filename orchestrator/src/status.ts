@@ -21,7 +21,7 @@ function mark(step: Step): string {
 /** Arquivos de contexto do pedido; o de fora do repositório leva o nome e a marca. */
 function contextLine(job: Job): string | undefined {
 	if (!job.attachments?.length) return undefined;
-	return job.attachments.map((a) => (a.text === undefined ? a.path : `${attachmentName(a)} (outside the repository)`)).join(', ');
+	return job.attachments.map((a) => (a.text === undefined && !a.image ? a.path : `${attachmentName(a)} (outside the repository)`)).join(', ');
 }
 
 function testLine(t: TestRecord): string {

@@ -4,6 +4,8 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { test } from 'node:test';
 import { parseReviewReply } from '../src/plan';
+import { parseProject } from '../src/project';
+import type { ProjectConfig } from '../src/types';
 import { prBody } from '../src/pr';
 import type { Publisher } from '../src/pr';
 import { FakeProvider, type FakeScript } from '../src/providers/fake';
@@ -80,6 +82,19 @@ test('review: problems that remain hold the pull request back until the person d
 	assert.match(job.prError ?? '', /the review found problems/);
 	assert.match(formatStatus(job, new Date()), /Review: {2}codex found problems:\n {2}- b\.txt is missing the footer/);
 	assert.match(prBody(job), /codex found problems that were left for the person to judge:\n\n- b\.txt is missing/);
+});
+
+test('review: models.<cli>.review picks the reviewer model, and without it the plan model reviews', async () => {
+	const reviewModel = async (models: ProjectConfig['models']) => {
+		const pairOf = pair(() => ({ output: APPROVED }));
+		const ctx = context(makeRepo(), [pairOf.claude, pairOf.codex], project(['a.txt=A'], { review: true, models }));
+		const job = await runJob(ctx, await createJob(ctx, 'write a'));
+		assert.equal(job.state, 'passed', job.reason);
+		return pairOf.codex.calls.find((c) => c.kind === 'review')?.model;
+	};
+	assert.equal(parseProject({ models: { codex: { review: 'gpt-5' } } }).models.codex?.review, 'gpt-5');
+	assert.equal(await reviewModel({ codex: { plan: 'gpt-5-plan', review: 'gpt-5-review' } }), 'gpt-5-review');
+	assert.equal(await reviewModel({ codex: { plan: 'gpt-5-plan' } }), 'gpt-5-plan');
 });
 
 test('review: no other model, quota or a bad reply never stop the job', async () => {

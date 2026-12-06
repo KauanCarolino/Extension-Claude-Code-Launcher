@@ -125,12 +125,14 @@ export interface DialogEntry {
 }
 
 /**
- * Arquivo que a pessoa anexou ao pedido. Sem `text`: caminho relativo à raiz do repositório, que o planner lê.
- * Com `text`: arquivo de fora do repositório (`path` absoluto), lido quando foi anexado e enviado ao planner.
+ * Arquivo anexado ao pedido. Sem `text` ou `image`: caminho relativo ao repositório, que o planner lê.
+ * Com `text` ou `image`: arquivo externo capturado ao anexar e enviado ao planner.
  */
 export interface Attachment {
 	path: string;
 	text?: string;
+	/** Imagem externa capturada ao anexar; não depende do arquivo original ao retomar. */
+	image?: { mediaType: 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp'; data: string };
 }
 
 export interface Job {
@@ -231,6 +233,8 @@ export interface ReviewRecord {
 
 /** O que atravessa para o modelo. O repositório inteiro e a sessão do outro modelo ficam de fora. */
 export interface WorkPacket {
+	/** Imagens enviadas como conteúdo visual, separadas do prompt de texto. */
+	images?: Array<{ name: string; image: NonNullable<Attachment['image']> }>;
 	jobId: string;
 	kind: PacketKind;
 	cwd: string;

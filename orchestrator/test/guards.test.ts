@@ -752,14 +752,15 @@ test('a lock whose pid now belongs to another program is taken over; the reason 
 
 	const plan = planJson([step('1', ['a.txt'])]);
 	let n = 0;
-	const claude = new FakeProvider({ id: 'claude', script: (p) => (p.kind === 'plan' ? { output: plan } : ++n <= 2 ? { files: { 'a.txt': 'A', 'b.txt': 'x' } } : { files: { 'a.txt': 'A' } }) });
+	// Só um arquivo fora do passo: ele volta ao que era e não sobra nada, então a tentativa falha com `outside_files`.
+	const claude = new FakeProvider({ id: 'claude', script: (p) => (p.kind === 'plan' ? { output: plan } : ++n <= 2 ? { files: { 'b.txt': 'x' } } : { files: { 'a.txt': 'A' } }) });
 	const ctx = context(cwd, [claude], project(['a.txt=A'], { baselineTest: false }));
 	const stopped = await runJob(ctx, await createJob(ctx, 'x'));
 	assert.equal(stopped.reasonCode, 'outside_files');
 	const job = await resumeJob(ctx, stopped.id);
 	assert.equal(job.state, 'passed', job.reason);
 	const third = claude.calls.filter((c) => c.kind === 'step')[2];
-	assert.match(third.prompt, /Previous attempt failed: changed files outside the step: b\.txt/);
+	assert.match(third.prompt, /Previous attempt failed: changed only files outside the step: b\.txt/);
 });
 
 test('a short check that undoes the change is no change, not a crash on an empty commit', async () => {

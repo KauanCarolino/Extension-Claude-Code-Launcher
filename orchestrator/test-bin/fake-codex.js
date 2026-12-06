@@ -28,7 +28,7 @@ if (args[0] !== 'exec') {
 	process.exit(2);
 }
 
-const WITH_VALUE = new Set(['--color', '--sandbox', '-c', '--model']);
+const WITH_VALUE = new Set(['--image', '--color', '--sandbox', '-c', '--model']);
 const BOOL = new Set(['--json', '--ephemeral', '--approve-for-me']);
 const opts = {};
 let prompt;
@@ -53,10 +53,11 @@ if (opts['--approve-for-me'] && opts['--sandbox']) {
 }
 
 const input = prompt === '-' ? fs.readFileSync(0, 'utf8') : '';
+const images = args.flatMap((arg, i) => arg === '--image' ? [{ path: args[i + 1], data: fs.readFileSync(args[i + 1]).toString('base64') }] : []);
 if (env.FAKE_CODEX_LOG) {
 	fs.appendFileSync(
 		env.FAKE_CODEX_LOG,
-		`${JSON.stringify({ args, prompt: input, cwd: process.cwd(), apiKey: Boolean(env.OPENAI_API_KEY || env.CODEX_API_KEY) })}\n`,
+		`${JSON.stringify({ args, prompt: input, images, cwd: process.cwd(), apiKey: Boolean(env.OPENAI_API_KEY || env.CODEX_API_KEY) })}\n`,
 	);
 }
 

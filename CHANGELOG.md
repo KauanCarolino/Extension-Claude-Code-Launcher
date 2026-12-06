@@ -6,6 +6,7 @@ The project follows [Semantic Versioning](https://semver.org/) from 1.0.0 on. [V
 
 ### Added
 
+- **Orchestrator: external images.** Attach PNG, JPEG, GIF or WebP images directly from outside the repository. The planner receives visual input through Claude or Codex, and the job keeps a snapshot for resume and replan (5 MB per image, 20 MB total).
 - **Orchestrator: context files.** **Attach files** in the request form of the Orchestrator tab (and `--context <file>` in the CLI, for `plan`, `run` and `replan`) sends specs, examples or notes along with the request. A file of the repository goes by its path: the planner reads it and hands it to the steps that need it. A text file from outside the repository goes in full to the planner (up to 60,000 characters). The job card lists the attached files.
 - **Orchestrator: the quota handover keeps the work in progress.** When a model hits its quota in the middle of a step or a repair, the other model gets the uncommitted edits and a note to finish them, instead of starting over from a clean tree. It works both ways, Claude to Codex and Codex to Claude. The plan and the committed steps already carried over; the conversation of the model does not.
 - **Orchestrator: resume when the quota comes back.** When the limit message says when the quota resets, the job keeps that time and the card shows it. With the new setting `claudeCodeLauncher.orchestrator.autoResume` (on by default) the tab resumes the job at that time, while VS Code is open. In the terminal, `orquestra resume <id> --wait` waits for it.
@@ -17,6 +18,13 @@ The project follows [Semantic Versioning](https://semver.org/) from 1.0.0 on. [V
 - **Orchestrator: a step is fixed in place instead of redone.** When the short check fails, or the model runs out of turns after it already edited files, the same model gets one more call with the uncommitted edits and what is missing, and finishes them instead of starting over. Only if that call fails too are the changes discarded (with a copy, as before) and the step retried.
 - **Orchestrator: files outside a step are reverted, not the whole step.** The orchestrator puts those files back the way they were (a copy goes to `.orquestra/jobs/<id>.runs/`) and keeps the rest of the step's work. The step only fails when nothing is left after that.
 - **Orchestrator: turn caps.** The short path now starts at 6 turns instead of 4. The cap of each path also learns from the turns that real Claude steps took (the 90th percentile, after 8 steps, never lower than the fixed cap), saved in `~/.orquestra/calibration.json`.
+
+### Fixed
+
+- **Orchestrator: a model for the review.** `models.<cli>.review` in `.orquestra/project.json` (and **Review** in the models of the orchestrator settings) now picks the reviewer's model. Before, the CLI refused that key and the review always ran on the `plan` model, which is still the fallback.
+- **Orchestrator: Stop no longer hangs.** On macOS and Linux, a CLI still running 10 seconds after **Stop** gets SIGKILL, so the tab no longer stays on "stopping" for good.
+- **Orchestrator: a list of Codex models.** In the orchestrator settings, each Codex stage is now a list of the models the Codex CLI shows for your account (read from its cache, `~/.codex/models_cache.json`), plus **Other model…** for a name typed by hand. Before, it was only a text box. Without that cache, it still is.
+- **Orchestrator: resume when the quota comes back, in every folder.** With several folders in the workspace, a job paused by quota is resumed on its own in any of them, not only in the folder chosen in the tab.
 
 ## 1.4.0 — 2026-12-03
 
