@@ -26,8 +26,6 @@
 	const replanOpen = new Set();
 	/** Estado do último desenho completo, sem o log: igual a ele, só o log muda e as caixas de texto ficam intactas. */
 	let lastStructure = null;
-	let announcements = null;
-	let lastAnnouncement = null;
 
 	function structureKey(state) {
 		if (!state) { return null; }
@@ -129,19 +127,6 @@
 		const wrap = el('div', 'oq');
 		host.append(wrap);
 		if (!state) { wrap.append(el('div', 'sk-empty', t('Carregando…'))); return; }
-		// Esta região só muda com o resumo das tarefas, nunca com linhas de log.
-		if (!announcements) {
-			announcements = el('div', 'oq-announcements');
-			announcements.setAttribute('role', 'status');
-			announcements.setAttribute('aria-live', 'polite');
-			announcements.setAttribute('aria-atomic', 'true');
-		}
-		wrap.append(announcements);
-		const announcement = (state.running ? (state.running.stopping ? t('Parando…') : state.running.label) + '. ' : '') + state.jobs.map((job) => [job.request.split('\n')[0], ...jobProgress(job, state),
-			job.hint || job.reason || '', job.lastTest ? testText(job.lastTest) : '',
-			job.planConfirmed ? reviewStatus(job) : '', job.resumeAt ? resumeText(job.resumeAt, state.autoResume !== false) : '',
-			job.review && job.review.current ? job.review.problems.join('; ') : '', job.prError || ''].filter(Boolean).join('. ')).join('\n');
-		if (announcement !== lastAnnouncement) { announcements.textContent = announcement; lastAnnouncement = announcement; }
 		const wait = pending();
 		const before = JSON.stringify(wait);
 		// Resposta do último "Planejar": com job criado, o pedido sai da caixa; sem job, ele fica para tentar de novo.
@@ -198,20 +183,9 @@
 		nav.append(tasksButton, configButton);
 		wrap.append(nav, tasks, config);
 		select(memo.get('showConfig') === true);
-		const intro = el('header', 'oq-intro');
-		intro.append(el('h2', 'oq-title', t('Tarefas')),
-			el('p', 'oq-tip', t('Descreva uma mudança e acompanhe do plano ao resultado.')));
-		tasks.append(intro);
 		if (!state.hasFolder) {
 			tasks.append(emptyState('folder', t('Abra uma pasta'), t('O orquestrador trabalha num repositório git aberto no editor.')));
 			return;
-		}
-		if (!state.hasProject && !state.jobs.length && state.project) {
-			const notice = el('aside', 'oq-setup-notice');
-			notice.dataset.focusKey = 'oq-setup-notice';
-			notice.append(el('span', null, t('Você pode começar com os padrões: teste {0}; branch base {1}.', configTestText(state.project.test), String(state.project.baseBranch ?? 'main'))),
-				btn('btn-secondary btn-sm', 'gear', t('Revisar configurações'), () => select(true)));
-			tasks.append(notice);
 		}
 		if (!state.cli.found) {
 			const box = emptyState('rocket', t('CLI orquestra não encontrada'),
@@ -245,10 +219,6 @@
 	/** O mesmo formato que a CLI aceita em `models` (orchestrator/src/project.ts). */
 	const MODEL_NAME = /^[A-Za-z0-9][A-Za-z0-9._:/[\]-]{0,99}$/;
 	const MAX_TIMEOUT_SEC = 86400;
-	const LANGUAGE_NAME = /^[\p{L}\p{N}][\p{L}\p{N} ()._-]{1,39}$/u;
-	function configTestText(value) {
-		return Array.isArray(value) ? value.map((arg) => /^[A-Za-z0-9_./:-]+$/.test(arg) ? arg : "'" + arg.replace(/'/g, "'\"'\"'") + "'").join(' ') : String(value ?? 'npm test');
-	}
 	/** Aba de modelos aberta nas configurações; vazia segue o provedor padrão. */
 	let modelTab = '';
 
@@ -258,7 +228,6 @@
 		const routes = (models) => Object.fromEntries(MODEL_ROUTES.map(([key]) => [key, String((models && models[key]) || '').trim()]));
 		return {
 			claude: routes(s.claude), codex: routes(s.codex),
-			test: configTestText(s.test), baseBranch: String(s.baseBranch ?? 'main'), language: String(s.language ?? '').trim(),
 			defaultProvider: s.defaultProvider === 'codex' ? 'codex' : 'claude',
 			modelTimeoutSec: String(s.modelTimeoutSec ?? 1800).trim(),
 			maxRepairCycles: String(s.maxRepairCycles ?? 2).trim(),
@@ -269,20 +238,15 @@
 
 	function projectValues(project) {
 		const models = project.models && typeof project.models === 'object' ? project.models : {};
-		return formValues({ test: project.test, baseBranch: project.baseBranch, language: project.language, claude: models.claude, codex: models.codex, defaultProvider: project.defaultProvider,
+		return formValues({ claude: models.claude, codex: models.codex, defaultProvider: project.defaultProvider,
 			modelTimeoutSec: project.modelTimeoutSec, maxRepairCycles: project.maxRepairCycles, review: project.review, worktree: project.worktree });
 	}
 
 	function sameValues(a, b) { return JSON.stringify(formValues(a)) === JSON.stringify(formValues(b)); }
 
 	/** Erros por campo (`modelTimeoutSec`, `codex:plan`…), com as mesmas regras da extensão e da CLI. */
-	function fieldErrors(values, current) {
+	function fieldErrors(values) {
 		const errors = {};
-		if (!values.test.trim()) { errors.test = t('Informe o comando que verifica o projeto.'); }
-		if (!values.baseBranch.trim()) { errors.baseBranch = t('Informe a branch de onde as tarefas devem partir.'); }
-		if ((values.language || (current && current.language)) && !LANGUAGE_NAME.test(values.language)) {
-			errors.language = t('Informe um idioma de 2 a 40 caracteres, como Português ou English.');
-		}
 		const timeout = String(values.modelTimeoutSec).trim();
 		if (!/^\d+$/.test(timeout) || Number(timeout) < 1 || Number(timeout) > MAX_TIMEOUT_SEC) {
 			errors.modelTimeoutSec = t('Use um número inteiro de 1 a {0}.', String(MAX_TIMEOUT_SEC));
@@ -299,12 +263,15 @@
 	function configuration(state, send, busy) {
 		const panel = el('div', 'oq oq-settings');
 		const project = el('section', 'oq-form oq-settings-section');
-		project.append(el('h3', 'oq-questions-title', t('Configuração inicial')));
+		project.append(el('h3', 'oq-questions-title', t('Projeto')));
 		if (state.hasFolder) {
 			if (state.projectError) { project.append(el('p', 'oq-error', state.projectError)); }
 			if (state.project) { project.append(projectSettings(state, send, busy, redraw)); }
 			const file = el('div', 'oq-config-group');
-			file.append(el('p', 'oq-tip', t('Permissões, preparo e pull request também podem ser ajustados no JSON do projeto.')));
+			if (!state.hasProject) {
+				file.append(el('p', 'oq-tip', t('Sem .orquestra/project.json: o teste usado é npm test, na branch base main.')));
+			}
+			file.append(el('p', 'oq-tip', t('Testes, branch base, permissões e pull request ficam no arquivo do projeto.')));
 			const actions = el('div', 'oq-form-actions');
 			const label = state.hasProject ? t('Abrir configuração do projeto') : t('Criar configuração do projeto');
 			actions.append(btn('btn-secondary btn-sm', 'file-code', label, () => send('orchestra.createProject'), busy));
@@ -343,10 +310,10 @@
 		const otherRoutes = () => { const list = memo.get(otherKey); return Array.isArray(list) ? list : []; };
 		const current = projectValues(state.project);
 		const saving = memo.get(savingKey);
-		if (saving && state.hasProject && !state.projectError && sameValues(saving, current)) {
+		if (saving && sameValues(saving, current)) {
 			// O arquivo voltou com o que foi enviado: a gravação deu certo.
 			memo.set(savingKey, undefined);
-			memo.set(savedKey, { at: Date.now(), values: saving });
+			memo.set(savedKey, Date.now());
 		}
 		/** @type {any} */
 		let saved = memo.get(draftKey);
@@ -354,11 +321,10 @@
 		if (saved && (typeof saved !== 'object' || typeof saved.claude !== 'object' || typeof saved.codex !== 'object' || sameValues(saved, current))) {
 			memo.set(draftKey, undefined); saved = undefined;
 		}
-		const values = saved ? formValues({ ...current, ...saved }) : formValues(current);
-		const confirmation = memo.get(savedKey);
-		const justSaved = confirmation && Date.now() - confirmation.at < 60000 && state.hasProject
-			&& !state.projectError && sameValues(confirmation.values, current);
-		if (confirmation && !justSaved) { memo.set(savedKey, undefined); }
+		const values = saved ? formValues(saved) : formValues(current);
+		const savedAt = Number(memo.get(savedKey)) || 0;
+		const justSaved = Date.now() - savedAt < 60000;
+		if (savedAt && !justSaved) { memo.set(savedKey, undefined); }
 		if (!PROVIDER_IDS.includes(modelTab)) { modelTab = values.defaultProvider; }
 
 		/** @type {Array<{ id: string, name: string, description?: string }>} */
@@ -381,24 +347,6 @@
 			refresh();
 		}
 
-		if (!state.hasProject) {
-			box.append(el('p', 'oq-tip', t('Estes são os padrões efetivos. Salvar alterações cria .orquestra/project.json. Você pode continuar com os padrões.')));
-		}
-		for (const [key, label, hint] of [
-			['test', t('Comando de teste'), t('Comando que verifica se a mudança funciona, como npm test.')],
-			['baseBranch', t('Branch base'), t('Branch de onde as novas tarefas devem partir, como main.')],
-			['language', t('Idioma do planejamento'), t('Use Português, English ou outro idioma. Vazio mantém a escolha automática quando não há idioma configurado.')],
-		]) {
-			const row = el('label', 'oq-config-field');
-			const input = el('input', 'oq-request oq-config-input');
-			input.type = 'text'; input.value = values[key]; input.disabled = busy;
-			input.dataset.focusKey = 'oq-' + key;
-			input.spellcheck = false;
-			input.addEventListener('input', () => { values[key] = input.value; changed(); });
-			row.append(el('span', 'oq-questions-title', label), el('span', 'oq-tip', hint), input, errorFor(key, input));
-			box.append(row);
-		}
-
 		// Provedor primeiro: ele decide quais modelos a pessoa está vendo logo abaixo.
 		const providerRow = el('label', 'oq-config-field');
 		providerRow.append(el('span', 'oq-questions-title', t('Provedor padrão')),
@@ -419,12 +367,6 @@
 		providerRow.append(providerSelect);
 		box.append(providerRow);
 
-		const advanced = el('details', 'oq-advanced');
-		advanced.dataset.focusKey = 'oq-advanced';
-		advanced.open = memo.get('projectAdvanced:' + state.folderIndex) === true;
-		advanced.addEventListener('toggle', () => memo.set('projectAdvanced:' + state.folderIndex, advanced.open));
-		advanced.append(el('summary', 'oq-questions-title', t('Avançado')));
-		box.append(advanced);
 		const models = el('div', 'oq-config-group');
 		models.append(el('span', 'oq-questions-title', t('Modelos por etapa')),
 			el('p', 'oq-tip', t('Cada provedor tem os seus. Etapa sem modelo usa o padrão da CLI do provedor.')));
@@ -503,7 +445,7 @@
 			groups.codex.append(codexRow);
 		}
 		for (const id of PROVIDER_IDS) { models.append(groups[id]); }
-		advanced.append(models);
+		box.append(models);
 		function showTab(id) {
 			modelTab = id;
 			for (const other of PROVIDER_IDS) {
@@ -544,7 +486,7 @@
 		repairRow.append(repairSelect);
 		limits.append(repairRow);
 		const toggles = [
-			['review', t('Revisão cruzada'), t('Depois do teste verde, outro modelo revisa o branch. Isso usa chamadas adicionais e pode aumentar o custo. Problemas encontrados podem gerar reparos antes do PR.')],
+			['review', t('Revisão cruzada'), t('Depois do teste verde, o outro modelo revisa o branch. Os problemas que ele achar viram um reparo; se sobrarem, o PR espera você.')],
 			['worktree', t('Uma worktree por tarefa'), t('A tarefa roda numa pasta própria, fora da sua árvore: você continua trabalhando enquanto ela roda. Projetos com dependências precisam de "setup" (ex.: npm ci) no arquivo do projeto.')],
 		];
 		for (const [key, label, hint] of toggles) {
@@ -558,18 +500,14 @@
 			row.append(check, el('span', null, label));
 			limits.append(row, el('span', 'oq-tip', hint));
 		}
-		advanced.append(limits);
+		box.append(limits);
 
 		const actions = el('div', 'oq-form-actions oq-settings-actions');
 		const save = btn('btn-primary btn-sm', 'save', t('Salvar configurações'), () => {
-			if (Object.keys(fieldErrors(values, current)).length || sameValues(values, current)) { return; }
+			if (Object.keys(fieldErrors(values)).length || sameValues(values, current)) { return; }
 			const clean = formValues(values);
 			const routes = (id) => Object.fromEntries(MODEL_ROUTES.map(([key]) => [key, clean[id][key]]));
-			const essentials = {};
-			for (const key of ['test', 'baseBranch', 'language']) {
-				if (clean[key] !== current[key]) { essentials[key] = clean[key]; }
-			}
-			send('orchestra.saveProject', { text: JSON.stringify({ ...essentials, models: { claude: routes('claude'), codex: routes('codex') },
+			send('orchestra.saveProject', { text: JSON.stringify({ models: { claude: routes('claude'), codex: routes('codex') },
 				defaultProvider: clean.defaultProvider, modelTimeoutSec: Number(clean.modelTimeoutSec), maxRepairCycles: Number(clean.maxRepairCycles),
 				review: clean.review === 'true', worktree: clean.worktree === 'true' }) });
 			memo.set(draftKey, values);
@@ -589,7 +527,7 @@
 		box.append(actions);
 
 		function refresh() {
-			const errors = fieldErrors(values, current);
+			const errors = fieldErrors(values);
 			for (const [key, node] of errorNodes) {
 				const message = errors[key] || '';
 				node.textContent = message;
@@ -633,17 +571,16 @@
 
 	function providerBar(state, send) {
 		const bar = el('div', 'oq-providers');
-		for (const [id, name] of [['claude', 'Claude'], ['codex', 'Codex'], ['gh', 'GitHub']]) {
-			const status = state.providers && (id === 'gh' ? state.providers.gh : state.providers.providers.find((p) => p.id === id));
-			const known = status && typeof status.ok === 'boolean';
-			const text = known ? (status.ok ? t('Disponível') : t('Indisponível')) : (state.checkingProviders ? t('Em verificação') : t('Ainda não conferido'));
-			const chip = el('details', 'oq-chip' + (known ? (status.ok ? ' ok' : ' off') : ''));
-			const summary = el('summary', null, (known ? (status.ok ? '✓ ' : '✕ ') : '? ') + name + ': ' + text);
-			summary.dataset.focusKey = 'oq-status-' + id;
-			chip.append(summary, el('p', 'oq-provider-reason', known ? (status.reason || (status.ok ? t('Pronto') : t('Motivo não informado.'))) : t('Use Conferir de novo para consultar a disponibilidade.')));
+		const items = state.providers ? [...state.providers.providers, { id: 'gh', ...state.providers.gh }] : [];
+		if (!state.providers) {
+			bar.append(el('span', 'muted', state.checkingProviders ? t('Conferindo claude, codex e gh…') : t('Modelos ainda não conferidos.')));
+		}
+		for (const p of items) {
+			const chip = el('span', 'oq-chip' + (p.ok ? ' ok' : ' off'));
+			chip.append(el('span', 'oq-dot'), el('span', null, p.id));
+			chip.title = p.ok ? (p.id === 'gh' ? t('Pronto para abrir PRs') : t('Pronto')) : (p.reason || t('Indisponível'));
 			bar.append(chip);
 		}
-		bar.append(el('p', 'oq-provider-help', t('Basta Claude ou Codex disponível para tarefas locais. GitHub é opcional e necessário apenas para abrir PRs.')));
 		const refresh = iconBtn(state.checkingProviders ? 'loading' : 'refresh', t('Conferir de novo'), () => send('orchestra.refresh', { key: 'providers' }), state.checkingProviders);
 		if (state.checkingProviders) { refresh.querySelector('.codicon')?.classList.add('codicon-modifier-spin'); }
 		bar.append(refresh);
@@ -656,11 +593,6 @@
 		return words > 0 && words < 5;
 	}
 
-	function unavailableForPlan(state) {
-		const effective = provider || state.project?.defaultProvider || state.providers?.defaultProvider || 'claude';
-		return state.providers && !state.providers.providers.find((p) => p.id === effective && p.ok) ? effective : null;
-	}
-
 	function requestForm(state, send, busy) {
 		const form = el('div', 'oq-form oq-composer');
 		const area = /** @type {HTMLTextAreaElement} */ (el('textarea', 'oq-request'));
@@ -669,58 +601,27 @@
 		area.maxLength = MAX_REQUEST;
 		area.rows = 4;
 		area.dataset.focusKey = 'oq-request';
-		area.id = 'oq-request';
-		const requestLabel = el('label', 'oq-questions-title', t('Pedido para o orquestrador'));
-		requestLabel.setAttribute('for', area.id);
-		area.setAttribute('aria-describedby', 'oq-request-note');
+		area.setAttribute('aria-label', t('Pedido para o orquestrador'));
 		const tip = el('p', 'oq-tip', t('Pedidos curtos viram planos genéricos. Diga quais arquivos mexer ou que resultado espera; se faltar algo, o planner pergunta.'));
 		tip.hidden = !vague(area.value);
 		const submit = () => {
 			const text = draftOf('draft');
-			if (busy || unavailableForPlan(state) || !text.trim()) { return; }
+			if (busy || !text.trim()) { return; }
 			// O pedido fica na caixa até a extensão dizer que um job nasceu dele.
 			const wait = pending();
 			wait.plan = { seq: state.planOutcome ? state.planOutcome.seq : 0, text };
 			setPending(wait);
 			send('orchestra.plan', { text, key: provider || undefined });
 		};
-		const exampleButtons = [];
-		function updateDraft() {
+		area.addEventListener('input', () => {
 			setDraft('draft', area.value);
-			plan.disabled = busy || !!unavailableForPlan(state) || !area.value.trim();
+			plan.disabled = busy || !area.value.trim();
 			tip.hidden = !vague(area.value);
-			for (const button of exampleButtons) { button.disabled = busy || area.value.length > 0; }
-		}
-		area.addEventListener('input', updateDraft);
+		});
 		area.addEventListener('keydown', (event) => {
 			if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) { event.preventDefault(); submit(); }
 		});
-		form.append(requestLabel, area, tip);
-		if (!state.jobs.length) {
-			const guide = el('section', 'oq-onboarding');
-			guide.append(el('h3', 'oq-questions-title', t('Sua primeira tarefa')),
-				el('p', 'oq-workflow', t('Descrever → Revisar plano → Executar → Conferir resultado')),
-				el('p', 'oq-tip', t('Comece com um exemplo ou escreva seu pedido. Os exemplos só preenchem o campo vazio; nada é enviado.')));
-			const examples = el('div', 'oq-examples');
-			for (const text of [
-				t('Corrija a soma em math.js e confira o resultado com os testes existentes.'),
-				t('Atualize o README com instruções para instalar e executar o projeto.'),
-				t('Melhore as mensagens de erro do formulário de login e explique como verificar.'),
-			]) {
-				const example = btn('btn-secondary oq-example', null, text, () => {
-					if (busy || area.value.length || draftOf('draft').length) { return; }
-					area.value = text;
-					updateDraft();
-					area.focus();
-				}, busy || area.value.length > 0);
-				example.dataset.focusKey = 'oq-example-' + exampleButtons.length;
-				exampleButtons.push(example);
-				examples.append(example);
-			}
-			guide.append(examples);
-			form.append(guide);
-		}
-		form.append(contextBox(state, send));
+		form.append(area, tip, contextBox(state, send));
 
 		const options = el('div', 'oq-options');
 		const label = el('label', 'oq-field');
@@ -728,43 +629,23 @@
 		const select = /** @type {HTMLSelectElement} */ (el('select', 'oq-select'));
 		select.setAttribute('aria-label', t('Modelo da tarefa'));
 		label.title = t('O modelo planeja e executa os passos. Se ele bater na cota, o outro assume.');
-		const def = state.project?.defaultProvider || state.providers?.defaultProvider || 'claude';
+		const def = state.providers && state.providers.defaultProvider;
 		for (const [value, name] of [['', def ? t('Padrão ({0})', def) : t('Modelo padrão')], ['claude', 'Claude'], ['codex', 'Codex']]) {
 			const option = el('option', null, name);
 			option.value = value;
 			option.selected = value === provider;
 			select.append(option);
 		}
-		select.dataset.focusKey = 'oq-task-provider';
-		select.value = provider;
-		select.addEventListener('change', () => {
-			provider = select.value;
-			updateAvailability();
-		});
+		select.addEventListener('change', () => { provider = select.value; });
 		label.append(select);
 		options.append(label);
 		form.append(options);
 
 		const actions = el('div', 'oq-form-actions');
-		const plan = btn('btn-primary', 'sparkle', t('Gerar plano'), submit, busy || !!unavailableForPlan(state) || !area.value.trim());
+		const plan = btn('btn-primary', 'sparkle', t('Planejar'), submit, busy || !area.value.trim());
 		plan.title = 'Ctrl+Enter';
-		const note = el('span', 'oq-note', t('Nada é editado antes de você confirmar o plano.'));
-		note.id = 'oq-request-note';
-		actions.append(plan, note);
+		actions.append(plan, el('span', 'oq-note', t('Nada é editado antes de você confirmar o plano.')));
 		form.append(actions);
-		const availability = el('p', 'oq-tip');
-		availability.id = 'oq-plan-availability';
-		availability.setAttribute('role', 'status');
-		select.setAttribute('aria-describedby', availability.id);
-		plan.setAttribute('aria-describedby', availability.id);
-		function updateAvailability() {
-			const blocked = unavailableForPlan(state);
-			availability.textContent = blocked ? t('O provedor {0} está indisponível. Escolha outro modelo disponível ou use Conferir de novo. Seu rascunho foi mantido.', blocked) : '';
-			availability.hidden = !blocked;
-			plan.disabled = busy || !!blocked || !area.value.trim();
-		}
-		updateAvailability();
-		form.append(availability);
 		return form;
 	}
 
@@ -802,102 +683,23 @@
 		head.append(btn('btn-secondary btn-sm', 'debug-stop', t('Parar'), () => send('orchestra.stop'), running.stopping));
 		box.append(head);
 		const log = el('pre', 'oq-log');
-		log.setAttribute('aria-live', 'off');
+		log.setAttribute('aria-live', 'polite');
 		log.textContent = running.log.length ? running.log.join('\n') : t('Iniciando…');
-		box.append(disclosure('runningLog', t('Logs técnicos'), log));
+		box.append(log);
 		return box;
 	}
 
-	/** A execução atual prevalece sobre o estado salvo; teste verde e PR aberto são resultados concluídos. */
-	function jobGroup(job, state) {
-		if (state.running && state.running.jobId === job.id) { return 'active'; }
-		if (job.state === 'passed' || job.state === 'pr_open') { return 'done'; }
-		if (asking(job) || job.actions.includes('confirm') || ['needs_human', 'blocked_test'].includes(job.state)) { return 'waiting'; }
-		if (job.state === 'blocked_quota') { return 'active'; }
-		// Sem processo associado, uma execução salva precisa ser recuperada com as ações existentes.
-		if (job.actions.includes('resume')) { return 'waiting'; }
-		return 'active';
-	}
-
 	function jobList(state, send, busy) {
-		const list = el('section', 'oq-jobs');
-		list.append(el('h3', 'sk-group', t('Tarefas recentes')));
-		const controls = el('div', 'oq-task-controls');
-		const label = el('label', 'oq-label', t('Buscar por pedido ou objetivo'));
-		const search = el('input', 'oq-request oq-task-search');
-		search.type = 'search';
-		search.id = 'oq-task-search';
-		search.dataset.focusKey = 'oq-task-search';
-		search.value = draftOf('taskSearch');
-		label.setAttribute('for', search.id);
-		search.setAttribute('aria-describedby', 'oq-task-scope');
-		const scope = el('p', 'oq-tip', t('A busca cobre apenas as tarefas recentes carregadas (até 20). As contagens incluem todas elas.'));
-		scope.id = 'oq-task-scope';
-		const filters = el('div', 'oq-task-filters');
-		filters.setAttribute('role', 'group');
-		filters.setAttribute('aria-label', t('Filtrar tarefas'));
-		const options = [['all', t('Todas')], ['active', t('Em andamento')], ['waiting', t('Aguardando ação')], ['done', t('Concluídas')]];
-		let selected = options.some(([key]) => key === memo.get('taskFilter')) ? memo.get('taskFilter') : 'all';
-		const buttons = [];
-		for (const [key, title] of options) {
-			const count = state.jobs.filter((job) => key === 'all' || jobGroup(job, state) === key).length;
-			const button = btn('btn-secondary btn-sm', null, t('{0} ({1})', title, String(count)), () => {
-				selected = key;
-				memo.set('taskFilter', key);
-				update();
-			});
-			button.dataset.focusKey = 'oq-task-filter:' + key;
-			buttons.push([key, button]);
-			filters.append(button);
+		const list = el('div', 'oq-jobs');
+		if (!state.jobs.length) {
+			list.append(el('div', 'sk-empty', t('Nenhuma tarefa ainda. Escreva um pedido acima.')));
+			return list;
 		}
-		const clear = btn('btn-ghost btn-sm', 'clear-all', t('Limpar filtros'), () => {
-			search.value = '';
-			selected = 'all';
-			memo.set('taskSearch', undefined);
-			memo.set('taskFilter', undefined);
-			update();
-			search.focus();
-		});
-		controls.append(label, search, scope, el('p', 'oq-tip', t('Em andamento inclui espera por cota. Aguardando ação reúne respostas, confirmação e recuperação. Concluídas inclui teste aprovado ou PR aberto.')), filters, clear);
-		list.append(controls);
-		const summary = el('p', 'oq-tip');
-		summary.setAttribute('role', 'status');
-		const empty = el('p', 'oq-task-empty');
-		const pinned = el('p', 'oq-tip', t('A tarefa em execução permanece visível mesmo fora da busca ou do filtro.'));
-		list.append(summary, empty, pinned);
-		// Só a chegada de uma tarefa nova abre seu cartão, nunca a busca ou o filtro.
-		if (state.jobs.length && state.jobs[0].id !== lastFirstId) {
-			lastFirstId = state.jobs[0].id;
-			expanded.add(lastFirstId);
-		}
-		const cards = state.jobs.map((job) => {
-			const card = jobCard(job, state, send, busy);
-			list.append(card);
-			return [job, card];
-		});
-		function update() {
-			const query = search.value.trim().toLocaleLowerCase(locale);
-			let matches = 0;
-			let extraRunning = false;
-			for (const [job, card] of cards) {
-				const match = (selected === 'all' || jobGroup(job, state) === selected)
-					&& (job.request + '\n' + (job.goal || '')).toLocaleLowerCase(locale).includes(query);
-				const running = !!state.running && state.running.jobId === job.id;
-				// A expansão pode substituir o nó: encontre o cartão atual, preservando as caixas e rascunhos.
-				const head = list.querySelector('[data-focus-key="oq-job:' + job.id + '"]');
-				(head ? head.parentElement : card).hidden = !match && !running;
-				if (match) { matches++; }
-				if (running && !match) { extraRunning = true; }
-			}
-			for (const [key, button] of buttons) { button.setAttribute('aria-pressed', String(key === selected)); }
-			clear.disabled = !search.value && selected === 'all';
-			summary.textContent = t('{0} de {1} tarefas correspondem à busca e ao filtro.', String(matches), String(state.jobs.length));
-			empty.textContent = state.jobs.length ? t('Nenhuma tarefa corresponde à busca e ao filtro. Use Limpar filtros para ver todas.') : t('Nenhuma tarefa recente. Descreva seu primeiro pedido acima.');
-			empty.hidden = state.jobs.length > 0 && matches > 0;
-			pinned.hidden = !extraRunning;
-		}
-		search.addEventListener('input', () => { memo.set('taskSearch', search.value || undefined); update(); });
-		update();
+		list.append(el('div', 'sk-group', plural(state.jobs.length, '{0} tarefa', '{0} tarefas')));
+		// A tarefa mais nova abre sozinha quando aparece; as outras ficam como a pessoa deixou.
+		const first = state.jobs[0].id;
+		if (first !== lastFirstId) { expanded.add(first); lastFirstId = first; }
+		for (const job of state.jobs) { list.append(jobCard(job, state, send, busy)); }
 		return list;
 	}
 
@@ -905,77 +707,19 @@
 		return !job.planConfirmed && job.reasonCode === 'questions' && job.questions.length > 0;
 	}
 
-	/** Só o estado estruturado é evidência; logs e tempo não determinam etapas. */
-	function jobProgress(job, state) {
-		const running = state.running && state.running.jobId === job.id ? state.running : null;
-		const done = job.steps.filter((s) => s.status === 'done').length;
-		const skipped = job.steps.filter((s) => s.status === 'skipped').length;
-		let stage;
-		if (running && ['plan', 'replan'].includes(running.kind)) { stage = t('Planejamento em andamento'); }
-		else if (running) { stage = t('Execução em andamento'); }
-		else if (job.state === 'blocked_quota') { stage = t('Aguardando cota'); }
-		else if (job.state === 'blocked_test' || job.reasonCode === 'test_failed') { stage = t('Teste falhou'); }
-		else if (job.state === 'needs_human' && !asking(job) && (job.reasonCode || job.goal === undefined)) { stage = t('Tarefa interrompida'); }
-		else if (asking(job)) { stage = t('Planejamento: aguardando respostas'); }
-		else if (!job.planConfirmed && job.goal !== undefined) { stage = t('Confirmação pendente'); }
-		else if (job.state === 'planning') { stage = t('Planejamento'); }
-		else if (job.state === 'passed' || job.state === 'pr_open') { stage = t('Resultado: teste passou'); }
-		else { stage = STATES[job.state] || job.state; }
-		const active = job.steps.find((s) => s.status === 'running');
-		if (running && !active && job.planConfirmed && done + skipped === job.steps.length && job.steps.length) { stage = t('Execução: passos encerrados'); }
-		if (running && active && !['plan', 'replan'].includes(running.kind)) { stage += ' · ' + t('Passo {0}: {1}', active.id, active.title); }
-		const counts = t('{0} de {1} passos concluídos; {2} pulados', String(done), String(job.steps.length), String(skipped));
-		let next = t('Confira os detalhes da tarefa.');
-		if (running) { next = t('Acompanhe o andamento ou use Parar.'); }
-		else if (asking(job)) { next = t('Responda às perguntas para planejar.'); }
-		else if (job.actions.includes('confirm')) { next = t('Confira o plano e confirme para executar.'); }
-		else if (job.review && job.review.current && !job.review.approved) { next = t('Confira os problemas da revisão antes de abrir o PR.'); }
-		else if (job.state === 'blocked_quota') { next = t('Aguarde a cota ou tente Retomar.'); }
-		else if (job.actions.includes('resume')) { next = resumeLabel(job); }
-		else if (job.actions.includes('openPr')) { next = t('Ver PR'); }
-		else if (job.actions.includes('pr')) { next = t('Confira o resultado antes de abrir o PR.'); }
-		else if (job.actions.includes('chat')) { next = t('Continuar no chat'); }
-		else if (job.actions.includes('archive')) { next = t('Confira o motivo e arquive a tarefa.'); }
-		return [stage, counts, t('Próxima ação: {0}', next)];
-	}
-
-	function reviewStatus(job) {
-		return job.review && job.review.current
-			? job.review.approved ? t('aprovada por {0}', job.review.provider) : t('com problemas')
-			: t('sem aprovação atual registrada');
-	}
-
-	function executionPreview(job, state) {
-		const box = el('div', 'oq-execution-preview');
-		box.append(meta(t('Branch'), job.branch));
-		if (state.project && state.project.test) { box.append(meta(t('Teste configurado'), configTestText(state.project.test))); }
-		else if (job.baselineTest) { box.append(meta(t('Teste na base'), job.baselineTest.command)); }
-		else { box.append(el('p', 'oq-note', t('Comando de teste indisponível neste estado. Confira as configurações.'))); }
-		box.append(el('p', 'oq-note', t('Cria o branch, executa cada passo, commita e roda o teste do projeto.')));
-		const files = [...new Set(job.steps.filter((s) => s.status !== 'skipped').flatMap((s) => s.files))];
-		box.append(meta(t('Arquivos envolvidos'), files.length ? files.join(', ') : t('Arquivos: qualquer um fora da deny list')));
-		if (job.steps.some((s) => s.status !== 'skipped' && !s.files.length) && files.length) {
-			box.append(el('p', 'oq-note', t('Há passos que podem editar qualquer arquivo fora da deny list.')));
-		}
-		if (job.baselineTest) { box.append(baseline(job.baselineTest)); }
-		return box;
-	}
-
 	function jobCard(job, state, send, busy) {
 		const open = expanded.has(job.id);
 		const mine = state.running && state.running.jobId === job.id;
 		const awaiting = !job.planConfirmed && job.goal !== undefined;
 		const questions = asking(job);
-		const attention = jobGroup(job, state) === 'waiting';
-		const card = el('div', 'oq-job' + (attention ? ' awaiting oq-needs-action' : ''));
-		if (attention) { card.append(el('p', 'oq-attention', asking(job) ? t('Resposta necessária') : job.actions.includes('confirm') ? t('Confirmação necessária') : t('Recuperação necessária'))); }
+		const card = el('div', 'oq-job' + (awaiting || questions ? ' awaiting' : ''));
 		const head = el('button', 'oq-job-head');
 		head.type = 'button';
 		head.setAttribute('aria-expanded', String(open));
 		head.dataset.focusKey = 'oq-job:' + job.id;
 		head.append(icon(open ? 'chevron-down' : 'chevron-right'));
-		const progress = jobProgress(job, state);
-		head.append(el('span', 'oq-state ' + (questions || awaiting ? 'awaiting' : job.state), progress[0]));
+		const stateLabel = questions ? t('perguntas') : awaiting ? t('plano pronto') : (STATES[job.state] || job.state);
+		head.append(el('span', 'oq-state ' + (questions || awaiting ? 'awaiting' : job.state), mine ? t('em andamento') : stateLabel));
 		const title = el('span', 'oq-job-title', job.request.split('\n')[0]);
 		title.title = job.request.split('\n')[0];
 		head.append(title);
@@ -987,23 +731,14 @@
 			if (again) { again.focus(); }
 		});
 		card.append(head);
-		const summary = el('div', 'oq-progress');
-		summary.append(el('p', 'oq-progress-count', progress[1]), el('p', 'oq-next-action', progress[2]));
-		if (job.lastTest) { summary.append(meta(t('Último teste'), testText(job.lastTest))); }
-		if (job.planConfirmed || job.state === 'passed' || job.state === 'pr_open') {
-			summary.append(meta(t('Revisão'), reviewStatus(job)));
-		}
-		card.append(summary);
-		if (!mine && job.actions.includes('confirm')) { card.append(executionPreview(job, state)); }
-		if (!mine && job.prError) { card.append(meta('PR', t('não aberto — {0}', job.prError))); }
 		if (!mine && (job.hint || job.reason)) { card.append(reasonBox(job)); }
 		if (!mine && job.resumeAt) { card.append(el('p', 'oq-resume-at', resumeText(job.resumeAt, state.autoResume !== false))); }
-		if (!mine && job.review && job.review.current && !job.review.approved) { card.append(reviewBox(job)); }
+		if (!mine && job.review && job.review.current && !job.review.approved && job.state === 'passed') { card.append(reviewBox(job)); }
 		// As perguntas do planner ficam à vista: sem resposta, a tarefa não anda.
-		if (questions) { card.append(questionsBox(job, state, send, busy)); }
+		if (questions) { card.append(questionsBox(job, send, busy)); }
 		if (open) { card.append(jobBody(job, state, send, busy)); }
 		card.append(jobActions(job, state, send, busy));
-		if (awaiting && replanOpen.has(job.id)) { card.append(replanBox(job, state, send, busy)); }
+		if (awaiting && replanOpen.has(job.id)) { card.append(replanBox(job, send, busy)); }
 		return card;
 	}
 
@@ -1021,9 +756,7 @@
 		box.append(el('p', 'oq-questions-title', t('A revisão de {0} apontou problemas:', job.review.provider)));
 		const list = el('ul', 'oq-question-list');
 		for (const p of job.review.problems) { list.append(el('li', null, p)); }
-		box.append(list, el('p', 'oq-note', job.state === 'passed' || job.state === 'pr_open' || (job.lastTest && job.lastTest.passed)
-			? t('O teste passou. Confira os pontos acima antes de abrir o PR, ou continue no chat.')
-			: t('Confira os pontos acima antes de abrir o PR, ou continue no chat.')));
+		box.append(list, el('p', 'oq-note', t('O teste passou. Confira os pontos acima antes de abrir o PR, ou continue no chat.')));
 		return box;
 	}
 
@@ -1051,7 +784,7 @@
 		return area;
 	}
 
-	function questionsBox(job, state, send, busy) {
+	function questionsBox(job, send, busy) {
 		const box = el('div', 'oq-questions');
 		box.append(el('p', 'oq-questions-title', t('O planner perguntou:')));
 		const list = el('ol', 'oq-question-list');
@@ -1061,7 +794,7 @@
 		const area = replyArea(key, t('Sua resposta'), t('Resposta às perguntas do planner'), 3);
 		const answer = () => {
 			const text = draftOf(key);
-			if (busy || unavailableForPlan(state) || !text.trim()) { return; }
+			if (busy || !text.trim()) { return; }
 			remember(key, job);
 			send('orchestra.replan', { id: job.id, text });
 		};
@@ -1079,7 +812,7 @@
 		return box;
 	}
 
-	function replanBox(job, state, send, busy) {
+	function replanBox(job, send, busy) {
 		const box = el('div', 'oq-replan');
 		const key = 'replan:' + job.id;
 		// Fecha sem redesenhar o card, e o botão que a abriu volta a dizer "fechada" aos leitores de tela.
@@ -1093,7 +826,7 @@
 		const area = replyArea(key, t('O que mudar no plano? Ex.: tire o passo 6 e junte o 5 com o 7'), t('Mudanças no plano'), 3);
 		const submit = () => {
 			const text = draftOf(key);
-			if (busy || unavailableForPlan(state) || !text.trim()) { return; }
+			if (busy || !text.trim()) { return; }
 			remember(key, job);
 			send('orchestra.replan', { id: job.id, text });
 		};
@@ -1103,7 +836,7 @@
 		});
 		box.append(area);
 		const row = el('div', 'oq-form-actions');
-		const go = btn('btn-primary btn-sm', 'refresh', t('Refazer o plano'), submit, busy || !!unavailableForPlan(state) || !area.value.trim());
+		const go = btn('btn-primary btn-sm', 'refresh', t('Refazer o plano'), submit, busy || !area.value.trim());
 		area.addEventListener('input', () => { go.disabled = busy || !area.value.trim(); });
 		row.append(go, btn('btn-ghost btn-sm', null, t('Cancelar'), close));
 		box.append(row);
@@ -1137,12 +870,11 @@
 			body.append(row);
 		}
 		if (job.steps.length) { body.append(stepList(job, send, busy)); }
-		const technical = el('div', 'oq-technical');
 		if (!job.planConfirmed && job.goal !== undefined) {
 			const turns = job.steps.filter((s) => s.status !== 'skipped').reduce((sum, s) => sum + (s.route ? s.route.maxTurns : 0), 0);
-			if (turns) { technical.append(el('p', 'oq-note', t('Até {0} turnos de modelo, sem contar reparos.', String(turns)))); }
+			if (turns) { body.append(el('p', 'oq-note', t('Até {0} turnos de modelo, sem contar reparos.', String(turns)))); }
 		}
-		if (job.baselineTest && !job.actions.includes('confirm')) { body.append(baseline(job.baselineTest)); }
+		if (job.baselineTest) { body.append(baseline(job.baselineTest)); }
 		if (job.planConfirmed) { body.append(meta(t('Branch'), job.branch)); }
 		if (job.prBase && (!job.planConfirmed || job.wantPr) && !job.prUrl) {
 			const base = job.startBranch && job.prBase !== job.baseBranch
@@ -1153,17 +885,17 @@
 		const models = Object.entries(job.timing.modelMs).map(([id, ms]) => id + ' ' + duration(ms)).join(', ');
 		const end = job.timing.endedAt ? Date.parse(job.timing.endedAt) : Date.now();
 		const quota = job.timing.quotaWaitMs + (job.timing.quotaSince ? Math.max(0, Date.now() - Date.parse(job.timing.quotaSince)) : 0);
-		technical.append(meta(t('Tempo'), [t('total {0}', duration(end - Date.parse(job.createdAt))), models && t('modelo {0}', models),
+		body.append(meta(t('Tempo'), [t('total {0}', duration(end - Date.parse(job.createdAt))), models && t('modelo {0}', models),
 			job.timing.testMs && t('teste {0}', duration(job.timing.testMs)), quota && t('espera de cota {0}', duration(quota))].filter(Boolean).join(' · ')));
 		if (job.budget.reportedInputTokens !== undefined) {
 			const used = t('{0} de entrada, {1} de saída', tokens(job.budget.reportedInputTokens), tokens(job.budget.reportedOutputTokens));
 			const lost = job.budget.discardedInputTokens ? t('{0} de entrada em tentativas descartadas', tokens(job.budget.discardedInputTokens)) : '';
 			const row = meta(t('Uso informado'), [used, lost].filter(Boolean).join(' · '));
 			row.title = t('O que os CLIs disseram ter usado, com cache e turnos de ferramenta. Não é a fatura da assinatura.');
-			technical.append(row);
+			body.append(row);
 		}
-		if (job.repairCycles) { technical.append(meta(t('Reparos'), String(job.repairCycles))); }
-		body.append(disclosure('technical:' + job.id, t('Detalhes técnicos'), technical));
+		if (job.repairCycles) { body.append(meta(t('Reparos'), String(job.repairCycles))); }
+		if (job.lastTest) { body.append(meta(t('Último teste'), testText(job.lastTest))); }
 		if (job.prUrl) { body.append(meta('PR', job.prUrl)); } else if (job.prError) { body.append(meta('PR', t('não aberto — {0}', job.prError))); }
 		return body;
 	}
@@ -1210,8 +942,7 @@
 			const used = s.turns !== undefined && s.status !== 'pending' ? t('{0} turnos usados', String(s.turns)) : '';
 			const details = [s.status === 'skipped' ? t('pulado') : '', route, s.risk && t('risco {0}', s.risk), t('confiança {0}', s.confidence.toFixed(2)),
 				s.provider, s.model, s.commit, used].filter(Boolean).join(' · ');
-			text.append(el('span', 'oq-step-status', ({ done: t('concluído'), running: t('em execução'), skipped: t('pulado'), pending: t('pendente') })[s.status] || s.status));
-			text.append(disclosure('step:' + job.id + ':' + s.id, t('Detalhes técnicos'), el('span', 'oq-step-meta', details)));
+			text.append(el('span', 'oq-step-meta', details));
 			text.append(el('span', 'oq-step-files', s.files.length ? t('Arquivos: {0}', s.files.join(', ')) : t('Arquivos: qualquer um fora da deny list')));
 			if (s.context.length) { text.append(el('span', 'oq-step-files', t('Lê: {0}', s.context.join(', ')))); }
 			if (s.doneWhen) { text.append(el('span', 'oq-step-done', t('Pronto quando: {0}', s.doneWhen))); }
@@ -1257,9 +988,6 @@
 					// "Sem PR" só quando a pessoa desmarcou a caixa ligada; com o gh fora, o pedido antigo espera.
 					() => send('orchestra.confirm', { id, key: withPr() ? 'pr' : (!ghOff && wantPr.get(id) === false ? 'nopr' : undefined) }), busy);
 				confirm.title = t('Cria o branch, executa cada passo, commita e roda o teste do projeto.');
-				const effect = el('p', 'oq-note oq-pr-effect');
-				const updateEffect = () => { effect.textContent = withPr() ? t('Depois do teste verde, envia o branch e abre um PR para {0} com o gh.', job.prBase || job.baseBranch) : t('A confirmação executa o plano sem enviar o branch nem abrir PR.'); };
-				updateEffect();
 				const check = el('label', 'oq-check');
 				const box = /** @type {HTMLInputElement} */ (el('input'));
 				box.type = 'checkbox';
@@ -1267,13 +995,12 @@
 				box.disabled = busy || ghOff;
 				box.addEventListener('change', () => {
 					wantPr.set(id, box.checked);
-					updateEffect();
 					const text = confirm.lastElementChild;
 					if (text) { text.textContent = label(withPr()); }
 				});
 				check.append(box, el('span', null, t('Abrir PR no final')));
 				check.title = ghOff ? (gh.reason || t('Indisponível')) : t('Depois do teste verde, envia o branch e abre um PR para {0} com o gh.', job.prBase || job.baseBranch);
-				row.append(confirm, check, effect);
+				row.append(confirm, check);
 			} else if (action === 'replan') {
 				const open = replanOpen.has(id);
 				const b = btn('btn-secondary btn-sm', 'edit', t('Pedir mudanças'), () => {

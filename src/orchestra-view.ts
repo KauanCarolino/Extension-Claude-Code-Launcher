@@ -7,7 +7,7 @@ import * as vscode from 'vscode';
 import { t } from './i18n';
 import { findExecutable } from './node-runtime';
 import {
-	actionArgs, atTurnCeiling, chatContext, cliError, codexHome, parseCodexModels, jobActions, locksOwnedBy, otherProviderOf, parseProviders, planProviderError, projectSettings, mergeProjectSettings, projectTemplate, PROVIDERS, readJobs, repoRootOf, resolveCli, stopHint, stopProcess,
+	actionArgs, atTurnCeiling, chatContext, cliError, codexHome, parseCodexModels, jobActions, locksOwnedBy, otherProviderOf, parseProviders, projectTemplate, PROVIDERS, readJobs, repoRootOf, resolveCli, stopHint, stopProcess,
 	validJobId, validRequest, validStepId,
 	type CliCommand, type CodexModelView, type JobView, type OrchestraAction, type OrchestraProvider, type ProvidersView,
 } from './orchestra';
@@ -182,14 +182,10 @@ export class OrchestraController implements vscode.Disposable {
 			// A pasta mudou durante a checagem: o resultado é da outra, e a checagem recomeça para esta.
 			stale = this.folder()?.root !== folder.root;
 			if (!stale) {
-				const result = parseProviders(stdout);
-				if (result) { this.providers = result; this.lastError = undefined; }
+				this.providers = parseProviders(stdout);
 				// Sem resposta (project.json inválido, pasta fora de um repositório): o motivo aparece na aba.
-				if (!result) { this.lastError = cliError(stderr) ?? t('A conferência dos modelos falhou; veja o canal Orquestra.'); }
+				if (!this.providers) { this.lastError = cliError(stderr) ?? t('A conferência dos modelos falhou; veja o canal Orquestra.'); }
 			}
-		} catch {
-			stale = this.folder()?.root !== folder.root;
-			if (!stale) { this.lastError = t('A conferência dos modelos falhou; veja o canal Orquestra.'); }
 		} finally {
 			this.checkingProviders = false;
 			this.schedulePost(0);
@@ -381,22 +377,24 @@ export class OrchestraController implements vscode.Disposable {
 		if (folder) {
 			try {
 				const file = path.join(folder.root, '.orquestra', 'project.json');
-				let raw: unknown = {};
-				if (fs.existsSync(file)) {
-					try { raw = JSON.parse(fs.readFileSync(file, 'utf8')); }
-					catch { throw new Error(t('Não foi possível ler as configurações do projeto. Confira o arquivo JSON.')); }
-				}
-				project = projectSettings(raw);
+				project = JSON.parse(fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : projectTemplate(undefined)) as Record<string, unknown>;
+				if (!project || typeof project !== 'object' || Array.isArray(project)) { throw new Error('project.json must be an object'); }
 			} catch (error) { projectError = error instanceof Error ? error.message : String(error); }
 		}
-		if (this.providers) { this.providers.defaultProvider = project?.defaultProvider === 'codex' ? 'codex' : 'claude'; }
 		this.postToView({
 			type: 'orchestra',
 			folders: folders.map((f) => f.name),
 			folderIndex: folders.length ? Math.min(this.folderIndex, folders.length - 1) : 0,
 			hasFolder: !!folder,
 			hasProject: folder ? fs.existsSync(path.join(folder.root, '.orquestra', 'project.json')) : false,
-			project,
+			project: project ? {
+				models: project.models && typeof project.models === 'object' ? project.models : {},
+				defaultProvider: project.defaultProvider === 'codex' ? 'codex' : 'claude',
+				modelTimeoutSec: project.modelTimeoutSec ?? 1800,
+				maxRepairCycles: project.maxRepairCycles ?? 2,
+				review: project.review === true,
+				worktree: project.worktree === true,
+			} : null,
 			projectError,
 			cli: cli ? { found: true, source: cli.source } : { found: false },
 			providers: this.providers ? { ...this.providers, defaultProvider: project?.defaultProvider === 'codex' ? 'codex' : 'claude' } : null,
@@ -433,8 +431,6 @@ export class OrchestraController implements vscode.Disposable {
 	/** Planeja e conta à página se um job nasceu do pedido: sem job (árvore suja, lock, CLI ausente), o texto continua lá. */
 	private async plan(provider: OrchestraProvider | undefined, text: string): Promise<void> {
 		const folder = this.folder();
-		const error = planProviderError(this.providers, provider);
-		if (error) { this.lastError = error; this.schedulePost(0); return; }
 		const before = new Set(this.jobs.map((j) => j.id));
 		const context = [...this.contextFiles];
 		const finished = await this.start({ kind: 'plan', provider, context }, t('Planejando…'), text);
@@ -598,27 +594,47 @@ export class OrchestraController implements vscode.Disposable {
 		this.schedulePost(0);
 	}
 
-	/** Atualiza apenas as opções enviadas pela aba; preserva as demais propriedades. */
+	/** Atualiza apenas as opções expostas na aba; preserva teste, branch, regras e opções de PR. */
 	private async saveProject(text: string): Promise<void> {
-		if (this.running) { return; }
 		const folder = this.folder();
 		if (!folder) { return; }
-		let input: unknown;
-		try { input = JSON.parse(text); }
-		catch { throw new Error(t('As configurações do projeto devem ser um objeto JSON.')); }
-		const file = path.join(folder.root, '.orquestra', 'project.json');
-		let original: unknown = {};
-		if (fs.existsSync(file)) {
-			try { original = JSON.parse(await fs.promises.readFile(file, 'utf8')); }
-			catch { throw new Error(t('Não foi possível ler as configurações do projeto. Confira o arquivo JSON.')); }
+		const input = JSON.parse(text) as Record<string, unknown>;
+		if (!input || typeof input !== 'object' || Array.isArray(input)) { throw new Error('Invalid project settings'); }
+		const models = input.models as Record<string, unknown>;
+		if (!models || typeof models !== 'object' || Array.isArray(models)) { throw new Error('Invalid models'); }
+		const routes = ['plan', 'cheap', 'full', 'repair', 'review'];
+		const modelName = /^[A-Za-z0-9][A-Za-z0-9._:/[\]-]{0,99}$/;
+		const chosen: Record<string, Record<string, string>> = {};
+		for (const provider of ['claude', 'codex']) {
+			const byRoute = models[provider] as Record<string, unknown>;
+			if (!byRoute || typeof byRoute !== 'object' || Array.isArray(byRoute)) { throw new Error(`Invalid ${provider} models`); }
+			chosen[provider] = {};
+			for (const route of routes) {
+				const value = byRoute[route];
+				if (typeof value !== 'string' || (value && !modelName.test(value))) { throw new Error(`Invalid ${provider} model for ${route}`); }
+				if (value) { chosen[provider][route] = value; }
+			}
 		}
-		const next = mergeProjectSettings(original, input);
-		if (this.running) { return; }
-		try {
-			await fs.promises.mkdir(path.dirname(file), { recursive: true });
-			if (this.running) { return; }
-			await fs.promises.writeFile(file, `${JSON.stringify(next, null, 2)}\n`, 'utf8');
-		} catch { throw new Error(t('Não foi possível salvar as configurações do projeto.')); }
+		if (!['claude', 'codex'].includes(input.defaultProvider as string)) { throw new Error('Invalid default provider'); }
+		if (!Number.isInteger(input.modelTimeoutSec) || (input.modelTimeoutSec as number) < 1 || (input.modelTimeoutSec as number) > 86400) { throw new Error('Invalid model timeout'); }
+		if (!Number.isInteger(input.maxRepairCycles) || (input.maxRepairCycles as number) < 0 || (input.maxRepairCycles as number) > 2) { throw new Error('Invalid repair cycles'); }
+		const file = path.join(folder.root, '.orquestra', 'project.json');
+		const original = fs.existsSync(file) ? JSON.parse(await fs.promises.readFile(file, 'utf8')) as Record<string, unknown> : JSON.parse(projectTemplate(undefined)) as Record<string, unknown>;
+		if (!original || typeof original !== 'object' || Array.isArray(original)) { throw new Error('project.json must be an object'); }
+		const existingModels = original.models && typeof original.models === 'object' && !Array.isArray(original.models) ? original.models as Record<string, unknown> : {};
+		const nextModels = { ...existingModels };
+		for (const [provider, byRoute] of Object.entries(chosen)) {
+			if (Object.keys(byRoute).length) { nextModels[provider] = byRoute; } else { delete nextModels[provider]; }
+		}
+		// As duas chaves são opcionais na mensagem: uma página antiga não as manda, e o arquivo fica como estava.
+		for (const key of ['review', 'worktree']) {
+			if (input[key] !== undefined && typeof input[key] !== 'boolean') { throw new Error(`Invalid ${key}`); }
+		}
+		const flags = Object.fromEntries(['review', 'worktree'].filter((key) => input[key] !== undefined).map((key) => [key, input[key]]));
+		const next = { ...original, defaultProvider: input.defaultProvider, modelTimeoutSec: input.modelTimeoutSec,
+			maxRepairCycles: input.maxRepairCycles, ...flags, models: nextModels };
+		await fs.promises.mkdir(path.dirname(file), { recursive: true });
+		await fs.promises.writeFile(file, `${JSON.stringify(next, null, 2)}\n`, 'utf8');
 		this.schedulePost(0);
 	}
 }
