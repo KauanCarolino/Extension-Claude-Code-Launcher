@@ -1,4 +1,8 @@
 {
+	"Na paleta de comandos (F1), procure “Abrir o passo a passo” e execute o comando do Launcher for Claude Code.": "In the Command Palette (F1), search for “Open the Walkthrough” and run the Launcher for Claude Code command.",
+	"Como usar a extensão": "How to use the extension",
+	"Conversas: abra e retome chats com o Claude. Mudanças: confira e revise as edições das conversas. Orquestrador: planeje tarefas, acompanhe a execução e revise o resultado.": "Conversations: open and resume chats with Claude. Changes: inspect and review conversation edits. Orchestrator: plan tasks, track execution and review the result.",
+	"Recursos da extensão": "Extension features",
 	"Confira os pontos acima antes de abrir o PR, ou continue no chat.": "Check the points above before opening the PR, or continue in chat.",
 	"Logs técnicos": "Technical logs",
 	"Planejamento em andamento": "Planning in progress",
