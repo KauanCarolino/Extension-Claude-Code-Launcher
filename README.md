@@ -38,9 +38,41 @@ The walkthrough (**Launcher for Claude Code: Open the Walkthrough**) opens on in
 | Next / previous hunk by Claude | `Alt+]` / `Alt+[` | `Ctrl+Alt+]` / `Ctrl+Alt+[` |
 | Accept / reject the hunk at the cursor | `Alt+Shift+Y` / `Alt+Shift+N` | `Ctrl+Alt+Y` / `Ctrl+Alt+N` |
 
+## Choose your workflow
+
+- **Conversations**: open a new Claude Code chat or resume a conversation for questions and interactive edits.
+- **Changes**: inspect edits from those conversations, compare diffs and accept or reject files or hunks. Enable the change log before starting a new conversation.
+- **Orchestrator**: describe a task that should go through a plan, step commits, a project test and an optional review and PR. It requires a local git repository and at least one signed-in provider CLI; it does not require both providers.
+
+## Guided tasks, from plan to result
+
+1. Open **Orchestrator** and choose the project folder in a multi-root workspace. Open **Orchestrator settings** (or **Review settings** on first use). Set the **Test command** and **Base branch**, then **Save settings**. You can also set the planning language and default provider. Saving creates or updates `.orquestra/project.json`; review and commit that configuration before planning. No JSON editing is needed for these fields.
+2. Return to **Tasks**, read the Claude, Codex and GitHub availability reasons, and select an available provider. Describe the expected result and relevant files. **Attach files** adds specifications or examples; check their contents before sending. Use **Generate plan** to start planning. This does not authorize model edits, but the base test runs after a plan is produced.
+3. If asked questions, use **Answer and plan**, or **Plan without answering** to accept the planner's assumptions. Expand the plan to check the goal, each step's completion criteria, editable files, references and turn limits. Use **Ask for changes** and **Redo the plan**, or a step's trash icon, before confirmation. The last remaining step cannot be removed. If replanning fails, the previous plan remains: the requested change has not been applied.
+4. Before **Confirm and run**, check the branch, configured test, affected files and **Base test**. Leave **Open a PR at the end** unchecked for local execution. Checking it changes the action to **Confirm and run (with PR)**: after a passing test, the CLI can push and open a PR with `gh`. Check the destination shown on the card; it may be the starting branch rather than the configured base branch. Confirmation runs and commits the steps; the confirmed plan can no longer be rewritten.
+5. Follow the card's stage, completed and skipped step counts, and next action. Expand it for details or open the **Orquestra** output channel. At the end, check **Last test**, **Review** and the PR result separately: a passing test does not mean a current review approved the result or a PR opened. With cross review enabled, unresolved findings can hold an automatic PR even when the test passes. Inspect them before **Open PR**; **View PR** opens an existing PR.
+
+The effective defaults without a project file are `npm test`, base branch `main`, preferred provider Claude, two repair cycles, a 900-second test timeout and a 1,800-second timeout per model call. The base test is on; cross review and worktrees are off. With no model override, the provider CLI chooses its model; the review model falls back to the planning model. The planning language follows the request unless configured. PR creation is opt-in (`origin`, non-draft by default).
+
+Under **Advanced**, configure models per stage, the model call timeout, repair cycles (0–2), **Cross review** and **One worktree per job**. Saving the form preserves other project fields. **Create project configuration** instead writes and opens a starter JSON: it enables cross review and uses `npm test`, or a deliberately failing placeholder if a readable `package.json` has no test script. This template differs from continuing with the effective defaults. Worktree `setup`, shell permissions, base-test/test-timeout options and remote/draft PR options remain in the project JSON; the form does not configure them.
+
+## Find and recover tasks
+
+**Recent tasks** shows up to 20 non-archived tasks from the selected folder, newest by creation time, not last activity. Search matches text in the request or goal, ignoring case; it does not search IDs, files, logs, archives or older tasks outside the loaded list. Combine it with **All**, **In progress**, **Awaiting action** or **Completed**; counts cover all loaded tasks, regardless of the search. Quota waits count as in progress; questions, confirmation and recovery need action; a passed test or opened PR counts as completed. **Clear filters** resets search and filter. For older tasks, use `orquestra list` and `orquestra status <id>` in a terminal.
+
+| Situation | Next action |
+| --- | --- |
+| Provider unavailable | Read its reason, install or sign in to that CLI as needed, then **Check again**. Choose an available provider explicitly if the preferred one is unavailable. An unavailable provider blocks planning with that selection. |
+| GitHub unavailable | Continue locally without a PR. Only pushing/opening a PR needs `gh` signed in and a suitable remote; configure it and use **Open PR** later. |
+| Local changes in the working tree | Commit or stash your changes before proceeding. For independent execution, enable **One worktree per job** and configure `setup` if dependencies need installation; the project configuration itself must still be committed. |
+| Base test already fails | Fix the environment/test first, or make fixing it part of the plan before confirming. Otherwise repairs may spend quota on a pre-existing failure. If the test leaves generated files, ignore/clean those files before confirmation. |
+| Paused for quota | The other available provider can take over. If neither can continue, wait or use **Resume**. With `autoResume` on (default), a known reset time triggers one automatic attempt while VS Code is open; without a known time, resume manually. |
+| Interrupted or stopped task | Reopen its card and read the reason. **Resume** reconciles committed steps instead of repeating them. Preserve any edits you need before **Resume, discarding leftovers**: it removes uncommitted leftovers on the job branch, with limited backup copies, while keeping committed steps. |
+| Test or step still fails | Follow the offered action: rerun the test, try more turns (up to 40), try the other provider, skip an eligible step, or **Continue in chat**. The latter copies context and opens a new Claude conversation. **Archive** removes the task from the list while retaining its branch. |
+
 ## Privacy and local data
 
-- Everything stays on your disk. Nothing is sent to an external service.
+- Review snapshots and orchestrator job records are stored locally, on the machine hosting the workspace. Local storage does not mean local model processing: requests, attached text/images, repository context and partial edits may be sent to the selected Claude or Codex providers through their CLIs, including a fallback provider on quota handover. Provider processing follows your account and provider policies. Review attachments before sending; history exclusions do not guarantee that a provider cannot receive the same content through another context path. Choosing a PR also sends the branch and PR content to the configured GitHub remote.
 - The change log adds hooks to the project's `.claude/settings.local.json` and keeps copies in `.claude/launcher-changes/`, which gets its own `.gitignore`. The hook only observes: it never approves or blocks a tool, and it never runs anything from your project.
 - To capture what commands changed, the hook notes the project state when you send a request and keeps copies of text files, within half of the storage budget and up to 2,000 files. `.git`, `node_modules`, `.claude` and what the project's `.gitignore` files list (in any folder, with `!` negations) are skipped. Turn it off with `claudeCodeLauncher.captureCommandChanges`.
 - `.env` files, private keys, certificates and credential files are never copied (`claudeCodeLauncher.historyExcludedPatterns`). Reviewed history is cleaned up after 30 days.

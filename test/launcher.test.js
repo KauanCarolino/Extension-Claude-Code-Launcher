@@ -97,7 +97,7 @@ function fixture(options = {}) {
       return id.startsWith('.') ? require(path.resolve(path.dirname(source), id)) : require(id);
     },
   }, { filename: source });
-  const context = { extensionUri: Uri.file('/extension'), subscriptions: [],
+  const context = { extension: { id: 'fixture.launcher' }, extensionUri: Uri.file('/extension'), subscriptions: [],
     globalState: { get: (key, fallback) => memento.get(key) ?? fallback,
       async update(key, value) { memento.set(key, value); } } };
   module.exports.activate(context);
@@ -278,4 +278,107 @@ test('deactivate returns the controller disposal so the editor waits for the rev
 test('deactivate without a change controller completes synchronously', t => {
   const f = fixture(); t.after(() => f.dispose());
   assert.equal(f.deactivate(), undefined);
+});
+
+// Small DOM adapter for the home webview: events and focus run the actual UI script.
+function homeFixture(saved = {}) {
+  let document;
+  class Element {
+    constructor(tag) {
+      this.tagName = tag; this.children = []; this.dataset = {}; this.attributes = {};
+      this.handlers = {}; this.className = ''; this.textContent = ''; this.tabIndex = 0;
+    }
+    get classList() { return { contains: name => this.className.split(' ').includes(name) }; }
+    setAttribute(key, value) { this.attributes[key] = value; }
+    getAttribute(key) { return this.attributes[key]; }
+    append(...nodes) { this.children.push(...nodes); }
+    replaceChildren(...nodes) { this.children = nodes; }
+    addEventListener(name, handler) { (this.handlers[name] ||= []).push(handler); }
+    dispatch(name, data = {}) {
+      const event = { preventDefault() { this.prevented = true; }, stopPropagation() {}, ...data };
+      for (const handler of this.handlers[name] || []) handler(event);
+      return event;
+    }
+    focus() { document.activeElement = this; }
+    setSelectionRange(start, end) { this.selectionStart = start; this.selectionEnd = end; }
+    querySelectorAll(selector) {
+      const matches = node => selector === '[data-focus-key]' ? !!node.dataset.focusKey
+        : selector.startsWith('.') ? node.classList.contains(selector.slice(1)) : node.tagName === selector;
+      return this.children.flatMap(node => [...(matches(node) ? [node] : []), ...node.querySelectorAll(selector)]);
+    }
+    querySelector(selector) { return this.querySelectorAll(selector)[0] || null; }
+  }
+  const root = new Element('div'); root.id = 'root';
+  document = { activeElement: null, createElement: tag => new Element(tag),
+    getElementById: id => id === 'root' ? root : root.querySelectorAll('button').find(node => node.id === id) };
+  const messages = [], handlers = {}, intervals = [];
+  let state = saved;
+  const renderResource = panel => panel.append(new Element('p'));
+  const window = { launcherL10n: { t: text => text, locale: 'pt-BR' }, scrollY: 0, scrollTo() {},
+    addEventListener: (name, handler) => { handlers[name] = handler; },
+    renderSkills: renderResource, renderCatalog: renderResource, renderOrchestra: renderResource,
+    patchOrchestra: () => false };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../media/home.js'), 'utf8'), {
+    window, document, acquireVsCodeApi: () => ({ getState: () => state,
+      setState: value => { state = value; }, postMessage: message => messages.push(message) }),
+    setInterval: callback => intervals.push(callback),
+  });
+  return { root, document, messages, intervals, state: () => state,
+    receive: data => handlers.message({ data }),
+    tabs: () => root.querySelectorAll('button').filter(node => node.getAttribute('role') === 'tab'),
+    text: () => { const content = node => node.textContent + node.children.map(content).join(' '); return content(root); } };
+}
+
+test('home navigation keeps labels, keyboard selection, panel associations and conversation state', async t => {
+  const f = homeFixture({ filter: 'café', orchestra: { draft: 'preservar' } });
+  const state = { type: 'state', installed: true, hasFolder: true, openTabs: [],
+    sessions: [{ id: 'recent', title: 'Café', updated: Date.now() }], coverageMessage: 'Lista parcial' };
+  f.receive(state);
+  const labels = ['Conversas', 'Skills', 'Regras', 'Agentes', 'MCP', 'Permissões', 'Hooks', 'Orquestrador'];
+  const assertTabs = active => {
+    assert.deepEqual(f.tabs().map(node => node.children[1].textContent), labels);
+    assert.equal(f.tabs().filter(node => node.tabIndex === 0).length, 1);
+    const selected = f.tabs().find(node => node.getAttribute('aria-selected') === 'true');
+    assert.equal(selected.id, 'launcher-tab-' + active);
+    const panel = f.root.children[1];
+    assert.equal(panel.getAttribute('role'), 'tabpanel');
+    assert.equal(panel.id, selected.getAttribute('aria-controls'));
+    assert.equal(panel.getAttribute('aria-labelledby'), selected.id);
+    assert.equal(panel.tabIndex, 0);
+  };
+  assertTabs('chats');
+  f.tabs()[0].focus();
+  assert.equal(f.tabs()[0].dispatch('keydown', { key: 'ArrowLeft' }).prevented, true);
+  assertTabs('orchestra'); assert.equal(f.document.activeElement.id, 'launcher-tab-orchestra');
+  f.document.activeElement.dispatch('keydown', { key: 'Home' }); assertTabs('chats');
+  f.document.activeElement.dispatch('keydown', { key: 'End' }); assertTabs('orchestra');
+  f.document.activeElement.dispatch('keydown', { key: 'ArrowRight' }); assertTabs('chats');
+  f.document.activeElement.dispatch('keydown', { key: 'ArrowDown' }); assertTabs('skills');
+  f.document.activeElement.dispatch('keydown', { key: 'ArrowUp' }); assertTabs('chats');
+  assert.equal(f.document.activeElement.dispatch('keydown', { key: 'Tab' }).prevented, undefined);
+  const input = f.root.querySelector('input'); input.focus(); input.setSelectionRange(1, 3);
+  f.receive(state);
+  assert.equal(f.document.activeElement.dataset.focusKey, 'filter');
+  assert.equal(f.document.activeElement.selectionStart, 1); assert.equal(f.document.activeElement.selectionEnd, 3);
+  assert.match(f.text(), /Lista parcial/); assert.match(f.text(), /Café/);
+  assert.match(f.text(), /Conversas:.*Mudanças:.*Orquestrador:/);
+  f.receive({ type: 'tab', tab: 'orchestra' }); assertTabs('orchestra');
+  assert.equal(f.document.activeElement.id, 'launcher-tab-orchestra');
+  const before = f.messages.length;
+  f.receive({ type: 'tab', tab: 'invalid' }); assertTabs('orchestra'); assert.equal(f.messages.length, before);
+  f.receive({ type: 'tab', tab: 'chats' }); assertTabs('chats');
+  assert.equal(f.state().filter, 'café'); assert.equal(f.state().orchestra.draft, 'preservar');
+  assert.equal(f.messages.some(message => /newSidebar|openSession|install/.test(message.command)), false);
+  const help = f.root.querySelector('summary');
+  assert.equal(help.textContent, 'Ver o passo a passo');
+  assert.equal(help.dataset.focusKey, 'walkthrough-help');
+  assert.match(f.text(), /paleta de comandos \(F1\).*Abrir o passo a passo/);
+  const host = fixture(); t.after(() => host.dispose());
+  await host.command('openWalkthrough');
+  assert.deepEqual(host.calls, [['workbench.action.openWalkthrough', 'fixture.launcher#gettingStarted', false]]);
+  assert.equal(host.updates.length, 0);
+  const restored = homeFixture({ tab: 'orchestra' });
+  assert.equal(restored.tabs()[7].getAttribute('aria-selected'), 'true');
+  restored.receive({ type: 'tab', tab: 'chats' });
+  assert.equal(restored.tabs()[0].getAttribute('aria-selected'), 'true');
 });

@@ -484,14 +484,22 @@ export interface ProvidersView {
 	defaultProvider?: string;
 }
 
+/** Só um resultado conclusivo bloqueia; nunca escolhe outro provedor pela pessoa. */
+export function planProviderError(providers: ProvidersView | undefined, provider?: OrchestraProvider): string | undefined {
+	const effective = provider ?? (providers?.defaultProvider === 'codex' ? 'codex' : 'claude');
+	if (!providers || providers.providers.find((p) => p.id === effective)?.ok) { return undefined; }
+	return t('O provedor {0} está indisponível. Escolha outro modelo disponível ou use Conferir de novo. Seu rascunho foi mantido.', effective);
+}
+
 /** Lê a saída de `orquestra providers --json`. */
 export function parseProviders(stdout: string): ProvidersView | undefined {
 	try {
 		const raw = obj(JSON.parse(stdout.trim().split(/\r?\n/).pop() ?? ''));
-		if (!Array.isArray(raw.providers)) { return undefined; }
+		const providers = raw.providers;
+		if (!Array.isArray(providers) || !PROVIDERS.every((id) => providers.filter((p: unknown) => obj(p).id === id && typeof obj(p).ok === 'boolean').length === 1) || typeof obj(raw.gh).ok !== 'boolean') { return undefined; }
 		const status = (v: unknown) => { const s = obj(v); return { ok: s.ok === true, reason: str(s.reason, 500) }; };
 		return {
-			providers: raw.providers.slice(0, 8).map((p) => ({ id: str(obj(p).id, 32) ?? '?', ...status(p) })),
+			providers: providers.slice(0, 8).map((p) => ({ id: str(obj(p).id, 32) ?? '?', ...status(p) })),
 			gh: status(raw.gh),
 			defaultProvider: str(raw.defaultProvider, 32),
 		};
@@ -538,6 +546,73 @@ export function parseCodexModels(text: string): CodexModelView[] {
 export function cliError(stderr: string): string | undefined {
 	const line = stderr.split(/\r?\n/).reverse().find((l) => l.startsWith('orquestra: '));
 	return line ? line.slice('orquestra: '.length).slice(0, 500) : undefined;
+}
+
+const PROJECT_DEFAULTS = {
+	test: 'npm test', baseBranch: 'main', testTimeoutSec: 900, language: null,
+	defaultProvider: 'claude', modelTimeoutSec: 1800, maxRepairCycles: 2,
+	review: false, worktree: false, models: {},
+};
+
+function projectObject(value: unknown): Record<string, unknown> {
+	if (!value || typeof value !== 'object' || Array.isArray(value)) {
+		throw new Error(t('As configurações do projeto devem ser um objeto JSON.'));
+	}
+	return value as Record<string, unknown>;
+}
+
+/** Valores efetivos da CLI e valores explicitamente gravados, sem usar o template de criação. */
+export function projectSettings(raw: unknown) {
+	const original = projectObject(raw);
+	const saved = Object.fromEntries(Object.keys(PROJECT_DEFAULTS)
+		.filter((key) => original[key] !== undefined).map((key) => [key, original[key]]));
+	return { ...PROJECT_DEFAULTS, ...saved, saved };
+}
+
+/** Mescla somente os campos enviados pelo formulário; não interpreta nem executa comandos. */
+export function mergeProjectSettings(raw: unknown, patch: unknown): Record<string, unknown> {
+	const original = projectObject(raw);
+	const input = projectObject(patch);
+	const next = { ...original };
+	const invalid = (key: string): never => { throw new Error(t('Valor inválido para {0}.', key)); };
+	for (const key of ['test', 'baseBranch', 'testTimeoutSec', 'language', 'defaultProvider', 'modelTimeoutSec', 'maxRepairCycles', 'review', 'worktree']) {
+		const value = input[key];
+		if (value === undefined) { continue; }
+		switch (key) {
+			case 'test':
+				if (!(typeof value === 'string' && value.trim()) &&
+					!(Array.isArray(value) && value.length > 0 && value.every((arg) => typeof arg === 'string'))) { invalid(key); }
+				break;
+			case 'baseBranch': if (typeof value !== 'string' || !value) { invalid(key); } break;
+			case 'language':
+				if (typeof value !== 'string' || !/^[\p{L}\p{N}][\p{L}\p{N} ()._-]{1,39}$/u.test(value.trim())) { invalid(key); }
+				break;
+			case 'defaultProvider': if (!PROVIDERS.includes(value as OrchestraProvider)) { invalid(key); } break;
+			case 'testTimeoutSec': case 'modelTimeoutSec':
+				if (!Number.isInteger(value) || (value as number) < 1 || (value as number) > 86400) { invalid(key); } break;
+			case 'maxRepairCycles':
+				if (!Number.isInteger(value) || (value as number) < 0 || (value as number) > 2) { invalid(key); } break;
+			case 'review': case 'worktree': if (typeof value !== 'boolean') { invalid(key); } break;
+		}
+		next[key] = key === 'language' ? (value as string).trim() : value;
+	}
+	if (input.models !== undefined) {
+		const models = projectObject(input.models);
+		const chosen = { ...obj(original.models) };
+		for (const [provider, routes] of Object.entries(models)) {
+			if (!PROVIDERS.includes(provider as OrchestraProvider)) { invalid('models'); }
+			const byRoute = { ...obj(chosen[provider]) };
+			for (const [route, value] of Object.entries(projectObject(routes))) {
+				if (!['plan', 'cheap', 'full', 'repair', 'review'].includes(route) || typeof value !== 'string' || (value && !MODEL_NAME.test(value))) {
+					invalid(`models.${provider}.${route}`);
+				}
+				if (value) { byRoute[route] = value; } else { delete byRoute[route]; }
+			}
+			if (Object.keys(byRoute).length) { chosen[provider] = byRoute; } else { delete chosen[provider]; }
+		}
+		next.models = chosen;
+	}
+	return next;
 }
 
 /** Modelo inicial do `.orquestra/project.json`, com o teste adivinhado pelo `package.json`. */

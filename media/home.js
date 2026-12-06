@@ -8,6 +8,7 @@
 	const saved = readSaved();
 	let filter = saved.filter || '';
 	let lastState = null;
+	let walkthroughHelpOpen = false;
 	let skillsState = null;
 	let orchestraState = null;
 	/** Um acento está sendo composto numa caixa de texto: o desenho da aba do orquestrador espera. */
@@ -68,6 +69,7 @@
 		if (pendingRender) { pendingRender = false; if (tab === 'orchestra') { renderPanelTab(); } }
 	});
 
+	if (tab === 'chats') { render(null); } else { renderPanelTab(); }
 	vscode.postMessage({ command: 'ready' });
 	// Alinha o painel de Mudanças (visível só na aba de conversas) com a aba restaurada.
 	send('showPanel', { key: tab });
@@ -172,29 +174,42 @@
 	/** `fromHost`: a extensão já trocou o contexto (paleta); só falta a página acompanhar. */
 	function setTab(next, fromHost) {
 		if (tab === next || !TABS.some(([id]) => id === next)) { return; }
+		const focusTab = fromHost || document.activeElement?.getAttribute('role') === 'tab';
 		tab = next;
 		save();
 		if (!fromHost) { send('showPanel', { key: next }); }
 		if (next !== 'chats') {
 			renderPanelTab();
 			send(next + '.refresh');
-		} else if (lastState) {
+		} else {
 			render(lastState);
 		}
+		if (focusTab) { document.getElementById('launcher-tab-' + tab)?.focus({ preventScroll: true }); }
+	}
+
+	function renderShell() {
+		const panel = el('div', 'launcher-panel');
+		panel.id = 'launcher-panel';
+		panel.setAttribute('role', 'tabpanel');
+		panel.setAttribute('aria-labelledby', 'launcher-tab-' + tab);
+		panel.tabIndex = 0;
+		panel.dataset.focusKey = 'panel:' + tab;
+		root.replaceChildren(renderTabs(), panel);
+		return panel;
 	}
 
 	function renderPanelTab() {
 		const focus = captureFocus();
 		// A aba do orquestrador redesenha a cada linha de log: a rolagem não pode voltar ao topo.
 		const scroll = window.scrollY;
-		root.replaceChildren(renderTabs());
+		const panel = renderShell();
 		if (tab === 'skills') {
-			window.renderSkills(root, skillsState, send);
+			window.renderSkills(panel, skillsState, send);
 		} else if (tab === 'orchestra') {
-			window.renderOrchestra(root, orchestraState, send, orchestraStore);
+			window.renderOrchestra(panel, orchestraState, send, orchestraStore);
 			window.scrollTo(0, scroll);
 		} else {
-			window.renderCatalog(root, tab, catalogStates[tab] || null, send);
+			window.renderCatalog(panel, tab, catalogStates[tab] || null, send);
 		}
 		restoreFocus(focus);
 	}
@@ -203,17 +218,22 @@
 		const scroll = window.scrollY;
 		const focus = captureFocus();
 
-		root.replaceChildren();
-		root.append(renderTabs());
+		const panel = renderShell();
+		if (!state) {
+			panel.append(el('p', 'loading muted', t('Carregando…')));
+			restoreFocus(focus);
+			return;
+		}
+		panel.append(renderNavigationHelp());
 		// Parte das conversas não pôde ser lida (transcript inacessível, por exemplo).
 		if (state.coverageMessage) {
-			root.append(renderHint('warning', state.coverageMessage, 'notice'));
+			panel.append(renderHint('warning', state.coverageMessage, 'notice'));
 		}
 		if (!state.installed) {
-			root.append(renderNotInstalled());
+			panel.append(renderNotInstalled());
 		} else {
-			root.append(renderNew());
-			renderConversations(state);
+			panel.append(renderNew());
+			renderConversations(state, panel);
 		}
 
 		window.scrollTo(0, scroll);
@@ -242,24 +262,55 @@
 		}
 	}
 
-	// Barra de abas: a ativa mostra o nome, as outras só o ícone.
+	// Nomes sempre visíveis; um único ponto de entrada por Tab, com seleção pelas setas.
 	function renderTabs() {
 		const bar = el('div', 'tabbar');
 		bar.setAttribute('role', 'tablist');
+		bar.setAttribute('aria-label', t('Recursos da extensão'));
+		bar.setAttribute('aria-orientation', 'horizontal');
 		for (const [target, name, label] of TABS) {
 			const active = tab === target;
 			const item = el('button', 'tabbar-tab' + (active ? ' active' : ''));
 			item.type = 'button';
 			item.setAttribute('role', 'tab');
+			item.id = 'launcher-tab-' + target;
+			item.dataset.focusKey = 'navigation:' + target;
+			item.tabIndex = active ? 0 : -1;
+			item.setAttribute('aria-controls', 'launcher-panel');
 			item.setAttribute('aria-selected', String(active));
 			item.title = label;
 			item.setAttribute('aria-label', label);
 			item.append(icon(name));
-			if (active) { item.append(el('span', null, label)); }
-			item.addEventListener('click', () => setTab(target));
+			item.append(el('span', null, label));
+			item.addEventListener('click', () => { item.focus(); setTab(target); });
+			item.addEventListener('keydown', (event) => {
+				const index = TABS.findIndex(([id]) => id === target);
+				let next;
+				if (event.key === 'Home') { next = 0; }
+				else if (event.key === 'End') { next = TABS.length - 1; }
+				else if (event.key === 'ArrowRight' || event.key === 'ArrowDown') { next = (index + 1) % TABS.length; }
+				else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') { next = (index + TABS.length - 1) % TABS.length; }
+				else { return; }
+				event.preventDefault();
+				setTab(TABS[next][0]);
+			});
 			bar.append(item);
 		}
 		return bar;
+	}
+
+	function renderNavigationHelp() {
+		const box = el('section', 'navigation-help');
+		box.setAttribute('aria-label', t('Como usar a extensão'));
+		box.append(el('p', null, t('Conversas: abra e retome chats com o Claude. Mudanças: confira e revise as edições das conversas. Orquestrador: planeje tarefas, acompanhe a execução e revise o resultado.')));
+		const help = el('details');
+		help.open = walkthroughHelpOpen;
+		help.addEventListener('toggle', () => { walkthroughHelpOpen = help.open; });
+		const summary = el('summary', null, t('Ver o passo a passo'));
+		summary.dataset.focusKey = 'walkthrough-help';
+		help.append(summary, el('p', null, t('Na paleta de comandos (F1), procure “Abrir o passo a passo” e execute o comando do Launcher for Claude Code.')));
+		box.append(help);
+		return box;
 	}
 
 	function renderNotInstalled() {
@@ -285,14 +336,14 @@
 		return node;
 	}
 
-	function renderConversations(state) {
+	function renderConversations(state, panel) {
 		const tabs = state.openTabs || [];
 		const openLabels = new Set(tabs.map((tab) => tab.label));
 		// Uma conversa aberta já aparece no grupo "Abertas": não repete na lista de recentes.
 		const recent = state.hasFolder ? state.sessions.filter((session) => !session.open && !openLabels.has(session.title)) : [];
 
 		if (tabs.length + recent.length > 6 || filter) {
-			root.append(renderSearch());
+			panel.append(renderSearch());
 		}
 		const query = normalize(filter);
 		const match = (text) => !query || normalize(text).includes(query);
@@ -300,19 +351,19 @@
 		const shownRecent = recent.filter((session) => match(session.title));
 
 		if (shownTabs.length > 0) {
-			root.append(renderGroup(t('Abertas'), shownTabs.map(renderTab)));
+			panel.append(renderGroup(t('Abertas'), shownTabs.map(renderTab)));
 		}
 
 		if (!state.hasFolder) {
-			root.append(renderHint('folder-opened', t('Abra uma pasta de projeto para ver as conversas dela.')));
+			panel.append(renderHint('folder-opened', t('Abra uma pasta de projeto para ver as conversas dela.')));
 			return;
 		}
 		if (state.sessions.length === 0 && tabs.length === 0) {
-			root.append(renderHint('comment-discussion', t('Nenhuma conversa neste projeto ainda. Comece uma nova acima.')));
+			panel.append(renderHint('comment-discussion', t('Nenhuma conversa neste projeto ainda. Comece uma nova acima.')));
 			return;
 		}
 		if (query && shownTabs.length === 0 && shownRecent.length === 0) {
-			root.append(el('p', 'hint muted', t('Nenhuma conversa com “{0}”.', filter)));
+			panel.append(el('p', 'hint muted', t('Nenhuma conversa com “{0}”.', filter)));
 			return;
 		}
 
@@ -325,7 +376,7 @@
 			groups.get(label).push(renderSession(session));
 		}
 		for (const [label, rows] of groups) {
-			root.append(renderGroup(label, rows));
+			panel.append(renderGroup(label, rows));
 		}
 	}
 

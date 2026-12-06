@@ -134,3 +134,75 @@
   .oq-nav > button { font-size: var(--text-xs); padding: 7px 4px; }
   .oq-job-actions > button { white-space: normal; }
 }
+
+/* Orientação inicial e controles que cabem também na barra lateral estreita. */
+.oq-intro { display: flex; flex-direction: column; gap: 4px; }
+.oq-title { margin: 0; font-size: var(--text); }
+.oq-onboarding { display: flex; flex-direction: column; gap: 8px; padding: 10px; border: 1px solid var(--border-subtle); border-radius: var(--radius); background: var(--surface); }
+.oq-workflow { margin: 0; font-size: var(--text-sm); line-height: 1.7; color: var(--accent); }
+.oq-examples { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.oq-example { justify-content: flex-start; text-align: left; padding: 7px 9px; }
+.oq-nav { flex-wrap: wrap; align-self: flex-start; max-width: 100%; }
+.oq-nav > button { flex: 0 1 auto; padding: 5px 8px; }
+.oq-composer .oq-field { width: auto; max-width: 100%; flex-wrap: wrap; }
+.oq-composer .oq-field .oq-select { flex: 0 1 auto; max-width: 100%; }
+.oq button { min-width: 0; max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+.oq button > span:not(.codicon) { min-width: 0; }
+.oq .codicon { flex-shrink: 0; }
+.oq :is(p, label, summary, .oq-note, .oq-chip) { overflow-wrap: anywhere; }
+.oq-field, .oq-tabs, .oq-running-head { flex-wrap: wrap; }
+.oq-select { max-width: 100%; }
+.oq-context-file { min-width: 0; }
+.oq-context-name { white-space: normal; overflow: visible; overflow-wrap: anywhere; }
+.oq-context-file .sk-icon-btn { flex: none; }
+.oq-running-label { white-space: normal; overflow-wrap: anywhere; }
+.oq button:focus-visible { outline: 1px solid var(--focus); outline-offset: 2px; }
+/* O cabeçalho é criado pela home; limitar a mudança à aba do orquestrador. */
+.tabbar:has(~ .oq) { flex-wrap: wrap; min-width: 0; }
+.tabbar:has(~ .oq) > button { flex-shrink: 1; min-width: 0; max-width: 100%; }
+@media (max-width: 447px) {
+  .oq-nav { align-self: stretch; }
+  .oq-composer, .oq-settings-section { padding: 10px; }
+  .oq-composer > .oq-form-actions > .oq-note { flex-basis: 100%; }
+  .oq-form-actions > button, .oq-job-actions > button { flex-shrink: 1; }
+}
+.tabbar:has(~ .oq) { overflow: visible; }
+.tabbar:has(~ .oq) .tabbar-tab.active span:not(.codicon) { white-space: normal; overflow: visible; overflow-wrap: anywhere; }
+
+.oq-chip:has(summary) { display: block; max-width: 100%; }
+.oq-chip summary { cursor: pointer; }
+.oq-chip summary:focus-visible { outline: 2px solid var(--vscode-focusBorder); outline-offset: 2px; }
+.oq-provider-reason { white-space: pre-wrap; overflow-wrap: anywhere; margin: 6px 0; }
+.oq-provider-help { flex-basis: 100%; color: var(--muted); margin: 4px 0; }
+.oq-chip.ok:has(summary) { color: var(--add-fg, var(--vscode-testing-iconPassed)); }
+.oq-chip.off:has(summary) { color: var(--del-fg, var(--vscode-testing-iconFailed)); }
+
+.oq-setup-notice { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 9px 12px; border: 1px solid var(--border-subtle); border-radius: var(--radius); background: var(--surface); font-size: var(--text-sm); overflow-wrap: anywhere; }
+.oq-setup-notice > span { flex: 1 1 180px; }
+.oq-advanced { min-width: 0; border: 1px solid var(--border-subtle); border-radius: var(--radius); padding: 10px; }
+.oq-advanced > summary { cursor: pointer; }
+.oq-advanced > summary:focus-visible { outline: 1px solid var(--focus); outline-offset: 3px; }
+.oq-advanced[open] > summary { margin-bottom: 12px; }
+.oq-advanced > .oq-config-group { margin-top: 12px; }
+
+/* Resumo visível mesmo com o plano e os detalhes recolhidos. */
+.oq-progress, .oq-execution-preview, .oq-technical { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.oq-progress { margin-top: 10px; font-size: var(--text-sm); }
+.oq-progress p, .oq-execution-preview p { margin: 0; }
+.oq-next-action { font-weight: 600; }
+.oq-execution-preview { margin-top: 10px; padding: 10px; border: 1px solid var(--border-subtle); border-radius: var(--radius); }
+.oq-step-status { font-size: var(--text-xs); }
+.oq-pr-effect { flex-basis: 100%; margin: 0; }
+.oq-disclosure[open] > summary { margin-bottom: 8px; }
+.oq-disclosure > summary:focus-visible { outline: 1px solid var(--focus); outline-offset: 2px; }
+.oq-announcements { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+.oq-task-controls { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.oq-task-search { box-sizing: border-box; width: 100%; }
+.oq-task-filters { display: flex; flex-wrap: wrap; gap: 6px; }
+.oq-task-filters [aria-pressed="true"] { outline: 1px solid var(--focus); background: var(--surface); font-weight: 600; }
+.oq-task-controls > button { align-self: flex-start; }
+.oq-jobs > [hidden] { display: none; }
+.oq-needs-action { border-inline-start: 3px solid var(--vscode-editorWarning-foreground, var(--accent)); }
+.oq-attention { margin: 0 0 8px; font-weight: 600; color: var(--vscode-editorWarning-foreground, var(--accent)); font-size: var(--text-sm); }
+.oq-task-empty { padding: 12px; border: 1px dashed var(--border-subtle); border-radius: var(--radius); }
