@@ -808,16 +808,96 @@
 		return box;
 	}
 
+	/** A execução atual prevalece sobre o estado salvo; teste verde e PR aberto são resultados concluídos. */
+	function jobGroup(job, state) {
+		if (state.running && state.running.jobId === job.id) { return 'active'; }
+		if (job.state === 'passed' || job.state === 'pr_open') { return 'done'; }
+		if (asking(job) || job.actions.includes('confirm') || ['needs_human', 'blocked_test'].includes(job.state)) { return 'waiting'; }
+		if (job.state === 'blocked_quota') { return 'active'; }
+		// Sem processo associado, uma execução salva precisa ser recuperada com as ações existentes.
+		if (job.actions.includes('resume')) { return 'waiting'; }
+		return 'active';
+	}
+
 	function jobList(state, send, busy) {
-		const list = el('div', 'oq-jobs');
-		if (!state.jobs.length) {
-			return list;
+		const list = el('section', 'oq-jobs');
+		list.append(el('h3', 'sk-group', t('Tarefas recentes')));
+		const controls = el('div', 'oq-task-controls');
+		const label = el('label', 'oq-label', t('Buscar por pedido ou objetivo'));
+		const search = el('input', 'oq-request oq-task-search');
+		search.type = 'search';
+		search.id = 'oq-task-search';
+		search.dataset.focusKey = 'oq-task-search';
+		search.value = draftOf('taskSearch');
+		label.setAttribute('for', search.id);
+		search.setAttribute('aria-describedby', 'oq-task-scope');
+		const scope = el('p', 'oq-tip', t('A busca cobre apenas as tarefas recentes carregadas (até 20). As contagens incluem todas elas.'));
+		scope.id = 'oq-task-scope';
+		const filters = el('div', 'oq-task-filters');
+		filters.setAttribute('role', 'group');
+		filters.setAttribute('aria-label', t('Filtrar tarefas'));
+		const options = [['all', t('Todas')], ['active', t('Em andamento')], ['waiting', t('Aguardando ação')], ['done', t('Concluídas')]];
+		let selected = options.some(([key]) => key === memo.get('taskFilter')) ? memo.get('taskFilter') : 'all';
+		const buttons = [];
+		for (const [key, title] of options) {
+			const count = state.jobs.filter((job) => key === 'all' || jobGroup(job, state) === key).length;
+			const button = btn('btn-secondary btn-sm', null, t('{0} ({1})', title, String(count)), () => {
+				selected = key;
+				memo.set('taskFilter', key);
+				update();
+			});
+			button.dataset.focusKey = 'oq-task-filter:' + key;
+			buttons.push([key, button]);
+			filters.append(button);
 		}
-		list.append(el('div', 'sk-group', plural(state.jobs.length, '{0} tarefa', '{0} tarefas')));
-		// A tarefa mais nova abre sozinha quando aparece; as outras ficam como a pessoa deixou.
-		const first = state.jobs[0].id;
-		if (first !== lastFirstId) { expanded.add(first); lastFirstId = first; }
-		for (const job of state.jobs) { list.append(jobCard(job, state, send, busy)); }
+		const clear = btn('btn-ghost btn-sm', 'clear-all', t('Limpar filtros'), () => {
+			search.value = '';
+			selected = 'all';
+			memo.set('taskSearch', undefined);
+			memo.set('taskFilter', undefined);
+			update();
+			search.focus();
+		});
+		controls.append(label, search, scope, el('p', 'oq-tip', t('Em andamento inclui espera por cota. Aguardando ação reúne respostas, confirmação e recuperação. Concluídas inclui teste aprovado ou PR aberto.')), filters, clear);
+		list.append(controls);
+		const summary = el('p', 'oq-tip');
+		summary.setAttribute('role', 'status');
+		const empty = el('p', 'oq-task-empty');
+		const pinned = el('p', 'oq-tip', t('A tarefa em execução permanece visível mesmo fora da busca ou do filtro.'));
+		list.append(summary, empty, pinned);
+		// Só a chegada de uma tarefa nova abre seu cartão, nunca a busca ou o filtro.
+		if (state.jobs.length && state.jobs[0].id !== lastFirstId) {
+			lastFirstId = state.jobs[0].id;
+			expanded.add(lastFirstId);
+		}
+		const cards = state.jobs.map((job) => {
+			const card = jobCard(job, state, send, busy);
+			list.append(card);
+			return [job, card];
+		});
+		function update() {
+			const query = search.value.trim().toLocaleLowerCase(locale);
+			let matches = 0;
+			let extraRunning = false;
+			for (const [job, card] of cards) {
+				const match = (selected === 'all' || jobGroup(job, state) === selected)
+					&& (job.request + '\n' + (job.goal || '')).toLocaleLowerCase(locale).includes(query);
+				const running = !!state.running && state.running.jobId === job.id;
+				// A expansão pode substituir o nó: encontre o cartão atual, preservando as caixas e rascunhos.
+				const head = list.querySelector('[data-focus-key="oq-job:' + job.id + '"]');
+				(head ? head.parentElement : card).hidden = !match && !running;
+				if (match) { matches++; }
+				if (running && !match) { extraRunning = true; }
+			}
+			for (const [key, button] of buttons) { button.setAttribute('aria-pressed', String(key === selected)); }
+			clear.disabled = !search.value && selected === 'all';
+			summary.textContent = t('{0} de {1} tarefas correspondem à busca e ao filtro.', String(matches), String(state.jobs.length));
+			empty.textContent = state.jobs.length ? t('Nenhuma tarefa corresponde à busca e ao filtro. Use Limpar filtros para ver todas.') : t('Nenhuma tarefa recente. Descreva seu primeiro pedido acima.');
+			empty.hidden = state.jobs.length > 0 && matches > 0;
+			pinned.hidden = !extraRunning;
+		}
+		search.addEventListener('input', () => { memo.set('taskSearch', search.value || undefined); update(); });
+		update();
 		return list;
 	}
 
@@ -886,7 +966,9 @@
 		const mine = state.running && state.running.jobId === job.id;
 		const awaiting = !job.planConfirmed && job.goal !== undefined;
 		const questions = asking(job);
-		const card = el('div', 'oq-job' + (awaiting || questions ? ' awaiting' : ''));
+		const attention = jobGroup(job, state) === 'waiting';
+		const card = el('div', 'oq-job' + (attention ? ' awaiting oq-needs-action' : ''));
+		if (attention) { card.append(el('p', 'oq-attention', asking(job) ? t('Resposta necessária') : job.actions.includes('confirm') ? t('Confirmação necessária') : t('Recuperação necessária'))); }
 		const head = el('button', 'oq-job-head');
 		head.type = 'button';
 		head.setAttribute('aria-expanded', String(open));

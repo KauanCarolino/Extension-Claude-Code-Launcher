@@ -196,3 +196,13 @@
 .oq-disclosure[open] > summary { margin-bottom: 8px; }
 .oq-disclosure > summary:focus-visible { outline: 1px solid var(--focus); outline-offset: 2px; }
 .oq-announcements { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+.oq-task-controls { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.oq-task-search { box-sizing: border-box; width: 100%; }
+.oq-task-filters { display: flex; flex-wrap: wrap; gap: 6px; }
+.oq-task-filters [aria-pressed="true"] { outline: 1px solid var(--focus); background: var(--surface); font-weight: 600; }
+.oq-task-controls > button { align-self: flex-start; }
+.oq-jobs > [hidden] { display: none; }
+.oq-needs-action { border-inline-start: 3px solid var(--vscode-editorWarning-foreground, var(--accent)); }
+.oq-attention { margin: 0 0 8px; font-weight: 600; color: var(--vscode-editorWarning-foreground, var(--accent)); font-size: var(--text-sm); }
+.oq-task-empty { padding: 12px; border: 1px dashed var(--border-subtle); border-radius: var(--radius); }

@@ -683,3 +683,88 @@ test('task progress covers confirmation, partial execution, skips, failure, quot
 	ui.render(snapshot({ ...passed, review: { approved: true, provider: 'codex', current: true, problems: [] } }));
 	assert.match(card().textContent, /Revisãoaprovada por codex/);
 });
+
+test('recent task search and filters combine states, empty results, running visibility and preserved drafts', () => {
+	const ui = page();
+	const jobs = [
+		job(),
+		job({ id: 'confirm', request: 'Review login', goal: 'Improve ACCESS', reasonCode: undefined, questions: [], state: 'planning', actions: ['confirm', 'replan', 'drop'] }),
+		job({ id: 'recover', request: 'Repair login', state: 'blocked_test', planConfirmed: true, reasonCode: 'test_failed', questions: [], actions: ['resume', 'discard', 'archive'] }),
+		job({ id: 'quota', request: 'Wait for quota', state: 'blocked_quota', planConfirmed: true, reasonCode: 'quota', questions: [], actions: ['resume', 'discard', 'archive'] }),
+		job({ id: 'passed', request: 'Login done', state: 'passed', planConfirmed: true, reasonCode: undefined, questions: [], actions: ['pr', 'archive'] }),
+		job({ id: 'pr', request: 'Docs published', state: 'pr_open', planConfirmed: true, reasonCode: undefined, questions: [], actions: ['openPr', 'archive'] }),
+		job({ id: 'stale', request: 'Recover saved execution', state: 'running', planConfirmed: true, reasonCode: undefined, questions: [], actions: ['resume', 'archive'] }),
+	];
+	const snapshot = state({ jobs });
+	const visible = (pageUi = ui) => jobs.filter((j) => !pageUi.field('oq-job:' + j.id).parent.hidden).map((j) => j.id);
+	ui.render(snapshot);
+	assert.deepEqual(visible(), jobs.map((j) => j.id));
+	assert.match(ui.node('.oq-task-controls').textContent, /até 20/);
+	assert.ok(ui.button('Todas (7)'));
+	assert.ok(ui.button('Em andamento (1)'));
+	assert.ok(ui.button('Aguardando ação (4)'));
+	assert.ok(ui.button('Concluídas (2)'));
+	for (const id of [ID, 'confirm', 'recover', 'stale']) {
+		assert.ok(ui.field('oq-job:' + id).parent.classList.contains('oq-needs-action'));
+	}
+	assert.equal(ui.field('oq-job:passed').parent.classList.contains('oq-needs-action'), false);
+	ui.type('oq-request', 'New task draft');
+	ui.type(`oq-reply:${ID}`, 'Keep this response');
+	ui.field('oq-job:' + ID).dispatch('click');
+	assert.equal(ui.field('oq-job:' + ID).attributes['aria-expanded'], 'false');
+	for (const [filter, query, expected] of [
+		['Aguardando ação (4)', 'LOGIN', ['confirm', 'recover']],
+		['Concluídas (2)', 'LOGIN', ['passed']],
+		['Em andamento (1)', 'LOGIN', []],
+		['Todas (7)', ' access ', ['confirm']],
+		['Todas (7)', 'improve the docs', [ID]],
+	]) {
+		ui.click(filter);
+		ui.type('oq-task-search', query);
+		assert.deepEqual(visible(), expected, filter + ': ' + query);
+		assert.equal(ui.node('.oq-task-empty').hidden, expected.length > 0);
+	}
+	assert.equal(ui.field('oq-job:' + ID).attributes['aria-expanded'], 'false', 'filters preserve manual collapse');
+	assert.equal(ui.field(`oq-reply:${ID}`).value, 'Keep this response');
+	ui.click('Aguardando ação (4)');
+	ui.type('oq-task-search', 'not found');
+	assert.match(ui.node('.oq-task-empty').textContent, /Nenhuma tarefa corresponde/);
+	ui.render({ ...snapshot, running: { ...running('run'), jobId: 'passed' } });
+	assert.deepEqual(visible(), ['passed'], 'the running task bypasses both search and category');
+	assert.equal(ui.button('Retomar descartando sobras').disabled, true, 'existing busy protection remains');
+
+	assert.equal(ui.node('.oq-task-empty').hidden, false, 'zero matches still explains the filter');
+	assert.equal(ui.node('.oq-jobs').children.find((n) => n.textContent.startsWith('A tarefa em execução')).hidden, false);
+	assert.equal(ui.field('oq-task-search').value, 'not found');
+	assert.equal(ui.field('oq-task-filter:waiting').attributes['aria-pressed'], 'true');
+	assert.equal(ui.field('oq-request').value, 'New task draft');
+	assert.equal(ui.field(`oq-reply:${ID}`).value, 'Keep this response');
+	assert.equal(ui.field('oq-job:' + ID).attributes['aria-expanded'], 'false');
+	assert.equal(ui.patch({ ...snapshot, running: { ...running('run'), jobId: 'passed', log: ['new output'] } }), true);
+	const reopened = page(ui.memo);
+	reopened.render(snapshot);
+	assert.equal(reopened.field('oq-task-search').value, 'not found');
+	assert.equal(reopened.field('oq-task-filter:waiting').attributes['aria-pressed'], 'true');
+	ui.click('Limpar filtros');
+	assert.deepEqual(visible(), jobs.map((j) => j.id));
+	assert.equal(ui.field('oq-task-search').value, '');
+	assert.equal(ui.field('oq-job:' + ID).attributes['aria-expanded'], 'false');
+	ui.render(snapshot);
+	assert.equal(ui.field('oq-task-search').value, '');
+	assert.equal(ui.field('oq-job:' + ID).attributes['aria-expanded'], 'false');
+	assert.deepEqual(ui.messages, [], 'filtering sends no commands');
+	ui.render(snapshot);
+	ui.click('Retomar descartando sobras');
+	assert.deepEqual(ui.messages.at(-1), ['orchestra.discard', { id: 'recover' }]);
+	ui.click('Arquivar');
+	assert.deepEqual(ui.messages.at(-1), ['orchestra.archive', { id: 'recover' }]);
+	ui.click('Descartar plano');
+	assert.deepEqual(ui.messages.at(-1), ['orchestra.drop', { id: ID }]);
+	ui.type('oq-task-search', 'missing');
+	ui.render(state({ jobs: [] }));
+	assert.equal(ui.node('.oq-task-empty').hidden, false);
+	assert.match(ui.node('.oq-task-empty').textContent, /Nenhuma tarefa recente/);
+	assert.ok(ui.button('Todas (0)'));
+	ui.click('Limpar filtros');
+	assert.match(ui.node('.oq-task-empty').textContent, /Nenhuma tarefa recente/);
+});

@@ -955,5 +955,22 @@
 	"Avançado": "Advanced",
 	"Depois do teste verde, outro modelo revisa o branch. Isso usa chamadas adicionais e pode aumentar o custo. Problemas encontrados podem gerar reparos antes do PR.": "After the test passes, another model reviews the branch. This uses additional calls and may increase costs. Problems found may trigger repairs before the PR.",
 	"Você pode começar com os padrões: teste {0}; branch base {1}.": "You can start with the defaults: test {0}; base branch {1}.",
-	"Revisar configurações": "Review settings"
+	"Revisar configurações": "Review settings",
+	"Tarefas recentes": "Recent tasks",
+	"Buscar por pedido ou objetivo": "Search request or goal",
+	"A busca cobre apenas as tarefas recentes carregadas (até 20). As contagens incluem todas elas.": "Search covers only the loaded recent tasks (up to 20). Counts include all of them.",
+	"Filtrar tarefas": "Filter tasks",
+	"Em andamento": "In progress",
+	"Aguardando ação": "Awaiting action",
+	"Concluídas": "Completed",
+	"{0} ({1})": "{0} ({1})",
+	"Limpar filtros": "Clear filters",
+	"A tarefa em execução permanece visível mesmo fora da busca ou do filtro.": "The running task stays visible even when it does not match the search or filter.",
+	"{0} de {1} tarefas correspondem à busca e ao filtro.": "{0} of {1} tasks match the search and filter.",
+	"Nenhuma tarefa corresponde à busca e ao filtro. Use Limpar filtros para ver todas.": "No tasks match the search and filter. Use Clear filters to see all tasks.",
+	"Nenhuma tarefa recente. Descreva seu primeiro pedido acima.": "No recent tasks. Describe your first request above.",
+	"Resposta necessária": "Response needed",
+	"Confirmação necessária": "Confirmation needed",
+	"Recuperação necessária": "Recovery needed",
+	"Em andamento inclui espera por cota. Aguardando ação reúne respostas, confirmação e recuperação. Concluídas inclui teste aprovado ou PR aberto.": "In progress includes waiting for quota. Awaiting action includes responses, confirmation and recovery. Completed includes passed tests or an open PR."
 }
