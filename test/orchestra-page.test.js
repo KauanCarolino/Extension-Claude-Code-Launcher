@@ -482,3 +482,58 @@ test('first-task examples fill only an empty request and preserve drafts without
 	existing.render(state());
 	assert.equal(existing.button(examples[0]), null, 'onboarding is limited to the empty task list');
 });
+
+
+test('provider availability is accessible and blocks only a confirmed unavailable choice', () => {
+	const ui = page();
+	const snapshot = (claude, codex, extra = {}) => state({ jobs: [], providers: {
+		providers: [{ id: 'claude', ok: claude, reason: claude ? undefined : 'Claude login required' }, { id: 'codex', ok: codex, reason: codex ? undefined : 'Codex missing' }],
+		gh: { ok: false, reason: 'GitHub login required' }, defaultProvider: 'claude',
+	}, ...extra });
+	const status = (id) => ui.field('oq-status-' + id);
+	ui.render(state({ jobs: [], checkingProviders: true }));
+	for (const id of ['claude', 'codex', 'gh']) {
+		assert.match(status(id).textContent, /\? .*Em verificação/);
+		assert.doesNotMatch(status(id).textContent, /Indisponível/);
+	}
+	ui.type('oq-request', 'Meu rascunho de tarefa');
+	assert.equal(ui.button('Gerar plano').disabled, false, 'unknown does not claim a failure');
+	ui.render(state({ jobs: [], lastError: 'A conferência falhou' }));
+	assert.match(status('claude').textContent, /Ainda não conferido/);
+	assert.equal(ui.field('oq-request').value, 'Meu rascunho de tarefa');
+	const refresh = status('claude').parent.parent.all().find((node) => node.attributes['aria-label'] === 'Conferir de novo');
+	assert.ok(refresh);
+	refresh.dispatch('click');
+	assert.deepEqual(ui.messages.at(-1), ['orchestra.refresh', { key: 'providers' }]);
+
+	ui.render(snapshot(false, true));
+	assert.match(status('claude').textContent, /✕ Claude: Indisponível/);
+	assert.equal(status('claude').tagName, 'summary', 'native details supports keyboard disclosure');
+	assert.match(status('claude').parent.textContent, /Claude login required/);
+	assert.match(status('gh').parent.textContent, /GitHub login required/);
+	assert.match(status('gh').parent.parent.textContent, /GitHub é opcional.*abrir PRs/);
+	assert.equal(ui.button('Gerar plano').disabled, true);
+	assert.match(ui.field('oq-request').parent.textContent, /Escolha outro modelo disponível ou use Conferir de novo/);
+	const sent = ui.messages.length;
+	ui.field('oq-request').dispatch('keydown', { key: 'Enter', ctrlKey: true });
+	ui.button('Gerar plano').dispatch('click');
+	assert.equal(ui.messages.length, sent, 'handlers also reject a blocked choice');
+	ui.choose('oq-task-provider', 'codex');
+	assert.equal(ui.button('Gerar plano').disabled, false);
+	ui.click('Gerar plano');
+	assert.deepEqual(ui.messages.at(-1), ['orchestra.plan', { text: 'Meu rascunho de tarefa', key: 'codex' }]);
+
+	ui.render(snapshot(true, false));
+	assert.equal(ui.field('oq-task-provider').value, 'codex', 'the selected provider never silently changes');
+	assert.equal(ui.button('Gerar plano').disabled, true);
+	ui.choose('oq-task-provider', 'claude');
+	assert.equal(ui.button('Gerar plano').disabled, false, 'one provider suffices even without GitHub');
+	assert.match(status('claude').textContent, /✓ Claude: Disponível/);
+	ui.render(snapshot(false, false));
+	assert.equal(ui.button('Gerar plano').disabled, true);
+	assert.equal(ui.field('oq-request').value, 'Meu rascunho de tarefa');
+	ui.render(snapshot(false, false, { checkingProviders: true }));
+	assert.equal(ui.button('Gerar plano').disabled, true, 'retry keeps a previous conclusive block');
+	ui.render(snapshot(true, false));
+	assert.equal(ui.button('Gerar plano').disabled, false);
+});

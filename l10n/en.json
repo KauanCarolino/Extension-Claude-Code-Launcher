@@ -900,5 +900,12 @@
 	"aprovada por {0}": "approved by {0}",
 	"aprovada por {0}, antes do último commit": "approved by {0}, before the last commit",
 	"Worktree": "Worktree",
-	"Abrir a worktree numa janela nova": "Open the worktree in a new window"
+	"Abrir a worktree numa janela nova": "Open the worktree in a new window",
+	"Disponível": "Available",
+	"Em verificação": "Checking",
+	"Ainda não conferido": "Not checked yet",
+	"Motivo não informado.": "No reason provided.",
+	"Use Conferir de novo para consultar a disponibilidade.": "Use Check again to check availability.",
+	"Basta Claude ou Codex disponível para tarefas locais. GitHub é opcional e necessário apenas para abrir PRs.": "One available provider, Claude or Codex, is enough for local tasks. GitHub is optional and only required to open PRs.",
+	"O provedor {0} está indisponível. Escolha outro modelo disponível ou use Conferir de novo. Seu rascunho foi mantido.": "Provider {0} is unavailable. Choose another available model or use Check again. Your draft was kept."
 }

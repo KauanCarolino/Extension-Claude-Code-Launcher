@@ -575,16 +575,17 @@
 
 	function providerBar(state, send) {
 		const bar = el('div', 'oq-providers');
-		const items = state.providers ? [...state.providers.providers, { id: 'gh', ...state.providers.gh }] : [];
-		if (!state.providers) {
-			bar.append(el('span', 'muted', state.checkingProviders ? t('Conferindo claude, codex e gh…') : t('Modelos ainda não conferidos.')));
-		}
-		for (const p of items) {
-			const chip = el('span', 'oq-chip' + (p.ok ? ' ok' : ' off'));
-			chip.append(el('span', 'oq-dot'), el('span', null, p.id));
-			chip.title = p.ok ? (p.id === 'gh' ? t('Pronto para abrir PRs') : t('Pronto')) : (p.reason || t('Indisponível'));
+		for (const [id, name] of [['claude', 'Claude'], ['codex', 'Codex'], ['gh', 'GitHub']]) {
+			const status = state.providers && (id === 'gh' ? state.providers.gh : state.providers.providers.find((p) => p.id === id));
+			const known = status && typeof status.ok === 'boolean';
+			const text = known ? (status.ok ? t('Disponível') : t('Indisponível')) : (state.checkingProviders ? t('Em verificação') : t('Ainda não conferido'));
+			const chip = el('details', 'oq-chip' + (known ? (status.ok ? ' ok' : ' off') : ''));
+			const summary = el('summary', null, (known ? (status.ok ? '✓ ' : '✕ ') : '? ') + name + ': ' + text);
+			summary.dataset.focusKey = 'oq-status-' + id;
+			chip.append(summary, el('p', 'oq-provider-reason', known ? (status.reason || (status.ok ? t('Pronto') : t('Motivo não informado.'))) : t('Use Conferir de novo para consultar a disponibilidade.')));
 			bar.append(chip);
 		}
+		bar.append(el('p', 'oq-provider-help', t('Basta Claude ou Codex disponível para tarefas locais. GitHub é opcional e necessário apenas para abrir PRs.')));
 		const refresh = iconBtn(state.checkingProviders ? 'loading' : 'refresh', t('Conferir de novo'), () => send('orchestra.refresh', { key: 'providers' }), state.checkingProviders);
 		if (state.checkingProviders) { refresh.querySelector('.codicon')?.classList.add('codicon-modifier-spin'); }
 		bar.append(refresh);
@@ -595,6 +596,11 @@
 	function vague(text) {
 		const words = text.trim().split(/\s+/).filter(Boolean).length;
 		return words > 0 && words < 5;
+	}
+
+	function unavailableForPlan(state) {
+		const effective = provider || state.project?.defaultProvider || state.providers?.defaultProvider || 'claude';
+		return state.providers && !state.providers.providers.find((p) => p.id === effective && p.ok) ? effective : null;
 	}
 
 	function requestForm(state, send, busy) {
@@ -613,7 +619,7 @@
 		tip.hidden = !vague(area.value);
 		const submit = () => {
 			const text = draftOf('draft');
-			if (busy || !text.trim()) { return; }
+			if (busy || unavailableForPlan(state) || !text.trim()) { return; }
 			// O pedido fica na caixa até a extensão dizer que um job nasceu dele.
 			const wait = pending();
 			wait.plan = { seq: state.planOutcome ? state.planOutcome.seq : 0, text };
@@ -623,7 +629,7 @@
 		const exampleButtons = [];
 		function updateDraft() {
 			setDraft('draft', area.value);
-			plan.disabled = busy || !area.value.trim();
+			plan.disabled = busy || !!unavailableForPlan(state) || !area.value.trim();
 			tip.hidden = !vague(area.value);
 			for (const button of exampleButtons) { button.disabled = busy || area.value.length > 0; }
 		}
@@ -664,25 +670,43 @@
 		const select = /** @type {HTMLSelectElement} */ (el('select', 'oq-select'));
 		select.setAttribute('aria-label', t('Modelo da tarefa'));
 		label.title = t('O modelo planeja e executa os passos. Se ele bater na cota, o outro assume.');
-		const def = state.providers && state.providers.defaultProvider;
+		const def = state.project?.defaultProvider || state.providers?.defaultProvider || 'claude';
 		for (const [value, name] of [['', def ? t('Padrão ({0})', def) : t('Modelo padrão')], ['claude', 'Claude'], ['codex', 'Codex']]) {
 			const option = el('option', null, name);
 			option.value = value;
 			option.selected = value === provider;
 			select.append(option);
 		}
-		select.addEventListener('change', () => { provider = select.value; });
+		select.dataset.focusKey = 'oq-task-provider';
+		select.value = provider;
+		select.addEventListener('change', () => {
+			provider = select.value;
+			updateAvailability();
+		});
 		label.append(select);
 		options.append(label);
 		form.append(options);
 
 		const actions = el('div', 'oq-form-actions');
-		const plan = btn('btn-primary', 'sparkle', t('Gerar plano'), submit, busy || !area.value.trim());
+		const plan = btn('btn-primary', 'sparkle', t('Gerar plano'), submit, busy || !!unavailableForPlan(state) || !area.value.trim());
 		plan.title = 'Ctrl+Enter';
 		const note = el('span', 'oq-note', t('Nada é editado antes de você confirmar o plano.'));
 		note.id = 'oq-request-note';
 		actions.append(plan, note);
 		form.append(actions);
+		const availability = el('p', 'oq-tip');
+		availability.id = 'oq-plan-availability';
+		availability.setAttribute('role', 'status');
+		select.setAttribute('aria-describedby', availability.id);
+		plan.setAttribute('aria-describedby', availability.id);
+		function updateAvailability() {
+			const blocked = unavailableForPlan(state);
+			availability.textContent = blocked ? t('O provedor {0} está indisponível. Escolha outro modelo disponível ou use Conferir de novo. Seu rascunho foi mantido.', blocked) : '';
+			availability.hidden = !blocked;
+			plan.disabled = busy || !!blocked || !area.value.trim();
+		}
+		updateAvailability();
+		form.append(availability);
 		return form;
 	}
 
@@ -830,7 +854,7 @@
 		const area = replyArea(key, t('Sua resposta'), t('Resposta às perguntas do planner'), 3);
 		const answer = () => {
 			const text = draftOf(key);
-			if (busy || !text.trim()) { return; }
+			if (busy || unavailableForPlan(state) || !text.trim()) { return; }
 			remember(key, job);
 			send('orchestra.replan', { id: job.id, text });
 		};
@@ -862,7 +886,7 @@
 		const area = replyArea(key, t('O que mudar no plano? Ex.: tire o passo 6 e junte o 5 com o 7'), t('Mudanças no plano'), 3);
 		const submit = () => {
 			const text = draftOf(key);
-			if (busy || !text.trim()) { return; }
+			if (busy || unavailableForPlan(state) || !text.trim()) { return; }
 			remember(key, job);
 			send('orchestra.replan', { id: job.id, text });
 		};
@@ -872,7 +896,7 @@
 		});
 		box.append(area);
 		const row = el('div', 'oq-form-actions');
-		const go = btn('btn-primary btn-sm', 'refresh', t('Refazer o plano'), submit, busy || !area.value.trim());
+		const go = btn('btn-primary btn-sm', 'refresh', t('Refazer o plano'), submit, busy || !!unavailableForPlan(state) || !area.value.trim());
 		area.addEventListener('input', () => { go.disabled = busy || !area.value.trim(); });
 		row.append(go, btn('btn-ghost btn-sm', null, t('Cancelar'), close));
 		box.append(row);

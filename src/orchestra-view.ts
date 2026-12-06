@@ -7,7 +7,7 @@ import * as vscode from 'vscode';
 import { t } from './i18n';
 import { findExecutable } from './node-runtime';
 import {
-	actionArgs, atTurnCeiling, chatContext, cliError, codexHome, parseCodexModels, jobActions, locksOwnedBy, otherProviderOf, parseProviders, projectTemplate, PROVIDERS, readJobs, repoRootOf, resolveCli, stopHint, stopProcess,
+	actionArgs, atTurnCeiling, chatContext, cliError, codexHome, parseCodexModels, jobActions, locksOwnedBy, otherProviderOf, parseProviders, planProviderError, projectTemplate, PROVIDERS, readJobs, repoRootOf, resolveCli, stopHint, stopProcess,
 	validJobId, validRequest, validStepId,
 	type CliCommand, type CodexModelView, type JobView, type OrchestraAction, type OrchestraProvider, type ProvidersView,
 } from './orchestra';
@@ -182,10 +182,14 @@ export class OrchestraController implements vscode.Disposable {
 			// A pasta mudou durante a checagem: o resultado é da outra, e a checagem recomeça para esta.
 			stale = this.folder()?.root !== folder.root;
 			if (!stale) {
-				this.providers = parseProviders(stdout);
+				const result = parseProviders(stdout);
+				if (result) { this.providers = result; this.lastError = undefined; }
 				// Sem resposta (project.json inválido, pasta fora de um repositório): o motivo aparece na aba.
-				if (!this.providers) { this.lastError = cliError(stderr) ?? t('A conferência dos modelos falhou; veja o canal Orquestra.'); }
+				if (!result) { this.lastError = cliError(stderr) ?? t('A conferência dos modelos falhou; veja o canal Orquestra.'); }
 			}
+		} catch {
+			stale = this.folder()?.root !== folder.root;
+			if (!stale) { this.lastError = t('A conferência dos modelos falhou; veja o canal Orquestra.'); }
 		} finally {
 			this.checkingProviders = false;
 			this.schedulePost(0);
@@ -381,6 +385,7 @@ export class OrchestraController implements vscode.Disposable {
 				if (!project || typeof project !== 'object' || Array.isArray(project)) { throw new Error('project.json must be an object'); }
 			} catch (error) { projectError = error instanceof Error ? error.message : String(error); }
 		}
+		if (this.providers) { this.providers.defaultProvider = project?.defaultProvider === 'codex' ? 'codex' : 'claude'; }
 		this.postToView({
 			type: 'orchestra',
 			folders: folders.map((f) => f.name),
@@ -431,6 +436,8 @@ export class OrchestraController implements vscode.Disposable {
 	/** Planeja e conta à página se um job nasceu do pedido: sem job (árvore suja, lock, CLI ausente), o texto continua lá. */
 	private async plan(provider: OrchestraProvider | undefined, text: string): Promise<void> {
 		const folder = this.folder();
+		const error = planProviderError(this.providers, provider);
+		if (error) { this.lastError = error; this.schedulePost(0); return; }
 		const before = new Set(this.jobs.map((j) => j.id));
 		const context = [...this.contextFiles];
 		const finished = await this.start({ kind: 'plan', provider, context }, t('Planejando…'), text);

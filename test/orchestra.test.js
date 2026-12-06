@@ -287,7 +287,8 @@ test('providers, errors and the project template', () => {
 	assert.deepEqual(p, { providers: [{ id: 'claude', ok: true, reason: undefined }, { id: 'codex', ok: false, reason: 'not logged in' }], gh: { ok: true, reason: undefined }, defaultProvider: 'claude' });
 	assert.equal(o.parseProviders('garbage'), undefined);
 	assert.equal(o.parseProviders('{"providers":"claude"}'), undefined, 'a list is required');
-	assert.equal(o.parseProviders('log line\n{"providers":[],"gh":{}}').providers.length, 0, 'only the last line is JSON');
+	assert.equal(o.parseProviders('log line\n{"providers":[],"gh":{}}'), undefined, 'an incomplete check is not a confirmed failure');
+	assert.deepEqual(o.parseProviders('log line\n' + JSON.stringify(p)), p, 'only the last line is JSON');
 	assert.equal(o.cliError('Planning with claude…\norquestra: The working tree has uncommitted changes (a.txt).\n'), 'The working tree has uncommitted changes (a.txt).');
 	assert.equal(o.cliError('just logs'), undefined);
 	assert.equal(JSON.parse(o.projectTemplate('{"scripts":{"test":"node --test"}}')).test, 'npm test');
@@ -333,4 +334,15 @@ test('codex models: the list the Codex CLI caches for the account, in its order,
 	assert.equal(o.codexHome({ CODEX_HOME: '/opt/codex' }, '/home/me'), '/opt/codex');
 	assert.equal(o.codexHome({ CODEX_HOME: 'relative' }, '/home/me'), path.join('/home/me', '.codex'));
 	assert.equal(o.codexHome({}, '/home/me'), path.join('/home/me', '.codex'));
+});
+
+
+test('planning validates the effective provider without requiring GitHub or switching providers', () => {
+	const snapshot = (claude, codex, defaultProvider = 'claude') => ({ providers: [{ id: 'claude', ok: claude }, { id: 'codex', ok: codex }], gh: { ok: false }, defaultProvider });
+	assert.equal(o.planProviderError(undefined), undefined, 'unknown is not a confirmed failure');
+	assert.equal(o.planProviderError(snapshot(true, false)), undefined, 'GitHub is optional');
+	assert.match(o.planProviderError(snapshot(false, true)), /claude/);
+	assert.equal(o.planProviderError(snapshot(false, true), 'codex'), undefined);
+	assert.match(o.planProviderError(snapshot(true, false, 'codex')), /codex/);
+	assert.match(o.planProviderError(snapshot(false, false), 'codex'), /Escolha outro.*Conferir de novo/);
 });

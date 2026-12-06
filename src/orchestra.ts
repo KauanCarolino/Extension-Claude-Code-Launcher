@@ -484,14 +484,22 @@ export interface ProvidersView {
 	defaultProvider?: string;
 }
 
+/** Só um resultado conclusivo bloqueia; nunca escolhe outro provedor pela pessoa. */
+export function planProviderError(providers: ProvidersView | undefined, provider?: OrchestraProvider): string | undefined {
+	const effective = provider ?? (providers?.defaultProvider === 'codex' ? 'codex' : 'claude');
+	if (!providers || providers.providers.find((p) => p.id === effective)?.ok) { return undefined; }
+	return t('O provedor {0} está indisponível. Escolha outro modelo disponível ou use Conferir de novo. Seu rascunho foi mantido.', effective);
+}
+
 /** Lê a saída de `orquestra providers --json`. */
 export function parseProviders(stdout: string): ProvidersView | undefined {
 	try {
 		const raw = obj(JSON.parse(stdout.trim().split(/\r?\n/).pop() ?? ''));
-		if (!Array.isArray(raw.providers)) { return undefined; }
+		const providers = raw.providers;
+		if (!Array.isArray(providers) || !PROVIDERS.every((id) => providers.filter((p: unknown) => obj(p).id === id && typeof obj(p).ok === 'boolean').length === 1) || typeof obj(raw.gh).ok !== 'boolean') { return undefined; }
 		const status = (v: unknown) => { const s = obj(v); return { ok: s.ok === true, reason: str(s.reason, 500) }; };
 		return {
-			providers: raw.providers.slice(0, 8).map((p) => ({ id: str(obj(p).id, 32) ?? '?', ...status(p) })),
+			providers: providers.slice(0, 8).map((p) => ({ id: str(obj(p).id, 32) ?? '?', ...status(p) })),
 			gh: status(raw.gh),
 			defaultProvider: str(raw.defaultProvider, 32),
 		};

@@ -168,3 +168,11 @@
 }
 .tabbar:has(~ .oq) { overflow: visible; }
 .tabbar:has(~ .oq) .tabbar-tab.active span:not(.codicon) { white-space: normal; overflow: visible; overflow-wrap: anywhere; }
+
+.oq-chip:has(summary) { display: block; max-width: 100%; }
+.oq-chip summary { cursor: pointer; }
+.oq-chip summary:focus-visible { outline: 2px solid var(--vscode-focusBorder); outline-offset: 2px; }
+.oq-provider-reason { white-space: pre-wrap; overflow-wrap: anywhere; margin: 6px 0; }
+.oq-provider-help { flex-basis: 100%; color: var(--muted); margin: 4px 0; }
+.oq-chip.ok:has(summary) { color: var(--add-fg, var(--vscode-testing-iconPassed)); }
+.oq-chip.off:has(summary) { color: var(--del-fg, var(--vscode-testing-iconFailed)); }
