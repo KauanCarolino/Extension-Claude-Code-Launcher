@@ -191,6 +191,13 @@
 			tasks.append(emptyState('folder', t('Abra uma pasta'), t('O orquestrador trabalha num repositório git aberto no editor.')));
 			return;
 		}
+		if (!state.hasProject && !state.jobs.length && state.project) {
+			const notice = el('aside', 'oq-setup-notice');
+			notice.dataset.focusKey = 'oq-setup-notice';
+			notice.append(el('span', null, t('Você pode começar com os padrões: teste {0}; branch base {1}.', configTestText(state.project.test), String(state.project.baseBranch ?? 'main'))),
+				btn('btn-secondary btn-sm', 'gear', t('Revisar configurações'), () => select(true)));
+			tasks.append(notice);
+		}
 		if (!state.cli.found) {
 			const box = emptyState('rocket', t('CLI orquestra não encontrada'),
 				t('A CLI vem com a extensão. Se ela não aparece, confira o caminho na configuração (ele precisa existir) ou deixe-a vazia; em desenvolvimento, rode npm run compile.'));
@@ -223,6 +230,10 @@
 	/** O mesmo formato que a CLI aceita em `models` (orchestrator/src/project.ts). */
 	const MODEL_NAME = /^[A-Za-z0-9][A-Za-z0-9._:/[\]-]{0,99}$/;
 	const MAX_TIMEOUT_SEC = 86400;
+	const LANGUAGE_NAME = /^[\p{L}\p{N}][\p{L}\p{N} ()._-]{1,39}$/u;
+	function configTestText(value) {
+		return Array.isArray(value) ? value.map((arg) => /^[A-Za-z0-9_./:-]+$/.test(arg) ? arg : "'" + arg.replace(/'/g, "'\"'\"'") + "'").join(' ') : String(value ?? 'npm test');
+	}
 	/** Aba de modelos aberta nas configurações; vazia segue o provedor padrão. */
 	let modelTab = '';
 
@@ -232,6 +243,7 @@
 		const routes = (models) => Object.fromEntries(MODEL_ROUTES.map(([key]) => [key, String((models && models[key]) || '').trim()]));
 		return {
 			claude: routes(s.claude), codex: routes(s.codex),
+			test: configTestText(s.test), baseBranch: String(s.baseBranch ?? 'main'), language: String(s.language ?? '').trim(),
 			defaultProvider: s.defaultProvider === 'codex' ? 'codex' : 'claude',
 			modelTimeoutSec: String(s.modelTimeoutSec ?? 1800).trim(),
 			maxRepairCycles: String(s.maxRepairCycles ?? 2).trim(),
@@ -242,15 +254,20 @@
 
 	function projectValues(project) {
 		const models = project.models && typeof project.models === 'object' ? project.models : {};
-		return formValues({ claude: models.claude, codex: models.codex, defaultProvider: project.defaultProvider,
+		return formValues({ test: project.test, baseBranch: project.baseBranch, language: project.language, claude: models.claude, codex: models.codex, defaultProvider: project.defaultProvider,
 			modelTimeoutSec: project.modelTimeoutSec, maxRepairCycles: project.maxRepairCycles, review: project.review, worktree: project.worktree });
 	}
 
 	function sameValues(a, b) { return JSON.stringify(formValues(a)) === JSON.stringify(formValues(b)); }
 
 	/** Erros por campo (`modelTimeoutSec`, `codex:plan`…), com as mesmas regras da extensão e da CLI. */
-	function fieldErrors(values) {
+	function fieldErrors(values, current) {
 		const errors = {};
+		if (!values.test.trim()) { errors.test = t('Informe o comando que verifica o projeto.'); }
+		if (!values.baseBranch.trim()) { errors.baseBranch = t('Informe a branch de onde as tarefas devem partir.'); }
+		if ((values.language || (current && current.language)) && !LANGUAGE_NAME.test(values.language)) {
+			errors.language = t('Informe um idioma de 2 a 40 caracteres, como Português ou English.');
+		}
 		const timeout = String(values.modelTimeoutSec).trim();
 		if (!/^\d+$/.test(timeout) || Number(timeout) < 1 || Number(timeout) > MAX_TIMEOUT_SEC) {
 			errors.modelTimeoutSec = t('Use um número inteiro de 1 a {0}.', String(MAX_TIMEOUT_SEC));
@@ -267,15 +284,12 @@
 	function configuration(state, send, busy) {
 		const panel = el('div', 'oq oq-settings');
 		const project = el('section', 'oq-form oq-settings-section');
-		project.append(el('h3', 'oq-questions-title', t('Projeto')));
+		project.append(el('h3', 'oq-questions-title', t('Configuração inicial')));
 		if (state.hasFolder) {
 			if (state.projectError) { project.append(el('p', 'oq-error', state.projectError)); }
 			if (state.project) { project.append(projectSettings(state, send, busy, redraw)); }
 			const file = el('div', 'oq-config-group');
-			if (!state.hasProject) {
-				file.append(el('p', 'oq-tip', t('Sem .orquestra/project.json: o teste usado é npm test, na branch base main.')));
-			}
-			file.append(el('p', 'oq-tip', t('Testes, branch base, permissões e pull request ficam no arquivo do projeto.')));
+			file.append(el('p', 'oq-tip', t('Permissões, preparo e pull request também podem ser ajustados no JSON do projeto.')));
 			const actions = el('div', 'oq-form-actions');
 			const label = state.hasProject ? t('Abrir configuração do projeto') : t('Criar configuração do projeto');
 			actions.append(btn('btn-secondary btn-sm', 'file-code', label, () => send('orchestra.createProject'), busy));
@@ -314,10 +328,10 @@
 		const otherRoutes = () => { const list = memo.get(otherKey); return Array.isArray(list) ? list : []; };
 		const current = projectValues(state.project);
 		const saving = memo.get(savingKey);
-		if (saving && sameValues(saving, current)) {
+		if (saving && state.hasProject && !state.projectError && sameValues(saving, current)) {
 			// O arquivo voltou com o que foi enviado: a gravação deu certo.
 			memo.set(savingKey, undefined);
-			memo.set(savedKey, Date.now());
+			memo.set(savedKey, { at: Date.now(), values: saving });
 		}
 		/** @type {any} */
 		let saved = memo.get(draftKey);
@@ -325,10 +339,11 @@
 		if (saved && (typeof saved !== 'object' || typeof saved.claude !== 'object' || typeof saved.codex !== 'object' || sameValues(saved, current))) {
 			memo.set(draftKey, undefined); saved = undefined;
 		}
-		const values = saved ? formValues(saved) : formValues(current);
-		const savedAt = Number(memo.get(savedKey)) || 0;
-		const justSaved = Date.now() - savedAt < 60000;
-		if (savedAt && !justSaved) { memo.set(savedKey, undefined); }
+		const values = saved ? formValues({ ...current, ...saved }) : formValues(current);
+		const confirmation = memo.get(savedKey);
+		const justSaved = confirmation && Date.now() - confirmation.at < 60000 && state.hasProject
+			&& !state.projectError && sameValues(confirmation.values, current);
+		if (confirmation && !justSaved) { memo.set(savedKey, undefined); }
 		if (!PROVIDER_IDS.includes(modelTab)) { modelTab = values.defaultProvider; }
 
 		/** @type {Array<{ id: string, name: string, description?: string }>} */
@@ -351,6 +366,24 @@
 			refresh();
 		}
 
+		if (!state.hasProject) {
+			box.append(el('p', 'oq-tip', t('Estes são os padrões efetivos. Salvar alterações cria .orquestra/project.json. Você pode continuar com os padrões.')));
+		}
+		for (const [key, label, hint] of [
+			['test', t('Comando de teste'), t('Comando que verifica se a mudança funciona, como npm test.')],
+			['baseBranch', t('Branch base'), t('Branch de onde as novas tarefas devem partir, como main.')],
+			['language', t('Idioma do planejamento'), t('Use Português, English ou outro idioma. Vazio mantém a escolha automática quando não há idioma configurado.')],
+		]) {
+			const row = el('label', 'oq-config-field');
+			const input = el('input', 'oq-request oq-config-input');
+			input.type = 'text'; input.value = values[key]; input.disabled = busy;
+			input.dataset.focusKey = 'oq-' + key;
+			input.spellcheck = false;
+			input.addEventListener('input', () => { values[key] = input.value; changed(); });
+			row.append(el('span', 'oq-questions-title', label), el('span', 'oq-tip', hint), input, errorFor(key, input));
+			box.append(row);
+		}
+
 		// Provedor primeiro: ele decide quais modelos a pessoa está vendo logo abaixo.
 		const providerRow = el('label', 'oq-config-field');
 		providerRow.append(el('span', 'oq-questions-title', t('Provedor padrão')),
@@ -371,6 +404,12 @@
 		providerRow.append(providerSelect);
 		box.append(providerRow);
 
+		const advanced = el('details', 'oq-advanced');
+		advanced.dataset.focusKey = 'oq-advanced';
+		advanced.open = memo.get('projectAdvanced:' + state.folderIndex) === true;
+		advanced.addEventListener('toggle', () => memo.set('projectAdvanced:' + state.folderIndex, advanced.open));
+		advanced.append(el('summary', 'oq-questions-title', t('Avançado')));
+		box.append(advanced);
 		const models = el('div', 'oq-config-group');
 		models.append(el('span', 'oq-questions-title', t('Modelos por etapa')),
 			el('p', 'oq-tip', t('Cada provedor tem os seus. Etapa sem modelo usa o padrão da CLI do provedor.')));
@@ -449,7 +488,7 @@
 			groups.codex.append(codexRow);
 		}
 		for (const id of PROVIDER_IDS) { models.append(groups[id]); }
-		box.append(models);
+		advanced.append(models);
 		function showTab(id) {
 			modelTab = id;
 			for (const other of PROVIDER_IDS) {
@@ -490,7 +529,7 @@
 		repairRow.append(repairSelect);
 		limits.append(repairRow);
 		const toggles = [
-			['review', t('Revisão cruzada'), t('Depois do teste verde, o outro modelo revisa o branch. Os problemas que ele achar viram um reparo; se sobrarem, o PR espera você.')],
+			['review', t('Revisão cruzada'), t('Depois do teste verde, outro modelo revisa o branch. Isso usa chamadas adicionais e pode aumentar o custo. Problemas encontrados podem gerar reparos antes do PR.')],
 			['worktree', t('Uma worktree por tarefa'), t('A tarefa roda numa pasta própria, fora da sua árvore: você continua trabalhando enquanto ela roda. Projetos com dependências precisam de "setup" (ex.: npm ci) no arquivo do projeto.')],
 		];
 		for (const [key, label, hint] of toggles) {
@@ -504,14 +543,18 @@
 			row.append(check, el('span', null, label));
 			limits.append(row, el('span', 'oq-tip', hint));
 		}
-		box.append(limits);
+		advanced.append(limits);
 
 		const actions = el('div', 'oq-form-actions oq-settings-actions');
 		const save = btn('btn-primary btn-sm', 'save', t('Salvar configurações'), () => {
-			if (Object.keys(fieldErrors(values)).length || sameValues(values, current)) { return; }
+			if (Object.keys(fieldErrors(values, current)).length || sameValues(values, current)) { return; }
 			const clean = formValues(values);
 			const routes = (id) => Object.fromEntries(MODEL_ROUTES.map(([key]) => [key, clean[id][key]]));
-			send('orchestra.saveProject', { text: JSON.stringify({ models: { claude: routes('claude'), codex: routes('codex') },
+			const essentials = {};
+			for (const key of ['test', 'baseBranch', 'language']) {
+				if (clean[key] !== current[key]) { essentials[key] = clean[key]; }
+			}
+			send('orchestra.saveProject', { text: JSON.stringify({ ...essentials, models: { claude: routes('claude'), codex: routes('codex') },
 				defaultProvider: clean.defaultProvider, modelTimeoutSec: Number(clean.modelTimeoutSec), maxRepairCycles: Number(clean.maxRepairCycles),
 				review: clean.review === 'true', worktree: clean.worktree === 'true' }) });
 			memo.set(draftKey, values);
@@ -531,7 +574,7 @@
 		box.append(actions);
 
 		function refresh() {
-			const errors = fieldErrors(values);
+			const errors = fieldErrors(values, current);
 			for (const [key, node] of errorNodes) {
 				const message = errors[key] || '';
 				node.textContent = message;

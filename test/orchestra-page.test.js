@@ -537,3 +537,67 @@ test('provider availability is accessible and blocks only a confirmed unavailabl
 	ui.render(snapshot(true, false));
 	assert.equal(ui.button('Gerar plano').disabled, false);
 });
+
+test('guided setup covers initial creation, drafts, field errors, advanced options and confirmed saves', () => {
+	const ui = page();
+	const defaults = { test: 'npm test', baseBranch: 'main', language: null, models: {}, defaultProvider: 'claude',
+		modelTimeoutSec: 1800, maxRepairCycles: 2, review: false, worktree: false };
+	const initial = state({ hasProject: false, jobs: [], project: defaults });
+	ui.render(initial);
+	assert.match(ui.field('oq-setup-notice').textContent, /npm test; branch base main/);
+	ui.click('Revisar configurações');
+	assert.equal(ui.memo.get('showConfig'), true);
+	assert.equal(ui.field('oq-test').value, 'npm test');
+	assert.equal(ui.field('oq-baseBranch').value, 'main');
+	assert.equal(ui.field('oq-language').value, '');
+	assert.equal(ui.field('oq-defaultProvider').value, 'claude');
+	assert.match(ui.field('oq-test').parent.parent.textContent, /Salvar alterações cria/);
+	assert.equal(ui.button('Salvar configurações').disabled, true);
+	ui.click('Tarefas');
+	assert.equal(ui.memo.get('showConfig'), undefined, 'defaults need no registration');
+	ui.click('Configurações do orquestrador');
+	const advanced = ui.field('oq-advanced');
+	assert.equal(advanced.open, false);
+	advanced.open = true; advanced.dispatch('toggle');
+	assert.equal(ui.field('oq-model-plan').parent.parent.parent.parent, advanced);
+	assert.match(advanced.textContent, /chamadas adicionais.*custo/);
+	assert.match(advanced.textContent, /fora da sua árvore/);
+	for (const [key, bad] of [['test', ' '], ['baseBranch', ''], ['language', 'x!']]) {
+		ui.type('oq-' + key, bad);
+		assert.equal(ui.field('oq-' + key).attributes['aria-invalid'], 'true');
+		assert.equal(ui.field('oq-' + key).attributes['aria-describedby'], 'oq-error-' + key);
+		assert.equal(ui.field('oq-error-' + key).hidden, false);
+		assert.equal(ui.button('Salvar configurações').disabled, true);
+		ui.type('oq-' + key, { test: 'npm run check', baseBranch: 'develop', language: 'Português' }[key]);
+	}
+	ui.choose('oq-defaultProvider', 'codex');
+	ui.render(initial);
+	assert.equal(ui.field('oq-advanced').open, true);
+	assert.equal(ui.field('oq-test').value, 'npm run check');
+	ui.click('Salvar configurações');
+	const sent = JSON.parse(ui.messages.at(-1)[1].text);
+	assert.equal(sent.test, 'npm run check');
+	assert.equal(sent.baseBranch, 'develop');
+	assert.equal(sent.language, 'Português');
+	assert.equal(sent.defaultProvider, 'codex');
+	ui.render(initial);
+	assert.doesNotMatch(ui.field('oq-settings-status').textContent, /Configurações salvas/);
+	const confirmed = state({ jobs: [], project: { ...defaults, ...sent } });
+	ui.render({ ...confirmed, project: { ...confirmed.project, language: 'English' } });
+	assert.doesNotMatch(ui.field('oq-settings-status').textContent, /Configurações salvas/);
+	ui.render(confirmed);
+	assert.match(ui.field('oq-settings-status').textContent, /^Configurações salvas/);
+	assert.equal(ui.button('Salvar configurações').disabled, true);
+	ui.type('oq-test', 'npm test -- --watch');
+	ui.render(confirmed);
+	assert.equal(ui.field('oq-test').value, 'npm test -- --watch');
+	ui.click('Descartar alterações');
+	assert.equal(ui.field('oq-test').value, 'npm run check');
+	assert.equal(ui.field('oq-advanced').open, true);
+	ui.render({ ...confirmed, project: { ...confirmed.project, test: ['npm', 'run', 'check', '--', 'two words'] } });
+	assert.doesNotMatch(ui.field('oq-settings-status').textContent, /Configurações salvas/);
+	assert.equal(ui.field('oq-test').value, "npm run check -- 'two words'");
+	ui.type('oq-baseBranch', 'release');
+	ui.click('Salvar configurações');
+	assert.equal(JSON.parse(ui.messages.at(-1)[1].text).test, undefined, 'an unchanged argv command stays intact');
+});

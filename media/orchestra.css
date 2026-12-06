@@ -176,3 +176,11 @@
 .oq-provider-help { flex-basis: 100%; color: var(--muted); margin: 4px 0; }
 .oq-chip.ok:has(summary) { color: var(--add-fg, var(--vscode-testing-iconPassed)); }
 .oq-chip.off:has(summary) { color: var(--del-fg, var(--vscode-testing-iconFailed)); }
+
+.oq-setup-notice { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 9px 12px; border: 1px solid var(--border-subtle); border-radius: var(--radius); background: var(--surface); font-size: var(--text-sm); overflow-wrap: anywhere; }
+.oq-setup-notice > span { flex: 1 1 180px; }
+.oq-advanced { min-width: 0; border: 1px solid var(--border-subtle); border-radius: var(--radius); padding: 10px; }
+.oq-advanced > summary { cursor: pointer; }
+.oq-advanced > summary:focus-visible { outline: 1px solid var(--focus); outline-offset: 3px; }
+.oq-advanced[open] > summary { margin-bottom: 12px; }
+.oq-advanced > .oq-config-group { margin-top: 12px; }
