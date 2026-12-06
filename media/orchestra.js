@@ -1000,10 +1000,10 @@
 		if (!mine && job.resumeAt) { card.append(el('p', 'oq-resume-at', resumeText(job.resumeAt, state.autoResume !== false))); }
 		if (!mine && job.review && job.review.current && !job.review.approved) { card.append(reviewBox(job)); }
 		// As perguntas do planner ficam à vista: sem resposta, a tarefa não anda.
-		if (questions) { card.append(questionsBox(job, send, busy)); }
+		if (questions) { card.append(questionsBox(job, state, send, busy)); }
 		if (open) { card.append(jobBody(job, state, send, busy)); }
 		card.append(jobActions(job, state, send, busy));
-		if (awaiting && replanOpen.has(job.id)) { card.append(replanBox(job, send, busy)); }
+		if (awaiting && replanOpen.has(job.id)) { card.append(replanBox(job, state, send, busy)); }
 		return card;
 	}
 
@@ -1051,7 +1051,7 @@
 		return area;
 	}
 
-	function questionsBox(job, send, busy) {
+	function questionsBox(job, state, send, busy) {
 		const box = el('div', 'oq-questions');
 		box.append(el('p', 'oq-questions-title', t('O planner perguntou:')));
 		const list = el('ol', 'oq-question-list');
@@ -1079,7 +1079,7 @@
 		return box;
 	}
 
-	function replanBox(job, send, busy) {
+	function replanBox(job, state, send, busy) {
 		const box = el('div', 'oq-replan');
 		const key = 'replan:' + job.id;
 		// Fecha sem redesenhar o card, e o botão que a abriu volta a dizer "fechada" aos leitores de tela.
