@@ -26,6 +26,8 @@
 	const replanOpen = new Set();
 	/** Estado do último desenho completo, sem o log: igual a ele, só o log muda e as caixas de texto ficam intactas. */
 	let lastStructure = null;
+	let announcements = null;
+	let lastAnnouncement = null;
 
 	function structureKey(state) {
 		if (!state) { return null; }
@@ -127,6 +129,19 @@
 		const wrap = el('div', 'oq');
 		host.append(wrap);
 		if (!state) { wrap.append(el('div', 'sk-empty', t('Carregando…'))); return; }
+		// Esta região só muda com o resumo das tarefas, nunca com linhas de log.
+		if (!announcements) {
+			announcements = el('div', 'oq-announcements');
+			announcements.setAttribute('role', 'status');
+			announcements.setAttribute('aria-live', 'polite');
+			announcements.setAttribute('aria-atomic', 'true');
+		}
+		wrap.append(announcements);
+		const announcement = (state.running ? (state.running.stopping ? t('Parando…') : state.running.label) + '. ' : '') + state.jobs.map((job) => [job.request.split('\n')[0], ...jobProgress(job, state),
+			job.hint || job.reason || '', job.lastTest ? testText(job.lastTest) : '',
+			job.planConfirmed ? reviewStatus(job) : '', job.resumeAt ? resumeText(job.resumeAt, state.autoResume !== false) : '',
+			job.review && job.review.current ? job.review.problems.join('; ') : '', job.prError || ''].filter(Boolean).join('. ')).join('\n');
+		if (announcement !== lastAnnouncement) { announcements.textContent = announcement; lastAnnouncement = announcement; }
 		const wait = pending();
 		const before = JSON.stringify(wait);
 		// Resposta do último "Planejar": com job criado, o pedido sai da caixa; sem job, ele fica para tentar de novo.
@@ -787,9 +802,9 @@
 		head.append(btn('btn-secondary btn-sm', 'debug-stop', t('Parar'), () => send('orchestra.stop'), running.stopping));
 		box.append(head);
 		const log = el('pre', 'oq-log');
-		log.setAttribute('aria-live', 'polite');
+		log.setAttribute('aria-live', 'off');
 		log.textContent = running.log.length ? running.log.join('\n') : t('Iniciando…');
-		box.append(log);
+		box.append(disclosure('runningLog', t('Logs técnicos'), log));
 		return box;
 	}
 
@@ -810,6 +825,62 @@
 		return !job.planConfirmed && job.reasonCode === 'questions' && job.questions.length > 0;
 	}
 
+	/** Só o estado estruturado é evidência; logs e tempo não determinam etapas. */
+	function jobProgress(job, state) {
+		const running = state.running && state.running.jobId === job.id ? state.running : null;
+		const done = job.steps.filter((s) => s.status === 'done').length;
+		const skipped = job.steps.filter((s) => s.status === 'skipped').length;
+		let stage;
+		if (running && ['plan', 'replan'].includes(running.kind)) { stage = t('Planejamento em andamento'); }
+		else if (running) { stage = t('Execução em andamento'); }
+		else if (job.state === 'blocked_quota') { stage = t('Aguardando cota'); }
+		else if (job.state === 'blocked_test' || job.reasonCode === 'test_failed') { stage = t('Teste falhou'); }
+		else if (job.state === 'needs_human' && !asking(job) && (job.reasonCode || job.goal === undefined)) { stage = t('Tarefa interrompida'); }
+		else if (asking(job)) { stage = t('Planejamento: aguardando respostas'); }
+		else if (!job.planConfirmed && job.goal !== undefined) { stage = t('Confirmação pendente'); }
+		else if (job.state === 'planning') { stage = t('Planejamento'); }
+		else if (job.state === 'passed' || job.state === 'pr_open') { stage = t('Resultado: teste passou'); }
+		else { stage = STATES[job.state] || job.state; }
+		const active = job.steps.find((s) => s.status === 'running');
+		if (running && !active && job.planConfirmed && done + skipped === job.steps.length && job.steps.length) { stage = t('Execução: passos encerrados'); }
+		if (running && active && !['plan', 'replan'].includes(running.kind)) { stage += ' · ' + t('Passo {0}: {1}', active.id, active.title); }
+		const counts = t('{0} de {1} passos concluídos; {2} pulados', String(done), String(job.steps.length), String(skipped));
+		let next = t('Confira os detalhes da tarefa.');
+		if (running) { next = t('Acompanhe o andamento ou use Parar.'); }
+		else if (asking(job)) { next = t('Responda às perguntas para planejar.'); }
+		else if (job.actions.includes('confirm')) { next = t('Confira o plano e confirme para executar.'); }
+		else if (job.review && job.review.current && !job.review.approved) { next = t('Confira os problemas da revisão antes de abrir o PR.'); }
+		else if (job.state === 'blocked_quota') { next = t('Aguarde a cota ou tente Retomar.'); }
+		else if (job.actions.includes('resume')) { next = resumeLabel(job); }
+		else if (job.actions.includes('openPr')) { next = t('Ver PR'); }
+		else if (job.actions.includes('pr')) { next = t('Confira o resultado antes de abrir o PR.'); }
+		else if (job.actions.includes('chat')) { next = t('Continuar no chat'); }
+		else if (job.actions.includes('archive')) { next = t('Confira o motivo e arquive a tarefa.'); }
+		return [stage, counts, t('Próxima ação: {0}', next)];
+	}
+
+	function reviewStatus(job) {
+		return job.review && job.review.current
+			? job.review.approved ? t('aprovada por {0}', job.review.provider) : t('com problemas')
+			: t('sem aprovação atual registrada');
+	}
+
+	function executionPreview(job, state) {
+		const box = el('div', 'oq-execution-preview');
+		box.append(meta(t('Branch'), job.branch));
+		if (state.project && state.project.test) { box.append(meta(t('Teste configurado'), configTestText(state.project.test))); }
+		else if (job.baselineTest) { box.append(meta(t('Teste na base'), job.baselineTest.command)); }
+		else { box.append(el('p', 'oq-note', t('Comando de teste indisponível neste estado. Confira as configurações.'))); }
+		box.append(el('p', 'oq-note', t('Cria o branch, executa cada passo, commita e roda o teste do projeto.')));
+		const files = [...new Set(job.steps.filter((s) => s.status !== 'skipped').flatMap((s) => s.files))];
+		box.append(meta(t('Arquivos envolvidos'), files.length ? files.join(', ') : t('Arquivos: qualquer um fora da deny list')));
+		if (job.steps.some((s) => s.status !== 'skipped' && !s.files.length) && files.length) {
+			box.append(el('p', 'oq-note', t('Há passos que podem editar qualquer arquivo fora da deny list.')));
+		}
+		if (job.baselineTest) { box.append(baseline(job.baselineTest)); }
+		return box;
+	}
+
 	function jobCard(job, state, send, busy) {
 		const open = expanded.has(job.id);
 		const mine = state.running && state.running.jobId === job.id;
@@ -821,8 +892,8 @@
 		head.setAttribute('aria-expanded', String(open));
 		head.dataset.focusKey = 'oq-job:' + job.id;
 		head.append(icon(open ? 'chevron-down' : 'chevron-right'));
-		const stateLabel = questions ? t('perguntas') : awaiting ? t('plano pronto') : (STATES[job.state] || job.state);
-		head.append(el('span', 'oq-state ' + (questions || awaiting ? 'awaiting' : job.state), mine ? t('em andamento') : stateLabel));
+		const progress = jobProgress(job, state);
+		head.append(el('span', 'oq-state ' + (questions || awaiting ? 'awaiting' : job.state), progress[0]));
 		const title = el('span', 'oq-job-title', job.request.split('\n')[0]);
 		title.title = job.request.split('\n')[0];
 		head.append(title);
@@ -834,9 +905,18 @@
 			if (again) { again.focus(); }
 		});
 		card.append(head);
+		const summary = el('div', 'oq-progress');
+		summary.append(el('p', 'oq-progress-count', progress[1]), el('p', 'oq-next-action', progress[2]));
+		if (job.lastTest) { summary.append(meta(t('Último teste'), testText(job.lastTest))); }
+		if (job.planConfirmed || job.state === 'passed' || job.state === 'pr_open') {
+			summary.append(meta(t('Revisão'), reviewStatus(job)));
+		}
+		card.append(summary);
+		if (!mine && job.actions.includes('confirm')) { card.append(executionPreview(job, state)); }
+		if (!mine && job.prError) { card.append(meta('PR', t('não aberto — {0}', job.prError))); }
 		if (!mine && (job.hint || job.reason)) { card.append(reasonBox(job)); }
 		if (!mine && job.resumeAt) { card.append(el('p', 'oq-resume-at', resumeText(job.resumeAt, state.autoResume !== false))); }
-		if (!mine && job.review && job.review.current && !job.review.approved && job.state === 'passed') { card.append(reviewBox(job)); }
+		if (!mine && job.review && job.review.current && !job.review.approved) { card.append(reviewBox(job)); }
 		// As perguntas do planner ficam à vista: sem resposta, a tarefa não anda.
 		if (questions) { card.append(questionsBox(job, send, busy)); }
 		if (open) { card.append(jobBody(job, state, send, busy)); }
@@ -859,7 +939,9 @@
 		box.append(el('p', 'oq-questions-title', t('A revisão de {0} apontou problemas:', job.review.provider)));
 		const list = el('ul', 'oq-question-list');
 		for (const p of job.review.problems) { list.append(el('li', null, p)); }
-		box.append(list, el('p', 'oq-note', t('O teste passou. Confira os pontos acima antes de abrir o PR, ou continue no chat.')));
+		box.append(list, el('p', 'oq-note', job.state === 'passed' || job.state === 'pr_open' || (job.lastTest && job.lastTest.passed)
+			? t('O teste passou. Confira os pontos acima antes de abrir o PR, ou continue no chat.')
+			: t('Confira os pontos acima antes de abrir o PR, ou continue no chat.')));
 		return box;
 	}
 
@@ -973,11 +1055,12 @@
 			body.append(row);
 		}
 		if (job.steps.length) { body.append(stepList(job, send, busy)); }
+		const technical = el('div', 'oq-technical');
 		if (!job.planConfirmed && job.goal !== undefined) {
 			const turns = job.steps.filter((s) => s.status !== 'skipped').reduce((sum, s) => sum + (s.route ? s.route.maxTurns : 0), 0);
-			if (turns) { body.append(el('p', 'oq-note', t('Até {0} turnos de modelo, sem contar reparos.', String(turns)))); }
+			if (turns) { technical.append(el('p', 'oq-note', t('Até {0} turnos de modelo, sem contar reparos.', String(turns)))); }
 		}
-		if (job.baselineTest) { body.append(baseline(job.baselineTest)); }
+		if (job.baselineTest && !job.actions.includes('confirm')) { body.append(baseline(job.baselineTest)); }
 		if (job.planConfirmed) { body.append(meta(t('Branch'), job.branch)); }
 		if (job.prBase && (!job.planConfirmed || job.wantPr) && !job.prUrl) {
 			const base = job.startBranch && job.prBase !== job.baseBranch
@@ -988,17 +1071,17 @@
 		const models = Object.entries(job.timing.modelMs).map(([id, ms]) => id + ' ' + duration(ms)).join(', ');
 		const end = job.timing.endedAt ? Date.parse(job.timing.endedAt) : Date.now();
 		const quota = job.timing.quotaWaitMs + (job.timing.quotaSince ? Math.max(0, Date.now() - Date.parse(job.timing.quotaSince)) : 0);
-		body.append(meta(t('Tempo'), [t('total {0}', duration(end - Date.parse(job.createdAt))), models && t('modelo {0}', models),
+		technical.append(meta(t('Tempo'), [t('total {0}', duration(end - Date.parse(job.createdAt))), models && t('modelo {0}', models),
 			job.timing.testMs && t('teste {0}', duration(job.timing.testMs)), quota && t('espera de cota {0}', duration(quota))].filter(Boolean).join(' · ')));
 		if (job.budget.reportedInputTokens !== undefined) {
 			const used = t('{0} de entrada, {1} de saída', tokens(job.budget.reportedInputTokens), tokens(job.budget.reportedOutputTokens));
 			const lost = job.budget.discardedInputTokens ? t('{0} de entrada em tentativas descartadas', tokens(job.budget.discardedInputTokens)) : '';
 			const row = meta(t('Uso informado'), [used, lost].filter(Boolean).join(' · '));
 			row.title = t('O que os CLIs disseram ter usado, com cache e turnos de ferramenta. Não é a fatura da assinatura.');
-			body.append(row);
+			technical.append(row);
 		}
-		if (job.repairCycles) { body.append(meta(t('Reparos'), String(job.repairCycles))); }
-		if (job.lastTest) { body.append(meta(t('Último teste'), testText(job.lastTest))); }
+		if (job.repairCycles) { technical.append(meta(t('Reparos'), String(job.repairCycles))); }
+		body.append(disclosure('technical:' + job.id, t('Detalhes técnicos'), technical));
 		if (job.prUrl) { body.append(meta('PR', job.prUrl)); } else if (job.prError) { body.append(meta('PR', t('não aberto — {0}', job.prError))); }
 		return body;
 	}
@@ -1045,7 +1128,8 @@
 			const used = s.turns !== undefined && s.status !== 'pending' ? t('{0} turnos usados', String(s.turns)) : '';
 			const details = [s.status === 'skipped' ? t('pulado') : '', route, s.risk && t('risco {0}', s.risk), t('confiança {0}', s.confidence.toFixed(2)),
 				s.provider, s.model, s.commit, used].filter(Boolean).join(' · ');
-			text.append(el('span', 'oq-step-meta', details));
+			text.append(el('span', 'oq-step-status', ({ done: t('concluído'), running: t('em execução'), skipped: t('pulado'), pending: t('pendente') })[s.status] || s.status));
+			text.append(disclosure('step:' + job.id + ':' + s.id, t('Detalhes técnicos'), el('span', 'oq-step-meta', details)));
 			text.append(el('span', 'oq-step-files', s.files.length ? t('Arquivos: {0}', s.files.join(', ')) : t('Arquivos: qualquer um fora da deny list')));
 			if (s.context.length) { text.append(el('span', 'oq-step-files', t('Lê: {0}', s.context.join(', ')))); }
 			if (s.doneWhen) { text.append(el('span', 'oq-step-done', t('Pronto quando: {0}', s.doneWhen))); }
@@ -1091,6 +1175,9 @@
 					// "Sem PR" só quando a pessoa desmarcou a caixa ligada; com o gh fora, o pedido antigo espera.
 					() => send('orchestra.confirm', { id, key: withPr() ? 'pr' : (!ghOff && wantPr.get(id) === false ? 'nopr' : undefined) }), busy);
 				confirm.title = t('Cria o branch, executa cada passo, commita e roda o teste do projeto.');
+				const effect = el('p', 'oq-note oq-pr-effect');
+				const updateEffect = () => { effect.textContent = withPr() ? t('Depois do teste verde, envia o branch e abre um PR para {0} com o gh.', job.prBase || job.baseBranch) : t('A confirmação executa o plano sem enviar o branch nem abrir PR.'); };
+				updateEffect();
 				const check = el('label', 'oq-check');
 				const box = /** @type {HTMLInputElement} */ (el('input'));
 				box.type = 'checkbox';
@@ -1098,12 +1185,13 @@
 				box.disabled = busy || ghOff;
 				box.addEventListener('change', () => {
 					wantPr.set(id, box.checked);
+					updateEffect();
 					const text = confirm.lastElementChild;
 					if (text) { text.textContent = label(withPr()); }
 				});
 				check.append(box, el('span', null, t('Abrir PR no final')));
 				check.title = ghOff ? (gh.reason || t('Indisponível')) : t('Depois do teste verde, envia o branch e abre um PR para {0} com o gh.', job.prBase || job.baseBranch);
-				row.append(confirm, check);
+				row.append(confirm, check, effect);
 			} else if (action === 'replan') {
 				const open = replanOpen.has(id);
 				const b = btn('btn-secondary btn-sm', 'edit', t('Pedir mudanças'), () => {

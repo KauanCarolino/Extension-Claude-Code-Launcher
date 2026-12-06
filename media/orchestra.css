@@ -184,3 +184,15 @@
 .oq-advanced > summary:focus-visible { outline: 1px solid var(--focus); outline-offset: 3px; }
 .oq-advanced[open] > summary { margin-bottom: 12px; }
 .oq-advanced > .oq-config-group { margin-top: 12px; }
+
+/* Resumo visível mesmo com o plano e os detalhes recolhidos. */
+.oq-progress, .oq-execution-preview, .oq-technical { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.oq-progress { margin-top: 10px; font-size: var(--text-sm); }
+.oq-progress p, .oq-execution-preview p { margin: 0; }
+.oq-next-action { font-weight: 600; }
+.oq-execution-preview { margin-top: 10px; padding: 10px; border: 1px solid var(--border-subtle); border-radius: var(--radius); }
+.oq-step-status { font-size: var(--text-xs); }
+.oq-pr-effect { flex-basis: 100%; margin: 0; }
+.oq-disclosure[open] > summary { margin-bottom: 8px; }
+.oq-disclosure > summary:focus-visible { outline: 1px solid var(--focus); outline-offset: 2px; }
+.oq-announcements { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }

@@ -50,6 +50,8 @@ function page(memo = new Map()) {
 	const send = (command, extra) => messages.push([command, JSON.parse(JSON.stringify(extra || {}))]);
 	return {
 		clock, memo, messages,
+		patch(state) { return window.patchOrchestra(host, state); },
+		node(selector) { return host.querySelector(selector); },
 		render(state) { host = new Element('main'); window.renderOrchestra(host, state, send, store); },
 		field(key) { const node = host.querySelector(`[data-focus-key="${key}"]`); assert.ok(node, key); return node; },
 		type(key, text) { const area = this.field(key); area.value = text; area.dispatch('input'); },
@@ -600,4 +602,84 @@ test('guided setup covers initial creation, drafts, field errors, advanced optio
 	ui.type('oq-baseBranch', 'release');
 	ui.click('Salvar configurações');
 	assert.equal(JSON.parse(ui.messages.at(-1)[1].text).test, undefined, 'an unchanged argv command stays intact');
+});
+
+
+test('task progress covers confirmation, partial execution, skips, failure, quota and pending review', () => {
+	const ui = page();
+	const step = (id, status) => ({ id, status, title: 'Etapa ' + id, files: ['src/' + id + '.js'], context: [],
+		doneWhen: 'Verificado', confidence: 0.9, risk: 'low', route: { path: 'cheap', maxTurns: 4 } });
+	const planned = job({ state: 'planning', reason: undefined, reasonCode: undefined, hint: undefined, questions: [],
+		goal: 'Melhorar tarefas', steps: [step('1', 'pending'), step('2', 'skipped')], actions: ['confirm', 'replan', 'drop'] });
+	const snapshot = (task, extra = {}) => state({ jobs: [task], project: { test: 'npm run check' }, ...extra });
+	const card = () => ui.field(`oq-job:${ID}`).parent;
+	const collapse = () => { const head = ui.field(`oq-job:${ID}`); if (head.attributes['aria-expanded'] === 'true') { head.dispatch('click'); } };
+	ui.render(snapshot(planned));
+	assert.match(card().textContent, /Confirmação pendente/);
+	assert.match(card().textContent, /0 de 2 passos concluídos; 1 pulados/);
+	const technical = card().all().filter((n) => n.tagName === 'details' && n.textContent.includes('confiança'));
+	assert.equal(technical[0].open, false);
+	assert.match(technical[0].textContent, /confiança 0.90/);
+	collapse();
+	assert.match(card().textContent, /Confira o plano e confirme para executar/);
+	assert.match(card().textContent, /npm run check/);
+	assert.match(card().textContent, /orquestra\//);
+	assert.match(card().textContent, /Arquivos envolvidossrc\/1.js/);
+	assert.doesNotMatch(card().textContent, /src\/2.js/);
+	assert.match(card().textContent, /Cria o branch, executa cada passo, commita e roda o teste/);
+	assert.match(card().textContent, /sem enviar o branch nem abrir PR/);
+	const checkbox = card().all().find((n) => n.type === 'checkbox');
+	checkbox.checked = true; checkbox.dispatch('change');
+	assert.match(card().textContent, /envia o branch e abre um PR/);
+
+	const partial = { ...planned, state: 'running', planConfirmed: true,
+		steps: [step('1', 'done'), step('2', 'skipped'), step('3', 'running')], actions: ['resume'] };
+	const active = snapshot(partial, { running: { ...running('confirm'), label: 'Executando…', log: ['first line'] } });
+	ui.render(active);
+	assert.match(card().textContent, /Execução em andamento · Passo 3: Etapa 3/);
+	assert.match(card().textContent, /1 de 3 passos concluídos; 1 pulados/);
+	assert.match(card().textContent, /Acompanhe o andamento ou use Parar/);
+	assert.ok(ui.button('Parar'));
+	assert.ok(ui.node('.oq-elapsed'));
+	const log = ui.node('.oq-log');
+	assert.equal(log.attributes['aria-live'], 'off');
+	assert.equal(log.parent.open, false);
+	const live = ui.node('.oq-announcements');
+	assert.equal(live.attributes['role'], 'status');
+	const before = live.textContent;
+	assert.equal(ui.patch({ ...active, running: { ...active.running, log: ['first line', 'second line'] } }), true);
+	assert.equal(ui.node('.oq-log'), log, 'incremental updates preserve the collapsed log');
+	assert.match(log.textContent, /second line/);
+	assert.equal(live.textContent, before, 'log lines never change the announcement');
+	assert.doesNotMatch(before, /first line|second line/);
+
+	const failed = { ...partial, state: 'blocked_test', reasonCode: 'test_failed', hint: 'Corrija o teste.', reason: 'exit 1',
+		lastTest: { passed: false, command: 'npm run check', exitCode: 1, durationMs: 1000 }, actions: ['chat', 'resume'] };
+	ui.render(snapshot(failed)); collapse();
+	assert.match(card().textContent, /Teste falhou/);
+	assert.match(card().textContent, /Corrija o teste.*exit 1/);
+	assert.match(card().textContent, /Próxima ação: Rodar o teste de novo/);
+	ui.click('Rodar o teste de novo');
+	assert.deepEqual(ui.messages.at(-1), ['orchestra.resume', { id: ID }]);
+	const blocked = { ...partial, state: 'blocked_quota', reasonCode: 'quota', hint: 'Cota esgotada.', actions: ['resume'], resumeAt: '2026-12-02T15:00:00Z' };
+	ui.render(snapshot(blocked)); collapse();
+	assert.match(card().textContent, /Aguardando cota/);
+	assert.match(card().textContent, /Cota esgotada/);
+	assert.match(card().textContent, /Aguarde a cota ou tente Retomar/);
+	assert.match(card().textContent, /retoma sozinha/);
+
+	const passed = { ...partial, state: 'passed', actions: ['pr', 'archive'],
+		lastTest: { passed: true, command: 'npm run check', exitCode: 0, durationMs: 1000 } };
+	ui.render(snapshot(passed)); collapse();
+	assert.match(card().textContent, /Resultado: teste passou/);
+	assert.match(card().textContent, /Revisãosem aprovação atual registrada/);
+	assert.doesNotMatch(card().textContent, /aprovada por/);
+	ui.render(snapshot({ ...passed, review: { approved: true, provider: 'codex', current: false, problems: [] } }));
+	assert.match(card().textContent, /Revisãosem aprovação atual registrada/);
+	ui.render(snapshot({ ...passed, review: { approved: false, provider: 'codex', current: true, problems: ['Corrigir vazamento'] } }));
+	assert.match(card().textContent, /Revisãocom problemas/);
+	assert.match(card().textContent, /Corrigir vazamento/);
+	assert.match(card().textContent, /Confira os problemas da revisão antes de abrir o PR/);
+	ui.render(snapshot({ ...passed, review: { approved: true, provider: 'codex', current: true, problems: [] } }));
+	assert.match(card().textContent, /Revisãoaprovada por codex/);
 });
