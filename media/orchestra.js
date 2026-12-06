@@ -183,6 +183,10 @@
 		nav.append(tasksButton, configButton);
 		wrap.append(nav, tasks, config);
 		select(memo.get('showConfig') === true);
+		const intro = el('header', 'oq-intro');
+		intro.append(el('h2', 'oq-title', t('Tarefas')),
+			el('p', 'oq-tip', t('Descreva uma mudança e acompanhe do plano ao resultado.')));
+		tasks.append(intro);
 		if (!state.hasFolder) {
 			tasks.append(emptyState('folder', t('Abra uma pasta'), t('O orquestrador trabalha num repositório git aberto no editor.')));
 			return;
@@ -601,7 +605,10 @@
 		area.maxLength = MAX_REQUEST;
 		area.rows = 4;
 		area.dataset.focusKey = 'oq-request';
-		area.setAttribute('aria-label', t('Pedido para o orquestrador'));
+		area.id = 'oq-request';
+		const requestLabel = el('label', 'oq-questions-title', t('Pedido para o orquestrador'));
+		requestLabel.setAttribute('for', area.id);
+		area.setAttribute('aria-describedby', 'oq-request-note');
 		const tip = el('p', 'oq-tip', t('Pedidos curtos viram planos genéricos. Diga quais arquivos mexer ou que resultado espera; se faltar algo, o planner pergunta.'));
 		tip.hidden = !vague(area.value);
 		const submit = () => {
@@ -613,15 +620,43 @@
 			setPending(wait);
 			send('orchestra.plan', { text, key: provider || undefined });
 		};
-		area.addEventListener('input', () => {
+		const exampleButtons = [];
+		function updateDraft() {
 			setDraft('draft', area.value);
 			plan.disabled = busy || !area.value.trim();
 			tip.hidden = !vague(area.value);
-		});
+			for (const button of exampleButtons) { button.disabled = busy || area.value.length > 0; }
+		}
+		area.addEventListener('input', updateDraft);
 		area.addEventListener('keydown', (event) => {
 			if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) { event.preventDefault(); submit(); }
 		});
-		form.append(area, tip, contextBox(state, send));
+		form.append(requestLabel, area, tip);
+		if (!state.jobs.length) {
+			const guide = el('section', 'oq-onboarding');
+			guide.append(el('h3', 'oq-questions-title', t('Sua primeira tarefa')),
+				el('p', 'oq-workflow', t('Descrever → Revisar plano → Executar → Conferir resultado')),
+				el('p', 'oq-tip', t('Comece com um exemplo ou escreva seu pedido. Os exemplos só preenchem o campo vazio; nada é enviado.')));
+			const examples = el('div', 'oq-examples');
+			for (const text of [
+				t('Corrija a soma em math.js e confira o resultado com os testes existentes.'),
+				t('Atualize o README com instruções para instalar e executar o projeto.'),
+				t('Melhore as mensagens de erro do formulário de login e explique como verificar.'),
+			]) {
+				const example = btn('btn-secondary oq-example', null, text, () => {
+					if (busy || area.value.length || draftOf('draft').length) { return; }
+					area.value = text;
+					updateDraft();
+					area.focus();
+				}, busy || area.value.length > 0);
+				example.dataset.focusKey = 'oq-example-' + exampleButtons.length;
+				exampleButtons.push(example);
+				examples.append(example);
+			}
+			guide.append(examples);
+			form.append(guide);
+		}
+		form.append(contextBox(state, send));
 
 		const options = el('div', 'oq-options');
 		const label = el('label', 'oq-field');
@@ -642,9 +677,11 @@
 		form.append(options);
 
 		const actions = el('div', 'oq-form-actions');
-		const plan = btn('btn-primary', 'sparkle', t('Planejar'), submit, busy || !area.value.trim());
+		const plan = btn('btn-primary', 'sparkle', t('Gerar plano'), submit, busy || !area.value.trim());
 		plan.title = 'Ctrl+Enter';
-		actions.append(plan, el('span', 'oq-note', t('Nada é editado antes de você confirmar o plano.')));
+		const note = el('span', 'oq-note', t('Nada é editado antes de você confirmar o plano.'));
+		note.id = 'oq-request-note';
+		actions.append(plan, note);
 		form.append(actions);
 		return form;
 	}
@@ -692,7 +729,6 @@
 	function jobList(state, send, busy) {
 		const list = el('div', 'oq-jobs');
 		if (!state.jobs.length) {
-			list.append(el('div', 'sk-empty', t('Nenhuma tarefa ainda. Escreva um pedido acima.')));
 			return list;
 		}
 		list.append(el('div', 'sk-group', plural(state.jobs.length, '{0} tarefa', '{0} tarefas')));

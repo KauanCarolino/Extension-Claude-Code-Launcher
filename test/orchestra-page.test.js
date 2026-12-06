@@ -148,18 +148,18 @@ test('the request leaves the box only once a job came from it, and what was type
 	const request = 'fix the sum in math.js so the test passes';
 	ui.render(state({ jobs: [] }));
 	ui.type('oq-request', request);
-	ui.click('Planejar');
+	ui.click('Gerar plano');
 	assert.deepEqual(ui.messages.at(-1), ['orchestra.plan', { text: request }]);
 	ui.render(state({ jobs: [], running: running('plan') }));
 	ui.render(state({ jobs: [], planOutcome: { seq: 1, created: false } }));
 	assert.equal(ui.memo.get('draft'), request, 'no job (dirty tree): the request stays');
 
-	ui.click('Planejar');
+	ui.click('Gerar plano');
 	ui.render(state({ planOutcome: { seq: 2, created: true } }));
 	assert.equal(ui.memo.get('draft'), undefined, 'a job was created from it');
 
 	ui.type('oq-request', request);
-	ui.click('Planejar');
+	ui.click('Gerar plano');
 	ui.type('oq-request', `${request} and document it`);
 	ui.render(state({ planOutcome: { seq: 3, created: true } }));
 	assert.equal(ui.memo.get('draft'), `${request} and document it`, 'text typed after sending is not the request that was planned');
@@ -170,7 +170,7 @@ test('a view recreated while the CLI ran still clears what the CLI used', () => 
 	const request = 'fix the sum in math.js so the test passes';
 	ui.render(state({ jobs: [] }));
 	ui.type('oq-request', request);
-	ui.click('Planejar');
+	ui.click('Gerar plano');
 	ui.render(state({ jobs: [], running: running('plan') }));
 	const reopened = page(ui.memo);
 	reopened.render(state({ jobs: [], running: running('plan') }));
@@ -430,4 +430,55 @@ test('cross review and one worktree per job are saved with the project', () => {
 	const saved = JSON.parse(ui.messages.at(-1)[1].text);
 	assert.equal(saved.review, true);
 	assert.equal(saved.worktree, true);
+});
+
+test('first-task examples fill only an empty request and preserve drafts without sending', () => {
+	const examples = [
+		'Corrija a soma em math.js e confira o resultado com os testes existentes.',
+		'Atualize o README com instruções para instalar e executar o projeto.',
+		'Melhore as mensagens de erro do formulário de login e explique como verificar.',
+	];
+	const snapshot = state({ jobs: [], contextFiles: [{ name: 'docs/spec.md', outside: false }] });
+	for (const text of examples) {
+		const ui = page();
+		ui.render(snapshot);
+		const area = ui.field('oq-request');
+		assert.ok(area.parent.all().some((node) => node.tagName === 'label' && node.attributes.for === area.id && node.textContent === 'Pedido para o orquestrador'));
+		assert.match(area.parent.textContent, /Descrever → Revisar plano → Executar → Conferir resultado/);
+		assert.match(area.parent.textContent, /Nada é editado antes de você confirmar o plano/);
+		assert.equal(ui.button('Gerar plano').disabled, true);
+		ui.click(text);
+		assert.equal(area.value, text);
+		assert.equal(ui.memo.get('draft'), text);
+		assert.equal(ui.messages.length, 0, 'an example never submits or changes attachments');
+		assert.equal(ui.memo.get('pending'), undefined);
+		assert.equal(ui.button('Gerar plano').disabled, false);
+		for (const example of examples) { assert.equal(ui.button(example).disabled, true); }
+		ui.button(examples[0]).dispatch('click');
+		assert.equal(area.value, text, 'the handler also guards against replacing a draft');
+
+		const reopened = page(ui.memo);
+		reopened.render(snapshot);
+		assert.equal(reopened.field('oq-request').value, text);
+		assert.match(reopened.field('oq-request').parent.textContent, /docs\/spec\.md/);
+		assert.equal(reopened.button(text).disabled, true);
+		reopened.type('oq-request', 'Meu rascunho com alterações');
+		reopened.button(text).dispatch('click');
+		assert.equal(reopened.memo.get('draft'), 'Meu rascunho com alterações');
+		reopened.type('oq-request', '   ');
+		assert.equal(reopened.button(text).disabled, true, 'even whitespace is an existing draft');
+		reopened.type('oq-request', '');
+		assert.equal(reopened.button(text).disabled, false);
+		reopened.click(text);
+		reopened.field('oq-request').dispatch('keydown', { key: 'Enter', ctrlKey: true });
+		assert.deepEqual(reopened.messages, [['orchestra.plan', { text }]], 'the existing submit shortcut still works');
+	}
+	const busy = page();
+	busy.render({ ...snapshot, running: running('plan') });
+	assert.equal(busy.button(examples[0]).disabled, true);
+	busy.button(examples[0]).dispatch('click');
+	assert.equal(busy.memo.get('draft'), undefined);
+	const existing = page();
+	existing.render(state());
+	assert.equal(existing.button(examples[0]), null, 'onboarding is limited to the empty task list');
 });
