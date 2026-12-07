@@ -55,7 +55,11 @@ function orchestratorBundle() {
     format: 'cjs',
     // Sem `node` no PATH, a aba roda a CLI pelo Electron do editor, que no VS Code 1.94 é Node 20.
     target: 'node20',
-    define: { ORQUESTRA_EMBEDDED_QUOTA: JSON.stringify(quotaFixtures()) },
+    // A versão da CLI vai embutida: o pacote não leva orchestrator/package.json, de onde o tsc a lê.
+    define: {
+      ORQUESTRA_EMBEDDED_QUOTA: JSON.stringify(quotaFixtures()),
+      ORQUESTRA_VERSION: JSON.stringify(JSON.parse(fs.readFileSync(path.join(orchestratorDir, 'package.json'), 'utf8')).version),
+    },
     sourcemap: false,
     logLevel: 'warning',
     absWorkingDir: root,

@@ -4,6 +4,7 @@ import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { debug, errorCode } from './debug';
 import { clipAtWord } from './text';
 
 export const JOB_TRAILER = 'Orquestra-Job';
@@ -124,17 +125,61 @@ export async function discardChanges(cwd: string): Promise<void> {
 
 /** Teto do assunto do commit: o que `git log --oneline` e as telas de PR mostram sem cortar. */
 export const SUBJECT_MAX = 72;
+/** Arquivos listados no corpo do commit; o resto vira uma contagem. */
+export const BODY_FILES_MAX = 30;
+/** Testes que falharam listados no corpo do commit de reparo. */
+export const BODY_FAILURES_MAX = 10;
+
+/** Um arquivo do commit, como o diff do índice diz. Sem `added` e `deleted`: arquivo binário. */
+export interface FileChange {
+	path: string;
+	status: 'added' | 'modified' | 'deleted';
+	added?: number;
+	deleted?: number;
+}
+
+/** O que o orquestrador escreve no corpo do commit, além do título. */
+export interface CommitNotes {
+	/** O que o worker disse ter feito. Vai marcado como relato dele: ninguém confere o texto contra o diff. */
+	summary?: string;
+	/** Arquivos do commit, tirados do diff do índice: é isso que o commit muda, diga o resumo o que disser. */
+	files?: readonly FileChange[];
+	/** Testes que falhavam antes do commit (o de um reparo), lidos da saída do teste. */
+	failures?: readonly string[];
+	/** Por que uma pessoa deve olhar este commit antes do merge. */
+	review?: readonly string[];
+}
+
+function fileLine(change: FileChange): string {
+	const lines = change.added === undefined || change.deleted === undefined ? 'binary' : `+${change.added} -${change.deleted}`;
+	return `- ${change.status} ${change.path} (${lines})`;
+}
+
+function bounded(items: readonly string[], max: number, more: (n: number) => string): string[] {
+	return items.length > max ? [...items.slice(0, max), more(items.length - max)] : [...items];
+}
 
 /**
- * Mensagem do commit de um passo. Um título longo vira um assunto cortado na última palavra inteira,
- * com "…", e o título completo vai para o corpo, para nada se perder no meio da frase. O resumo do
- * worker, quando há, também vai no corpo.
+ * Mensagem do commit de um passo ou reparo. Um título longo vira um assunto cortado na última palavra inteira,
+ * com "…", e o título completo vai para o corpo, para nada se perder no meio da frase. Depois vêm, quando há, o
+ * motivo para uma pessoa olhar, os testes que falhavam, os arquivos tirados do diff e o resumo do worker.
  */
-export function commitMessage(title: string, jobId: string, stepId: string, summary?: string): string {
+export function commitMessage(title: string, jobId: string, stepId: string, notes: CommitNotes = {}): string {
 	const full = title.replace(/\s+/g, ' ').trim() || `Step ${stepId}`;
 	const subject = clipAtWord(full, SUBJECT_MAX);
-	const body = [subject === full ? '' : full, summary?.replace(/\s+/g, ' ').trim() ?? ''].filter(Boolean);
-	return `${subject}\n\n${body.map((b) => `${b}\n\n`).join('')}${JOB_TRAILER}: ${jobId}\n${STEP_TRAILER}: ${stepId}\n`;
+	const oneLine = (text: string) => text.replace(/\s+/g, ' ').trim();
+	const sections: string[] = [];
+	if (subject !== full) sections.push(full);
+	if (notes.review?.length) sections.push(['Needs a person before merge:', ...notes.review.map((r) => `- ${oneLine(r)}`)].join('\n'));
+	if (notes.failures?.length) {
+		sections.push(['Failing tests before this commit:', ...bounded(notes.failures.map((f) => `- ${oneLine(f)}`), BODY_FAILURES_MAX, (n) => `- … and ${n} more`)].join('\n'));
+	}
+	if (notes.files?.length) {
+		sections.push(['Files changed (from the diff):', ...bounded(notes.files.map(fileLine), BODY_FILES_MAX, (n) => `- … and ${n} more file(s)`)].join('\n'));
+	}
+	const summary = notes.summary ? oneLine(notes.summary) : '';
+	if (summary) sections.push(`Worker's summary (its own words, not checked against the diff):\n${summary}`);
+	return `${subject}\n\n${sections.map((b) => `${b}\n\n`).join('')}${JOB_TRAILER}: ${jobId}\n${STEP_TRAILER}: ${stepId}\n`;
 }
 
 /** Chaves do git config que rodam um programa ou trazem outro arquivo de config. */
@@ -151,12 +196,21 @@ export async function gitGuardSnapshot(cwd: string): Promise<Map<string, string>
 	// Só arquivos: o git roda os hooks do primeiro nível, e uma pasta ali muda de mtime a cada arquivo novo dentro dela.
 	// Pelo conteúdo, não pelo mtime: o husky regrava `.husky/_` a cada `npm install` com o mesmo texto, e isso não é
 	// o modelo mexendo em hook. Hooks e config são pequenos; um arquivo grande fica no tamanho e no mtime.
+	// Um hook que não dá para ler entra pelo motivo: sumir do retrato esconderia uma mudança nele.
+	const unreadable = (file: string, err: unknown) => {
+		debug(`reading ${file} for the .git guard`, err);
+		files.set(file, `unreadable:${errorCode(err) ?? 'error'}`);
+	};
 	const entry = (file: string) => {
 		try {
 			const st = fs.statSync(file);
 			if (!st.isFile()) return;
 			files.set(file, st.size <= 1024 * 1024 ? `${st.size}:${crypto.createHash('sha1').update(fs.readFileSync(file)).digest('hex')}` : `${st.size}:${st.mtimeMs}`);
-		} catch {}
+		} catch (err) {
+			// Um link quebrado ou um arquivo apagado entre o readdir e o stat: não existe, nada a guardar.
+			if (errorCode(err) === 'ENOENT') debug(`reading ${file} for the .git guard`, err);
+			else unreadable(file, err);
+		}
 	};
 	// Do config só valem as chaves que fazem o git rodar código: o VS Code e o próprio git gravam ali o tempo todo
 	// (`branch.<nome>.*`, `remote.*`), e isso não é o modelo plantando nada.
@@ -169,9 +223,15 @@ export async function gitGuardSnapshot(cwd: string): Promise<Map<string, string>
 	}
 	// `--git-path hooks` já segue um `core.hooksPath` (com `~`), dentro ou fora da árvore.
 	const hooks = await gitPath(cwd, 'hooks');
+	let names: string[] = [];
 	try {
-		for (const name of fs.readdirSync(hooks)) entry(path.join(hooks, name));
-	} catch {}
+		names = fs.readdirSync(hooks);
+	} catch (err) {
+		// Sem pasta de hooks é o comum (um `core.hooksPath` que ainda não existe); outra falha entra no retrato.
+		if (['ENOENT', 'ENOTDIR'].includes(errorCode(err) ?? '')) debug(`listing the hooks in ${hooks}`, err);
+		else unreadable(hooks, err);
+	}
+	for (const name of names) entry(path.join(hooks, name));
 	return files;
 }
 
@@ -202,12 +262,58 @@ export function guardChanges(before: Map<string, string>, after: Map<string, str
 	return [...changed, ...[...before.keys()].filter((file) => !after.has(file))];
 }
 
-export async function commitFiles(cwd: string, files: string[], title: string, jobId: string, stepId: string, summary?: string): Promise<string> {
+/**
+ * O que está no índice contra o HEAD, arquivo por arquivo, com as linhas que entram e saem. Sem detecção de
+ * renomeação: um arquivo movido aparece apagado num lugar e criado no outro, como o git status já mostra.
+ */
+export async function stagedChanges(cwd: string): Promise<FileChange[]> {
+	return diffChanges(cwd, ['--cached']);
+}
+
+/** O que um commit mudou em relação ao pai: o mesmo que `stagedChanges` dava na hora de commitá-lo. */
+export async function commitChanges(cwd: string, sha: string): Promise<FileChange[]> {
+	return diffChanges(cwd, [`${sha}^`, sha]);
+}
+
+/** Arquivos de um `git diff`, sem detecção de renomeação: um arquivo renomeado é um apagado e um novo. */
+async function diffChanges(cwd: string, range: string[]): Promise<FileChange[]> {
+	const base = ['diff', '--no-color', '--no-ext-diff', '--no-textconv', '--no-renames', '-z'];
+	const [numstat, status] = await Promise.all([git(cwd, [...base, '--numstat', ...range]), git(cwd, [...base, '--name-status', ...range])]);
+	const counts = new Map<string, { added?: number; deleted?: number }>();
+	for (const record of numstat.stdout.split('\0')) {
+		const match = /^(-|\d+)\t(-|\d+)\t(.*)$/s.exec(record);
+		if (!match) continue;
+		counts.set(match[3], match[1] === '-' ? {} : { added: Number(match[1]), deleted: Number(match[2]) });
+	}
+	const parts = status.stdout.split('\0');
+	const out: FileChange[] = [];
+	for (let i = 0; i + 1 < parts.length; i += 2) {
+		const [code, file] = [parts[i], parts[i + 1]];
+		if (!code || !file) continue;
+		const kind = code[0] === 'A' ? 'added' : code[0] === 'D' ? 'deleted' : 'modified';
+		out.push({ path: file, status: kind, ...counts.get(file) });
+	}
+	return out;
+}
+
+/** Põe os arquivos no índice e devolve o que o commit vai levar, pelo diff. */
+export async function stageFiles(cwd: string, files: string[]): Promise<FileChange[]> {
 	// Caminhos literais: um nome com `*` ou começando por `:(` não vira padrão nem "magia" do git.
 	await git(cwd, ['--literal-pathspecs', 'add', '-A', '--', ...files]);
-	const message = commitMessage(title, jobId, stepId, summary);
+	return stagedChanges(cwd);
+}
+
+/** Commita o índice como está. Sem hooks: nenhum hook escrito pelo worker roda fora da sandbox dele. */
+export async function commitStaged(cwd: string, message: string): Promise<string> {
 	await git(cwd, ['commit', '--quiet', '--no-verify', '-m', message]);
 	return head(cwd);
+}
+
+/** Commit de um passo: a lista de arquivos do corpo sai do diff, não do relato do worker. */
+export async function commitFiles(cwd: string, files: string[], title: string, jobId: string, stepId: string, notes: Omit<CommitNotes, 'files'> = {}): Promise<{ sha: string; files: FileChange[] }> {
+	const changes = await stageFiles(cwd, files);
+	const sha = await commitStaged(cwd, commitMessage(title, jobId, stepId, { ...notes, files: changes }));
+	return { sha, files: changes };
 }
 
 export interface StepCommit {

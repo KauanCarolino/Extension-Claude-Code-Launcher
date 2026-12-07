@@ -734,6 +734,7 @@
 		if (!mine && (job.hint || job.reason)) { card.append(reasonBox(job)); }
 		if (!mine && job.resumeAt) { card.append(el('p', 'oq-resume-at', resumeText(job.resumeAt, state.autoResume !== false))); }
 		if (!mine && job.review && job.review.current && !job.review.approved && job.state === 'passed') { card.append(reviewBox(job)); }
+		if (!mine && job.repairChecks && job.repairChecks.length && job.state === 'passed') { card.append(repairsBox(job)); }
 		// As perguntas do planner ficam à vista: sem resposta, a tarefa não anda.
 		if (questions) { card.append(questionsBox(job, send, busy)); }
 		if (open) { card.append(jobBody(job, state, send, busy)); }
@@ -757,6 +758,19 @@
 		const list = el('ul', 'oq-question-list');
 		for (const p of job.review.problems) { list.append(el('li', null, p)); }
 		box.append(list, el('p', 'oq-note', t('O teste passou. Confira os pontos acima antes de abrir o PR, ou continue no chat.')));
+		return box;
+	}
+
+	/**
+	 * Reparos que passaram no teste só apagando, ou mexendo em teste ou tradução: verde não prova conserto. A frase de
+	 * cada um já vem traduzida da extensão; o PR automático espera a pessoa olhar.
+	 */
+	function repairsBox(job) {
+		const box = el('div', 'oq-questions oq-review');
+		box.append(el('p', 'oq-questions-title', t('Reparos para conferir antes do merge:')));
+		const list = el('ul', 'oq-question-list');
+		for (const line of job.repairChecks) { list.append(el('li', null, line)); }
+		box.append(list, el('p', 'oq-note', t('O teste passou, mas passar apagando não é o mesmo que consertar. Confira esses commits antes de abrir o PR.')));
 		return box;
 	}
 

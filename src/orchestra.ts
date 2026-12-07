@@ -216,6 +216,8 @@ export interface JobStepView {
 
 export interface TestView { passed: boolean; command: string; exitCode: number | null; timedOut: boolean; durationMs: number }
 
+export interface FlaggedRepairView { step: string; sha: string; concerns: string[]; files: string[] }
+
 /** O que a página recebe de cada job: só os campos que ela mostra, com tipos conferidos. */
 export interface JobView {
 	id: string; state: string; reason?: string; reasonCode?: string; reasonStep?: string; request: string; branch: string;
@@ -225,6 +227,8 @@ export interface JobView {
 	resumeAt?: string;
 	/** Última revisão do branch. `current`: é do commit testado por último. */
 	review?: { provider: string; approved: boolean; problems: string[]; current: boolean };
+	/** Reparos que pedem uma pessoa antes do merge: o motivo vem em código (`deletions_only`, `test_files`, `translation_files`). */
+	flaggedRepairs: FlaggedRepairView[];
 	/** Pasta da worktree da tarefa, enquanto ela existe. */
 	worktree?: string;
 	baseBranch: string; startBranch?: string; prBase?: string; preferredProvider?: string; plannerProvider?: string; createdAt: string; updatedAt: string;
@@ -273,6 +277,28 @@ function reviewView(raw: unknown, testedSha: unknown): JobView['review'] {
 	};
 }
 
+function flaggedRepairsView(raw: unknown): FlaggedRepairView[] {
+	if (!Array.isArray(raw)) { return []; }
+	return raw.slice(0, 10).map((value) => obj(value)).filter((f) => typeof f.step === 'string' && typeof f.sha === 'string')
+		.map((f) => ({ step: (f.step as string).slice(0, 32), sha: (f.sha as string).slice(0, 8), concerns: strings(f.concerns, 3, 32), files: strings(f.files, 20, 300) }));
+}
+
+/**
+ * Um reparo marcado numa linha, no idioma da interface: o commit, o motivo e os arquivos de teste ou de tradução.
+ * Um motivo de uma CLI mais nova aparece como veio.
+ */
+export function flaggedRepairText(repair: FlaggedRepairView): string {
+	const reasons = repair.concerns.map((concern) => {
+		switch (concern) {
+			case 'deletions_only': return t('só apaga linhas');
+			case 'test_files': return t('mexe em arquivos de teste');
+			case 'translation_files': return t('mexe em arquivos de tradução');
+			default: return concern;
+		}
+	});
+	return `${repair.step} (${repair.sha}): ${reasons.join('; ')}${repair.files.length ? ` — ${repair.files.join(', ')}` : ''}`;
+}
+
 function attachmentsView(raw: unknown): JobView['attachments'] {
 	if (!Array.isArray(raw)) { return []; }
 	return raw.slice(0, 20).map((value) => obj(value)).filter((a) => typeof a.path === 'string' && a.path)
@@ -313,6 +339,7 @@ export function jobView(raw: unknown): JobView | undefined {
 		attachments: attachmentsView(j.attachments),
 		resumeAt: j.state === 'blocked_quota' ? resumeAtView(j.quota) : undefined,
 		review: reviewView(j.review, obj(j.lastTest).sha),
+		flaggedRepairs: flaggedRepairsView(j.flaggedRepairs),
 		worktree: typeof j.worktree === 'string' && j.worktree.length < 1000 && path.isAbsolute(j.worktree) ? j.worktree : undefined,
 		request: str(j.request, 8000) ?? '', branch: str(j.branch, 300) ?? '', baseBranch: str(j.baseBranch, 300) ?? '',
 		startBranch: str(j.startBranch, 300), prBase: str(j.prBase, 300), preferredProvider: str(j.preferredProvider, 16), plannerProvider: str(j.plannerProvider, 16),
@@ -462,6 +489,9 @@ export function chatContext(job: JobView): string {
 	if (job.worktree) { lines.push(t('A tarefa roda na worktree {0}: abra essa pasta para continuar nela.', job.worktree)); }
 	if (job.review && !job.review.approved && job.review.current) {
 		lines.push('', t('A revisão de {0} apontou:', job.review.provider), ...job.review.problems.map((p) => `- ${p}`));
+	}
+	if (job.flaggedRepairs.length) {
+		lines.push('', t('Reparos para conferir antes do merge:'), ...job.flaggedRepairs.map((f) => `- ${flaggedRepairText(f)}`));
 	}
 	if (job.reason) { lines.push(t('Onde parou: {0}', job.reason)); }
 	const step = job.steps.find((s) => s.id === job.reasonStep);

@@ -894,5 +894,11 @@
 	"aprovada por {0}": "approved by {0}",
 	"aprovada por {0}, antes do último commit": "approved by {0}, before the last commit",
 	"Worktree": "Worktree",
-	"Abrir a worktree numa janela nova": "Open the worktree in a new window"
+	"Abrir a worktree numa janela nova": "Open the worktree in a new window",
+	"só apaga linhas": "only deletes lines",
+	"mexe em arquivos de teste": "changes test files",
+	"mexe em arquivos de tradução": "changes translation files",
+	"Reparos para conferir antes do merge:": "Repairs to check before merging:",
+	"O teste passou, mas passar apagando não é o mesmo que consertar. Confira esses commits antes de abrir o PR.": "The test passed, but passing by deleting is not the same as fixing. Check these commits before opening the PR.",
+	"Os reparos marcados para conferir vão listados no PR.": "The repairs marked for checking are listed in the PR."
 }

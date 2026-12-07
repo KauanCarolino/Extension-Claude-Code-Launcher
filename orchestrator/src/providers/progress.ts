@@ -2,6 +2,7 @@
 // Vai para o stderr da CLI, que a aba do editor mostra no log ao vivo.
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { debug } from '../debug';
 import { clipAtWord } from '../text';
 import type { RunHooks, WorkPacket } from '../types';
 
@@ -26,7 +27,10 @@ export function createProgress(packet: Pick<WorkPacket, 'cwd' | 'maxTurns'>, hoo
 	try {
 		const real = fs.realpathSync(packet.cwd);
 		if (!roots.includes(real)) roots.push(real);
-	} catch {}
+	} catch (err) {
+		// Sem o caminho real, só os caminhos citados como a pasta veio ficam relativos.
+		debug(`resolving ${packet.cwd}`, err);
+	}
 	return {
 		turn(messageId) {
 			if (messageId) seen.add(messageId);

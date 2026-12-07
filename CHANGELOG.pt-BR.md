@@ -12,12 +12,17 @@ O projeto segue [Versionamento Semântico](https://semver.org/lang/pt-BR/) a par
 - **Orquestrador: retomar quando a cota volta.** Quando a mensagem de limite diz a hora em que a cota volta, a tarefa guarda essa hora e o card a mostra. Com a configuração nova `claudeCodeLauncher.orchestrator.autoResume` (ligada por padrão), a aba retoma a tarefa nessa hora, com o VS Code aberto. No terminal, `orquestra resume <id> --wait` espera por ela.
 - **Orquestrador: revisão cruzada.** Com `"review": true` no `.orquestra/project.json` (ou **Revisão cruzada** nas configurações do orquestrador), depois do teste verde o outro modelo revisa o branch só lendo. Os problemas que ele acha viram um reparo; os que sobram aparecem no card e no PR, e um PR automático espera por você. Projetos novos criados pela aba já vêm com ela ligada.
 - **Orquestrador: uma worktree por tarefa.** Com `"worktree": true` (ou **Uma worktree por tarefa**), a tarefa roda numa worktree git própria em `~/.orquestra/worktrees/`, então o seu checkout nunca troca de branch e você continua editando enquanto ela roda. `"setup"` (por exemplo `npm ci`) prepara a worktree nova. A worktree some quando a tarefa passa, é descartada ou arquivada, e o card tem um botão para abri-la numa janela nova.
+- **Orquestrador: reparos que pedem uma pessoa.** Um reparo que só apaga linhas, ou que mexe em arquivos de teste ou de tradução, pode deixar o teste verde sem consertar nada. Ele continua sendo commitado, mas fica marcado: o corpo do commit diz por quê, o `orquestra status` e o card da tarefa o listam, o corpo do PR tem uma seção "Repairs to check", e um PR automático espera você conferir e abrir o PR (`orquestra resume <id> --pr`).
+- **Orquestrador: `orquestra --version`.** A CLI agora tem versão própria, 0.1.0, num semver só dela, separado do da extensão (a 1.4.0 a levava como 0.0.1). As mudanças dela ficam aqui, em "Orquestrador".
+- **Orquestrador: `ORQUESTRA_DEBUG=1`** mostra as falhas que não param a CLI, como um arquivo temporário que não saiu ou um processo que já tinha terminado, com o lugar e o motivo.
 
 ### Alterado
 
 - **Orquestrador: um passo é corrigido no lugar em vez de refeito.** Quando a checagem curta falha, ou o modelo fica sem turnos depois de já ter editado arquivos, o mesmo modelo recebe mais uma chamada com as edições não commitadas e o que falta, e as termina em vez de começar de novo. Só se essa chamada também falhar as mudanças são descartadas (com cópia, como antes) e o passo é tentado de novo.
 - **Orquestrador: arquivos fora do passo são revertidos, não o passo inteiro.** O orquestrador devolve esses arquivos ao que eram (uma cópia vai para `.orquestra/jobs/<id>.runs/`) e mantém o resto do trabalho do passo. O passo só falha quando não sobra nada depois disso.
 - **Orquestrador: tetos de turnos.** O caminho curto agora começa com 6 turnos em vez de 4. O teto de cada caminho também aprende com os turnos que passos reais do Claude usaram (o percentil 90, a partir de 8 passos, nunca abaixo do teto fixo), guardados em `~/.orquestra/calibration.json`.
+- **Orquestrador: o corpo do commit vem do diff.** Cada commit de passo e de reparo lista os arquivos que muda, com as linhas que entram e saem, lidos do git. O resumo que o modelo deu continua lá, marcado como palavras dele, que nada confere contra o diff.
+- **Orquestrador: o commit de reparo diz qual teste falhava.** `Repair 1: fix failing test "adds"` em vez de `Repair 1: fix failing test`, com os testes que falhavam listados no corpo. Os nomes são lidos da saída do node:test, jest, vitest, pytest, `go test` e `cargo test`; com outro runner, o assunto cita o comando de teste e o código de saída.
 
 ### Corrigido
 
@@ -25,6 +30,8 @@ O projeto segue [Versionamento Semântico](https://semver.org/lang/pt-BR/) a par
 - **Orquestrador: Parar não trava mais.** No macOS e no Linux, uma CLI que ainda roda 10 segundos depois de **Parar** recebe SIGKILL, e a aba não fica mais em "parando" para sempre.
 - **Orquestrador: uma lista de modelos do Codex.** Nas configurações do orquestrador, cada etapa do Codex agora é uma lista dos modelos que o CLI do Codex mostra para a sua conta (lida do cache dele, `~/.codex/models_cache.json`), mais **Outro modelo…** para um nome digitado. Antes era só um campo de texto. Sem esse cache, continua sendo.
 - **Orquestrador: retomar quando a cota volta, em todas as pastas.** Com várias pastas no workspace, uma tarefa pausada por cota é retomada sozinha em qualquer uma delas, não só na pasta escolhida na aba.
+- **Orquestrador: um lock que não sai é avisado.** Quando a CLI não conseguia apagar o próprio arquivo de lock no fim, ela não dizia nada, e o comando seguinte dizia que a tarefa ou o repositório estava ocupado. Agora ela avisa com o arquivo a apagar, e o erro "could not take the lock" diz o motivo.
+- **Aba Orquestrador: menos disco enquanto uma tarefa roda.** A aba redesenha a cada linha do log ao vivo, e cada redesenho lia o `.orquestra/project.json` e procurava o repositório git de cada pasta do workspace, de forma síncrona. Agora o arquivo só é lido quando mudou, sem bloquear, e as pastas só são procuradas de novo quando o workspace muda ou a aba é atualizada.
 
 ## 1.4.0 — 2026-12-03
 

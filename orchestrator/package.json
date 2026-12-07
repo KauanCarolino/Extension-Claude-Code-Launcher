@@ -1,6 +1,6 @@
 {
   "name": "orquestra",
-  "version": "0.0.1",
+  "version": "0.1.0",
   "private": true,
   "description": "Local CLI that turns a request into a tested branch using Claude Code and Codex with each person's own login.",
   "license": "MIT",

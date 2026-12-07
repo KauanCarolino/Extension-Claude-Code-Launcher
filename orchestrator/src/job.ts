@@ -2,6 +2,7 @@
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { unlinkQuietly, warn } from './debug';
 import { orquestraDir } from './project';
 import type { Attachment, Job, JobState, ProviderId, ReasonCode } from './types';
 
@@ -188,9 +189,8 @@ function createWithContent(file: string, content: string): boolean {
 			throw fallback;
 		}
 	} finally {
-		try {
-			fs.unlinkSync(tmp);
-		} catch {}
+		// Um temporário que ficou não atrapalha nenhum lock: só o nome final conta.
+		unlinkQuietly(() => fs.unlinkSync(tmp), `removing the temporary lock file ${tmp}`);
 	}
 }
 
@@ -213,6 +213,8 @@ function ownerOf(text: string): number | undefined {
  */
 function lockFile(file: string, content: string, busy: (owner: number, text: string) => string): Lock {
 	fs.mkdirSync(path.dirname(file), { recursive: true });
+	// A última falha ao tirar um lock abandonado: sem ela, desistir diria só "não consegui".
+	let lastError: Error | undefined;
 	for (let attempt = 0; attempt < 10; attempt++) {
 		if (createWithContent(file, content)) {
 			held.add(file);
@@ -222,9 +224,9 @@ function lockFile(file: string, content: string, busy: (owner: number, text: str
 					if (released) return;
 					released = true;
 					held.delete(file);
-					try {
-						fs.unlinkSync(file);
-					} catch {}
+					// Um lock que fica no disco com o pid deste processo prende a tarefa enquanto o pid parecer vivo.
+					const failed = unlinkQuietly(() => fs.unlinkSync(file), `releasing the lock ${file}`);
+					if (failed) warn(stuckLock(file, failed));
 				},
 			};
 		}
@@ -248,21 +250,22 @@ function lockFile(file: string, content: string, busy: (owner: number, text: str
 				Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
 				continue;
 			}
-			try {
-				fs.unlinkSync(guard);
-			} catch {}
+			lastError = unlinkQuietly(() => fs.unlinkSync(guard), `removing the abandoned takeover guard ${guard}`) ?? lastError;
 			continue;
 		}
-		try {
-			if (readLock(file) === text) fs.unlinkSync(file);
-		} catch {
-		} finally {
-			try {
-				fs.unlinkSync(guard);
-			} catch {}
+		if (readLock(file) === text) lastError = unlinkQuietly(() => fs.unlinkSync(file), `removing the abandoned lock ${file}`) ?? lastError;
+		const guardLeft = unlinkQuietly(() => fs.unlinkSync(guard), `removing the takeover guard ${guard}`);
+		if (guardLeft) {
+			// Com o pid deste processo, a guarda faz as próximas tentativas daqui esperarem por ela mesma.
+			lastError = guardLeft;
+			warn(stuckLock(guard, guardLeft));
 		}
 	}
-	throw new Error(`Could not take the lock ${path.basename(file)}`);
+	throw new Error(`Could not take the lock ${path.basename(file)}${lastError ? ` (${lastError.message})` : ''}; if no orquestra command is running, delete ${file}`);
+}
+
+function stuckLock(file: string, err: Error): string {
+	return `could not remove the lock ${file} (${err.message}). If a later command says the job or the repository is busy while no orquestra is running, delete that file.`;
 }
 
 /** Impede dois `run`/`resume` na mesma tarefa. */
@@ -308,9 +311,8 @@ export function acquireRepoLock(file: string, owner: string): Lock {
 /** Apaga os arquivos de lock deste processo. Só para a saída por sinal, quando os `finally` não rodam. */
 export function releaseHeldLocks(): void {
 	for (const file of held) {
-		try {
-			fs.unlinkSync(file);
-		} catch {}
+		const failed = unlinkQuietly(() => fs.unlinkSync(file), `releasing the lock ${file} on exit`);
+		if (failed) warn(stuckLock(file, failed));
 	}
 	held.clear();
 	repoLocks.clear();

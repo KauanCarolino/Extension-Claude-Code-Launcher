@@ -12,12 +12,17 @@ The project follows [Semantic Versioning](https://semver.org/) from 1.0.0 on. [V
 - **Orchestrator: resume when the quota comes back.** When the limit message says when the quota resets, the job keeps that time and the card shows it. With the new setting `claudeCodeLauncher.orchestrator.autoResume` (on by default) the tab resumes the job at that time, while VS Code is open. In the terminal, `orquestra resume <id> --wait` waits for it.
 - **Orchestrator: cross review.** With `"review": true` in `.orquestra/project.json` (or **Cross review** in the orchestrator settings), after a green test the other model reviews the branch read-only. The problems it finds become one repair; problems left over show on the card and in the PR, and an automatic PR waits for you. New projects created by the tab have it on.
 - **Orchestrator: a worktree per job.** With `"worktree": true` (or **One worktree per job**), the job runs in its own git worktree under `~/.orquestra/worktrees/`, so your checkout is never switched and you keep editing while it runs. `"setup"` (such as `npm ci`) prepares the new worktree. The worktree goes away when the job passes, is dropped or is archived, and the card has a button to open it in a new window.
+- **Orchestrator: repairs that need a person.** A repair that only deletes lines, or that changes test or translation files, can turn the test green without fixing anything. It is still committed, but flagged: the commit body says why, `orquestra status` and the job card list it, the PR body has a "Repairs to check" section, and an automatic PR waits until you check it and open the PR yourself (`orquestra resume <id> --pr`).
+- **Orchestrator: `orquestra --version`.** The CLI now has a version of its own, 0.1.0, on its own semver, apart from the extension (1.4.0 carried it as 0.0.1). Its changes are listed here, under "Orchestrator".
+- **Orchestrator: `ORQUESTRA_DEBUG=1`** prints the failures the CLI does not stop for, such as a temporary file that would not go away or a process that had already exited, with where and why.
 
 ### Changed
 
 - **Orchestrator: a step is fixed in place instead of redone.** When the short check fails, or the model runs out of turns after it already edited files, the same model gets one more call with the uncommitted edits and what is missing, and finishes them instead of starting over. Only if that call fails too are the changes discarded (with a copy, as before) and the step retried.
 - **Orchestrator: files outside a step are reverted, not the whole step.** The orchestrator puts those files back the way they were (a copy goes to `.orquestra/jobs/<id>.runs/`) and keeps the rest of the step's work. The step only fails when nothing is left after that.
 - **Orchestrator: turn caps.** The short path now starts at 6 turns instead of 4. The cap of each path also learns from the turns that real Claude steps took (the 90th percentile, after 8 steps, never lower than the fixed cap), saved in `~/.orquestra/calibration.json`.
+- **Orchestrator: commit bodies come from the diff.** Every step and repair commit lists the files it changes, with the lines added and removed, read from git. The summary the model gave is still there, labeled as its own words, which nothing checks against the diff.
+- **Orchestrator: repair commits name the failing test.** `Repair 1: fix failing test "adds"` instead of `Repair 1: fix failing test`, with the failing tests listed in the body. The names are read from the output of node:test, jest, vitest, pytest, `go test` and `cargo test`; with another test runner, the subject names the test command and its exit code.
 
 ### Fixed
 
@@ -25,6 +30,8 @@ The project follows [Semantic Versioning](https://semver.org/) from 1.0.0 on. [V
 - **Orchestrator: Stop no longer hangs.** On macOS and Linux, a CLI still running 10 seconds after **Stop** gets SIGKILL, so the tab no longer stays on "stopping" for good.
 - **Orchestrator: a list of Codex models.** In the orchestrator settings, each Codex stage is now a list of the models the Codex CLI shows for your account (read from its cache, `~/.codex/models_cache.json`), plus **Other model…** for a name typed by hand. Before, it was only a text box. Without that cache, it still is.
 - **Orchestrator: resume when the quota comes back, in every folder.** With several folders in the workspace, a job paused by quota is resumed on its own in any of them, not only in the folder chosen in the tab.
+- **Orchestrator: a lock that cannot be removed is reported.** When the CLI could not delete its own lock file at the end, it said nothing, and the next command called the job or the repository busy. Now it prints a warning with the file to delete, and the "could not take the lock" error says why.
+- **Orchestrator tab: less disk work while a job runs.** The tab redraws on every line of the live log, and each redraw read `.orquestra/project.json` and looked for the git repository of every workspace folder, synchronously. Now the file is read only when it changed, without blocking, and the folders are looked up again only when the workspace changes or the tab is refreshed.
 
 ## 1.4.0 — 2026-12-03
 

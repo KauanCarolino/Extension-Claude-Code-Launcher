@@ -13,8 +13,10 @@ import { CodexProvider } from './providers/codex';
 import { closeJob, createJob, DirtyTreeError, lockRepository, planJob, replanJob, resumeJob, runJob, skipStep, type Context } from './runner';
 import { formatList, formatPlan, formatQuestions, formatStatus } from './status';
 import { PROVIDER_IDS, type Job, type ProjectConfig, type Provider, type ProviderId } from './types';
+import { cliVersion } from './version';
 
 const USAGE = `Usage:
+  orquestra --version
   orquestra providers [--json]
   orquestra plan "<request>" [--provider claude|codex] [--context <file>]...
   orquestra replan <id> "<answers or changes>" [--context <file>]...
@@ -135,6 +137,11 @@ async function main(argv: string[]): Promise<number> {
 	const args = parseArgs(argv);
 	if (args.command === 'help' || args.command === '--help' || args.command === '-h') {
 		process.stdout.write(`${USAGE}\n`);
+		return 0;
+	}
+	// Antes de procurar o repositório: a versão vale em qualquer pasta.
+	if (args.command === '--version' || args.command === 'version') {
+		process.stdout.write(`orquestra ${cliVersion()}\n`);
 		return 0;
 	}
 	const cwd = await repoRoot(process.cwd());

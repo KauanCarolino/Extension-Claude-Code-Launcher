@@ -3,6 +3,7 @@ import { execFile, spawn } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
+import { debug, errorCode } from './debug';
 
 export interface ProcResult {
 	exitCode: number | null;
@@ -80,7 +81,10 @@ export function killActiveChildren(): void {
 		for (const pgid of exitedGroups) {
 			try {
 				process.kill(-pgid, 'SIGKILL');
-			} catch {}
+			} catch (err) {
+				// ESRCH: o grupo já tinha acabado, o caso comum.
+				debug(`killing process group ${pgid}`, err);
+			}
 		}
 	}
 	exitedGroups.clear();
@@ -94,10 +98,14 @@ export function killTree(pid: number | undefined): void {
 	}
 	try {
 		process.kill(-pid, 'SIGKILL');
-	} catch {
+	} catch (groupErr) {
+		debug(`killing process group ${pid}`, groupErr);
 		try {
 			process.kill(pid, 'SIGKILL');
-		} catch {}
+		} catch (err) {
+			// ESRCH: o processo já tinha saído.
+			debug(`killing process ${pid}`, err);
+		}
 	}
 }
 
@@ -195,7 +203,10 @@ function run(command: string, args: string[], opts: ProcOptions, extra: { shell?
 				if (child.pid && process.platform !== 'win32') {
 					try {
 						process.kill(-child.pid, 'SIGKILL');
-					} catch {}
+					} catch (err) {
+						// ESRCH: ninguém do grupo sobrou segurando os pipes.
+						debug(`killing what process group ${child.pid} left behind`, err);
+					}
 				}
 				finish(code);
 			}, EXIT_GRACE_MS).unref();
@@ -231,7 +242,10 @@ export function resolveOnPath(name: string, envPath = process.env.PATH ?? ''): s
 			const candidate = path.join(dir, name + ext.toLowerCase());
 			try {
 				if (fs.statSync(candidate).isFile()) return candidate;
-			} catch {}
+			} catch (err) {
+				// Ausente é o normal numa busca no PATH; só o resto (permissão, laço de links) vale registrar.
+				if (!['ENOENT', 'ENOTDIR'].includes(errorCode(err) ?? '')) debug(`looking up ${candidate} on PATH`, err);
+			}
 		}
 	}
 	return undefined;

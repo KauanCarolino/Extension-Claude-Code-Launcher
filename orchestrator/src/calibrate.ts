@@ -3,6 +3,7 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { debug, errorCode } from './debug';
 
 export const BASE_THRESHOLD = 0.75;
 export const BAND_WIDTH = 0.2;
@@ -50,7 +51,11 @@ export function loadCalibration(file = calibrationFile()): Calibration {
 	try {
 		const raw = JSON.parse(fs.readFileSync(file, 'utf8')) as Calibration;
 		if (raw && raw.version === 1 && raw.bands && typeof raw.bands === 'object') return raw;
-	} catch {}
+		debug(`reading ${file}`, new Error('not a calibration file of version 1; starting from an empty one'));
+	} catch (err) {
+		// Sem arquivo é a primeira tarefa da máquina. Um arquivo ilegível começa vazio e é regravado no fim.
+		if (errorCode(err) !== 'ENOENT') debug(`reading ${file}`, err);
+	}
 	return { version: 1, bands: {} };
 }
 

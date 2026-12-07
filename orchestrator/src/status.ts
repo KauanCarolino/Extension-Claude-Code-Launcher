@@ -1,6 +1,7 @@
 // O que o `status` mostra: estado, passos e os quatro tempos, com a espera de cota à parte.
 import { attachmentName } from './attach';
 import { quotaWaitMs, wallMs } from './job';
+import { concernText } from './repair-check';
 import type { Job, Step, TestRecord } from './types';
 
 export function formatDuration(ms: number): string {
@@ -60,6 +61,9 @@ export function formatStatus(job: Job, now: Date): string {
 		if (block) lines.push(`Quota:   ${id} — ${block.reason}${block.resetsAt ? `; resets at ${block.resetsAt}` : ''}`);
 	}
 	if (job.repairCycles) lines.push(`Repairs: ${job.repairCycles}`);
+	for (const f of job.flaggedRepairs ?? []) {
+		lines.push(`Check:   ${f.step} (${f.sha.slice(0, 8)}) needs a person before merge:`, ...f.concerns.map((c) => `  - ${concernText(c, f.files)}`));
+	}
 	const model = Object.entries(job.timing.modelMs)
 		.map(([id, ms]) => `${id} ${formatDuration(ms ?? 0)}`)
 		.join(', ');

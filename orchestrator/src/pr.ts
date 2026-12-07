@@ -3,6 +3,7 @@
 import * as os from 'node:os';
 import * as g from './git';
 import { resolveOnPath, runFile } from './proc';
+import { concernText } from './repair-check';
 import { formatDuration } from './status';
 import { clipAtWord } from './text';
 import type { Job } from './types';
@@ -53,6 +54,12 @@ export function prBody(job: Job): string {
 	if (job.lastTest) {
 		const t = job.lastTest;
 		lines.push('## Test', '', `\`${t.command}\` ${t.passed ? 'passed' : 'failed'} (exit ${String(t.exitCode)}, ${formatDuration(t.durationMs)}) on the last commit of this branch.`, '');
+	}
+	if (job.flaggedRepairs?.length) {
+		// O teste passou com eles, mas passar apagando não é o mesmo que consertar: quem revisa o PR precisa saber.
+		lines.push('## Repairs to check', '', 'The test passed after these repairs, but each one matches a pattern that can make a test pass without fixing anything:', '');
+		for (const f of job.flaggedRepairs) lines.push(`- \`${f.sha.slice(0, 8)}\` ${f.step}: ${f.concerns.map((c) => concernText(c, f.files)).join('; ')}`);
+		lines.push('');
 	}
 	if (job.review && job.review.sha === job.lastTest?.sha) {
 		// Quem abre o PR com problemas apontados decidiu isso: os problemas vão junto, para quem revisa o PR.

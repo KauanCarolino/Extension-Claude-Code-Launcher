@@ -7,7 +7,7 @@ import * as vscode from 'vscode';
 import { t } from './i18n';
 import { findExecutable } from './node-runtime';
 import {
-	actionArgs, atTurnCeiling, chatContext, cliError, codexHome, parseCodexModels, jobActions, locksOwnedBy, otherProviderOf, parseProviders, projectTemplate, PROVIDERS, readJobs, repoRootOf, resolveCli, stopHint, stopProcess,
+	actionArgs, atTurnCeiling, chatContext, cliError, codexHome, flaggedRepairText, parseCodexModels, jobActions, locksOwnedBy, otherProviderOf, parseProviders, projectTemplate, PROVIDERS, readJobs, repoRootOf, resolveCli, stopHint, stopProcess,
 	validJobId, validRequest, validStepId,
 	type CliCommand, type CodexModelView, type JobView, type OrchestraAction, type OrchestraProvider, type ProvidersView,
 } from './orchestra';
@@ -33,6 +33,9 @@ interface Running {
 }
 
 interface Folder { root: string; name: string }
+
+/** O `project.json` como a aba o mostra: o objeto, o erro de leitura, e se o arquivo existe (sem ele, o modelo inicial). */
+interface ProjectRead { project: Record<string, unknown> | null; error: string | null; exists: boolean }
 
 /** Fim de uma ação, para a notificação: o código de saída e se a pessoa parou. */
 interface Finished { code: number | null; stopped: boolean; error?: string }
@@ -82,6 +85,13 @@ export class OrchestraController implements vscode.Disposable {
 	/** Uma varredura da retomada automática por vez: ela lê os jobs de cada pasta antes de decidir. */
 	private autoResuming = false;
 	private watchers: vscode.Disposable[] = [];
+	/**
+	 * Pastas do workspace já levadas à raiz do repositório. Achar a raiz sobe as pastas no disco, e `post` roda a cada
+	 * linha do log de uma execução: a busca vale até as pastas mudarem ou a aba pedir uma atualização.
+	 */
+	private folderCache: Folder[] | undefined;
+	/** O último `project.json` lido, pela identidade do arquivo: um redesenho só relê depois de uma mudança. */
+	private projectCache: { file: string; mtimeMs: number; size: number; read: ProjectRead } | undefined;
 	private disposed = false;
 	private readonly output = vscode.window.createOutputChannel('Orquestra');
 
@@ -89,7 +99,7 @@ export class OrchestraController implements vscode.Disposable {
 		private readonly viewVisible: () => boolean = () => true) {
 		this.rewatch();
 		context.subscriptions.push(this.output,
-			vscode.workspace.onDidChangeWorkspaceFolders(() => { this.folderIndex = 0; this.contextFiles = []; this.rewatch(); this.refreshJobs(0); }),
+			vscode.workspace.onDidChangeWorkspaceFolders(() => { this.folderCache = undefined; this.folderIndex = 0; this.contextFiles = []; this.rewatch(); this.refreshJobs(0); }),
 			vscode.workspace.onDidChangeConfiguration((event) => {
 				if (event.affectsConfiguration(SETTING)) { this.cliChecked = false; this.providers = undefined; void this.refresh(true); }
 				if (event.affectsConfiguration(AUTO_RESUME)) { this.schedulePost(0); }
@@ -113,7 +123,7 @@ export class OrchestraController implements vscode.Disposable {
 		try {
 			const due = (j: JobView) => j.state === 'blocked_quota' && !!j.resumeAt
 				&& Date.parse(j.resumeAt) + AUTO_RESUME_GRACE_MS <= now && !this.autoTried.has(`${j.id}@${j.resumeAt}`);
-			for (const folder of localFolders()) {
+			for (const folder of this.folders()) {
 				const jobs = folder.root === this.folder()?.root ? this.jobs : await readJobs(folder.root);
 				const job = jobs.find(due);
 				if (!job?.resumeAt) { continue; }
@@ -138,15 +148,40 @@ export class OrchestraController implements vscode.Disposable {
 		if (this.running) { stopProcess(this.running.child); }
 	}
 
+	/** Pastas locais do workspace, cada uma na raiz do seu repositório (ver `folderCache`). */
+	private folders(): Folder[] {
+		this.folderCache ??= localFolders();
+		return this.folderCache;
+	}
+
 	private folder(): Folder | undefined {
-		const folders = localFolders();
+		const folders = this.folders();
 		return folders[Math.min(this.folderIndex, folders.length - 1)];
+	}
+
+	/** Lê o `project.json` só quando a identidade dele mudou; sem mudança, o redesenho usa a leitura anterior. */
+	private async readProject(root: string): Promise<ProjectRead> {
+		const file = path.join(root, '.orquestra', 'project.json');
+		let stat: fs.Stats | undefined;
+		try { stat = await fs.promises.stat(file); } catch { /* sem project.json: a aba mostra o modelo inicial */ }
+		const cached = this.projectCache;
+		if (cached && cached.file === file && cached.mtimeMs === (stat?.mtimeMs ?? -1) && cached.size === (stat?.size ?? -1)) { return cached.read; }
+		let read: ProjectRead;
+		try {
+			const project = JSON.parse(stat ? await fs.promises.readFile(file, 'utf8') : projectTemplate(undefined)) as unknown;
+			if (!project || typeof project !== 'object' || Array.isArray(project)) { throw new Error('project.json must be an object'); }
+			read = { project: project as Record<string, unknown>, error: null, exists: !!stat };
+		} catch (error) {
+			read = { project: null, error: error instanceof Error ? error.message : String(error), exists: !!stat };
+		}
+		this.projectCache = { file, mtimeMs: stat?.mtimeMs ?? -1, size: stat?.size ?? -1, read };
+		return read;
 	}
 
 	/** Jobs e `project.json` mudam pela CLI: o watcher redesenha sem precisar perguntar a ela. */
 	private rewatch(): void {
 		this.watchers.forEach((w) => w.dispose());
-		this.watchers = localFolders().map((folder) => {
+		this.watchers = this.folders().map((folder) => {
 			const w = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(folder.root), '.orquestra/{project.json,jobs/*.json}'));
 			const changed = () => this.refreshJobs();
 			w.onDidCreate(changed); w.onDidChange(changed); w.onDidDelete(changed);
@@ -353,6 +388,8 @@ export class OrchestraController implements vscode.Disposable {
 	async refresh(providers = false): Promise<void> {
 		// Uma CLI que faltava pode ter aparecido (npm run compile, npm link): procura de novo.
 		if (!this.cli) { this.cliChecked = false; }
+		// Um `git init` desde a última vez muda a raiz de uma pasta.
+		this.folderCache = undefined;
 		const folder = this.folder();
 		this.jobs = folder ? await readJobs(folder.root) : [];
 		await this.loadCodexModels();
@@ -367,26 +404,23 @@ export class OrchestraController implements vscode.Disposable {
 
 	async post(): Promise<void> {
 		if (this.disposed) { return; }
-		const folders = localFolders();
+		const folders = this.folders();
 		const folder = this.folder();
 		const cli = await this.findCli();
+		// `post` roda a cada linha de log de uma execução: nada aqui bloqueia o Extension Host lendo o disco.
+		const read = folder ? await this.readProject(folder.root) : undefined;
+		if (this.disposed) { return; }
+		// Depois das esperas: o que vai para a página é o estado de agora.
 		const running = this.running;
 		const ready = this.readyProviders();
-		let project: Record<string, unknown> | null = null;
-		let projectError: string | null = null;
-		if (folder) {
-			try {
-				const file = path.join(folder.root, '.orquestra', 'project.json');
-				project = JSON.parse(fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : projectTemplate(undefined)) as Record<string, unknown>;
-				if (!project || typeof project !== 'object' || Array.isArray(project)) { throw new Error('project.json must be an object'); }
-			} catch (error) { projectError = error instanceof Error ? error.message : String(error); }
-		}
+		const project = read?.project ?? null;
+		const projectError = read?.error ?? null;
 		this.postToView({
 			type: 'orchestra',
 			folders: folders.map((f) => f.name),
 			folderIndex: folders.length ? Math.min(this.folderIndex, folders.length - 1) : 0,
 			hasFolder: !!folder,
-			hasProject: folder ? fs.existsSync(path.join(folder.root, '.orquestra', 'project.json')) : false,
+			hasProject: read?.exists ?? false,
 			project: project ? {
 				models: project.models && typeof project.models === 'object' ? project.models : {},
 				defaultProvider: project.defaultProvider === 'codex' ? 'codex' : 'claude',
@@ -413,6 +447,7 @@ export class OrchestraController implements vscode.Disposable {
 					lastTest: lastTest ? { passed: lastTest.passed, command: lastTest.command, exitCode: lastTest.exitCode, timedOut: lastTest.timedOut, durationMs: lastTest.durationMs } : undefined,
 					actions: jobActions(job, ready),
 					hint: stopHint(job) ?? null,
+					repairChecks: job.flaggedRepairs.map(flaggedRepairText),
 					other: otherProviderOf(job) ?? null,
 					turnCeiling: atTurnCeiling(job),
 				};
@@ -453,7 +488,7 @@ export class OrchestraController implements vscode.Disposable {
 				case 'orchestra.refresh': await this.refresh(key === 'providers'); return;
 				case 'orchestra.folder': {
 					const index = Number(key);
-					if (Number.isInteger(index) && index >= 0 && index < localFolders().length) {
+					if (Number.isInteger(index) && index >= 0 && index < this.folders().length) {
 						// Anexos de outra pasta seriam de fora do repositório desta.
 						if (index !== this.folderIndex) { this.contextFiles = []; }
 						this.folderIndex = index; this.providers = undefined; await this.refresh(true);
@@ -497,7 +532,8 @@ export class OrchestraController implements vscode.Disposable {
 					return;
 				}
 				case 'orchestra.pr': if (job && await this.confirm(t('Enviar o branch e abrir o pull request?'),
-					t('O branch {0} vai para o remoto do projeto (git push, sem forçar) e o gh abre um PR para {1} com o seu login.', job.branch, job.prBase ?? job.baseBranch), t('Enviar e abrir PR'))) {
+					t('O branch {0} vai para o remoto do projeto (git push, sem forçar) e o gh abre um PR para {1} com o seu login.', job.branch, job.prBase ?? job.baseBranch)
+					+ (job.flaggedRepairs.length ? ' ' + t('Os reparos marcados para conferir vão listados no PR.') : ''), t('Enviar e abrir PR'))) {
 					void this.run({ kind: 'pr', id: job.id }, t('Abrindo o pull request…'));
 				} return;
 				case 'orchestra.drop': if (job && !job.planConfirmed && await this.confirm(t('Descartar este plano?'),
@@ -591,6 +627,7 @@ export class OrchestraController implements vscode.Disposable {
 			await fs.promises.writeFile(file, projectTemplate(pkg), { flag: 'wx' });
 		}
 		await vscode.window.showTextDocument(vscode.Uri.file(file));
+		this.projectCache = undefined;
 		this.schedulePost(0);
 	}
 
@@ -635,6 +672,7 @@ export class OrchestraController implements vscode.Disposable {
 			maxRepairCycles: input.maxRepairCycles, ...flags, models: nextModels };
 		await fs.promises.mkdir(path.dirname(file), { recursive: true });
 		await fs.promises.writeFile(file, `${JSON.stringify(next, null, 2)}\n`, 'utf8');
+		this.projectCache = undefined;
 		this.schedulePost(0);
 	}
 }

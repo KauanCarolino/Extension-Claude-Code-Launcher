@@ -9,7 +9,7 @@ import type { ProjectConfig } from '../src/types';
 import { prBody } from '../src/pr';
 import type { Publisher } from '../src/pr';
 import { FakeProvider, type FakeScript } from '../src/providers/fake';
-import { createJob, runJob } from '../src/runner';
+import { createJob, resumeJob, runJob } from '../src/runner';
 import { formatStatus } from '../src/status';
 import { context, git, makeRepo, planJson, project, read, step } from './helpers';
 
@@ -82,6 +82,11 @@ test('review: problems that remain hold the pull request back until the person d
 	assert.match(job.prError ?? '', /the review found problems/);
 	assert.match(formatStatus(job, new Date()), /Review: {2}codex found problems:\n {2}- b\.txt is missing the footer/);
 	assert.match(prBody(job), /codex found problems that were left for the person to judge:\n\n- b\.txt is missing/);
+	// Só `--pr` é a decisão da pessoa: um `resume` sem ele deixa o PR retido.
+	assert.equal((await resumeJob(ctx, job.id)).state, 'passed');
+	assert.equal(opened, 0, 'a plain resume does not open the held pull request');
+	assert.equal((await resumeJob(ctx, job.id, { pr: true })).state, 'pr_open');
+	assert.equal(opened, 1);
 });
 
 test('review: models.<cli>.review picks the reviewer model, and without it the plan model reviews', async () => {

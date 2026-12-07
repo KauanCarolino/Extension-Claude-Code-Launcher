@@ -201,7 +201,9 @@ test('a quota hit during a repair hands the repair to the other model', async ()
 	assert.ok(job.quota.claude);
 	const commits = await stepCommits(cwd, job.branch, job.baseCommit, job.id);
 	assert.deepEqual(commits.map((c) => c.stepId), ['1', 'repair-1']);
-	assert.match(git(cwd, 'log', '-1', '--format=%s'), /^Repair 1: fix failing test$/);
+	// A saída do verify.js não diz nomes de teste num formato conhecido: o assunto cita o comando.
+	assert.equal(git(cwd, 'log', '-1', '--format=%s'), 'Repair 1: fix `node verify.js a.txt=fixed` (exit 1)');
+	assert.equal(job.flaggedRepairs, undefined, 'the repair rewrote a line in an ordinary file');
 });
 
 test('a repair that touches a denied file is discarded and stops the job', async () => {

@@ -101,6 +101,8 @@ export interface TestRecord {
 	at: string;
 	/** Últimas linhas da saída, que vão para o pacote de reparo. */
 	tail: string;
+	/** Testes que falharam, lidos da saída inteira quando o runner é conhecido: dão nome ao commit de reparo. */
+	failures?: string[];
 	/** Commit testado: o PR só sai se o branch ainda estiver nele. */
 	sha?: string;
 }
@@ -204,6 +206,11 @@ export interface Job {
 	calibrationRecorded: boolean;
 	/** Pedido com `--pr`: depois do teste verde, o orquestrador envia o branch e abre o PR. */
 	wantPr?: boolean;
+	/**
+	 * Reparos commitados que pedem uma pessoa antes do merge: só apagam linhas, ou mexem em arquivos de teste ou de
+	 * tradução. O teste passou com eles, mas passar apagando não é o mesmo que consertar. Seguram o PR automático.
+	 */
+	flaggedRepairs?: FlaggedRepair[];
 	/** Última revisão do branch (`review` no projeto). */
 	review?: ReviewRecord;
 	/** Revisões feitas nesta tarefa: no máximo duas, com um reparo entre elas. */
@@ -219,6 +226,19 @@ export interface Job {
 export type PacketKind = 'plan' | 'step' | 'repair' | 'review';
 
 export type RoutePath = 'cheap' | 'full' | 'repair' | 'plan' | 'review';
+
+/** Por que um reparo pede uma pessoa: só apagou linhas, ou mexeu em arquivos de teste ou de tradução. */
+export type RepairConcern = 'deletions_only' | 'test_files' | 'translation_files';
+
+export interface FlaggedRepair {
+	/** `repair-<n>`, como no trailer do commit. */
+	step: string;
+	sha: string;
+	concerns: RepairConcern[];
+	/** Os arquivos de teste ou de tradução que o reparo mudou. */
+	files: string[];
+	at: string;
+}
 
 /** Revisão do branch por um modelo, depois do teste verde: o que ele achou e em qual commit. */
 export interface ReviewRecord {

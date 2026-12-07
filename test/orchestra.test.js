@@ -193,6 +193,29 @@ test('jobs: only the fields the page shows, checked; PR links only over https', 
 	assert.equal(o.jobView(null), undefined);
 });
 
+test('jobs: repairs flagged for a person are read, shown in the interface language and go to the chat', () => {
+	const flagged = [
+		{ step: 'repair-1', sha: '0123456789abcdef', concerns: ['deletions_only', 'translation_files', 7], files: ['l10n/en.json', null], at: 'x' },
+		{ step: 'repair-2', sha: 'fedcba9876543210', concerns: ['from_a_newer_cli'], files: [] },
+		{ step: 3, sha: 'abc' },
+		'not an object',
+	];
+	const v = o.jobView(job({ state: 'passed', flaggedRepairs: flagged }));
+	assert.deepEqual(v.flaggedRepairs, [
+		{ step: 'repair-1', sha: '01234567', concerns: ['deletions_only', 'translation_files'], files: ['l10n/en.json'] },
+		{ step: 'repair-2', sha: 'fedcba98', concerns: ['from_a_newer_cli'], files: [] },
+	]);
+	assert.deepEqual(o.jobView(job()).flaggedRepairs, [], 'an older job has none');
+	assert.deepEqual(o.jobView(job({ flaggedRepairs: 'x' })).flaggedRepairs, []);
+	assert.equal(o.jobView(job({ flaggedRepairs: Array.from({ length: 30 }, (_, i) => ({ step: `repair-${i}`, sha: 'a', concerns: [], files: [] })) })).flaggedRepairs.length, 10);
+	assert.equal(o.flaggedRepairText(v.flaggedRepairs[0]), 'repair-1 (01234567): só apaga linhas; mexe em arquivos de tradução — l10n/en.json');
+	assert.equal(o.flaggedRepairText(v.flaggedRepairs[1]), 'repair-2 (fedcba98): from_a_newer_cli', 'a reason from a newer CLI shows as it came');
+	assert.equal(o.flaggedRepairText({ step: 'repair-3', sha: 'a', concerns: ['test_files'], files: ['math.test.js'] }), 'repair-3 (a): mexe em arquivos de teste — math.test.js');
+	const text = o.chatContext(v);
+	assert.ok(text.includes('Reparos para conferir antes do merge:\n- repair-1 (01234567): só apaga linhas'), text);
+	assert.ok(!o.chatContext(o.jobView(job())).includes('Reparos para conferir'));
+});
+
 test('jobs: buttons follow the state and the reason of the stop', () => {
 	const v = (extra, ready) => o.jobActions(o.jobView(job(extra)), ready);
 	const confirmed = { planConfirmed: true, plan: { goal: 'g', steps: [] }, state: 'needs_human', preferredProvider: 'claude' };
