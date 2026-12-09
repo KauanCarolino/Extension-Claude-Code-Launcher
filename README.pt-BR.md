@@ -43,7 +43,7 @@ O passo a passo (**Launcher for Claude Code: Abrir o passo a passo**) abre na in
 - O registro adiciona hooks ao `.claude/settings.local.json` do projeto e guarda as cópias em `.claude/launcher-changes/`, que ganha um `.gitignore` próprio. O hook só observa: ele nunca aprova nem bloqueia uma ferramenta, e nunca executa nada do seu projeto.
 - Para capturar o que os comandos mudaram, o hook anota o estado do projeto quando você envia o pedido e guarda cópias dos arquivos de texto, dentro de metade do orçamento de armazenamento e até 2.000 arquivos. `.git`, `node_modules`, `.claude` e o que os `.gitignore` do projeto listam (em qualquer pasta, com negações `!`) ficam de fora. Para desligar: `claudeCodeLauncher.captureCommandChanges`.
 - Arquivos `.env`, chaves privadas, certificados e arquivos de credenciais nunca são copiados (`claudeCodeLauncher.historyExcludedPatterns`). O histórico revisado é limpo depois de 30 dias.
-- Mudanças feitas fora do Claude (por você ou por outros programas) não são capturadas.
+- Mudanças feitas fora do Claude (por você ou por outros programas) não são capturadas enquanto ele está parado. Durante uma resposta, são: o hook compara o projeto antes e depois e não sabe quem salvou um arquivo, então elas aparecem como **Mudou por comando**. Confira essas antes de recusar.
 
 ## Janelas remotas, WSL e contêineres
 

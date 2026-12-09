@@ -59,7 +59,7 @@ O ícone de balão no título do editor e o item **Claude** na barra de status a
 
 O contêiner **Launcher for Claude Code**, na barra de atividades, contém a view homônima, que apresenta uma barra de abas no topo: **Conversas**, **Skills** (consulte [Gerenciamento de skills](#gerenciamento-de-skills)), **Regras**, **Agentes**, **MCP** (consulte [Regras, agentes e MCP](#regras-agentes-e-mcp)), **Permissões** e **Hooks** (consulte [Permissões e hooks](#permissões-e-hooks)). A aba ativa mostra o nome; as demais, só o ícone. A aba **Conversas** exibe:
 
-- **Nova conversa**, que abre uma conversa nova em aba;
+- **Nova conversa**, que começa uma conversa nova na barra lateral oficial (em aba, onde o editor mostraria essa barra dentro do Explorer, como no Cursor);
 - uma lista de conversas, com uma linha por item e o tempo à direita:
   - **Abertas**: conversas abertas em aba, com ponto cheio na aba ativa e vazado nas demais. O clique move o foco para a aba; o botão **×**, exibido ao passar o ponteiro, fecha-a;
   - **Hoje**, **Ontem**, **Esta semana**, **Este mês** e **Mais antigas**: até 15 conversas recentes das pastas locais do workspace, excluídas as já abertas. O clique retoma a conversa em uma aba;
@@ -243,7 +243,7 @@ Essas mudanças entram na revisão como as outras, com o rótulo **Mudou por com
 Limites e o que fica de fora:
 
 - nunca entram `.git`, `.hg`, `.svn`, `node_modules`, `.claude`, o que os `.gitignore` do projeto ignoram, as exclusões de privacidade e links simbólicos. Cada pasta percorrida lê o próprio `.gitignore` (até 200 arquivos por percurso, 400 regras e 64 KiB cada), com as regras do git: a última que casa decide, `!` reinclui, `/` no começo ou no meio prende o padrão à pasta do arquivo, `/` no fim vale só para pastas, e `*`, `**`, `?`, `[...]` e `\` funcionam. Como no git, uma pasta ignorada não é percorrida, então `!` não reinclui nada dentro dela. Ficam de fora o `.git/info/exclude` e o `core.excludesFile` global;
-- até 5.000 arquivos e 24 níveis de pasta por percurso, 4 segundos de percurso e 200 mudanças por turno; acima disso, o turno é marcado como limitado e arquivos que não foram percorridos não são dados como apagados;
+- até 5.000 arquivos e 24 níveis de pasta por percurso, 4 segundos de percurso e 200 mudanças por turno; acima disso, o turno é marcado como limitado e arquivos que não foram percorridos não são dados como apagados. Um arquivo que não estava na lista inicial só conta como criado quando essa lista estava completa e ele nasceu depois dela; senão, o "antes" fica desconhecido e ele não pode ser recusado, para um arquivo que já existia nunca ir para a lixeira;
 - as cópias do início do turno usam no máximo metade de `historyMaxStorageMB` e 2.000 arquivos de até 512 KiB. Um arquivo sem cópia aparece mudado, mas sem o conteúdo de antes, e não pode ser recusado;
 - binários não entram: só texto UTF-8 é revisado;
 - duas conversas trabalhando ao mesmo tempo no mesmo projeto podem atribuir a uma delas o que um comando da outra mudou.

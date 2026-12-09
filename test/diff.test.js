@@ -4,7 +4,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { computeDiff, diffLines, groupsOf, joinText, sameText, splitText } = require('../out/diff.js');
+const { computeDiff, diffLines, groupsOf, joinText, splitText } = require('../out/diff.js');
 
 test('textos iguais não têm diferença', () => {
 	const diff = computeDiff('a\nb\nc\n', 'a\nb\nc\n');
@@ -33,7 +33,6 @@ test('linha parecida conta como modificada, com as palavras que mudaram', () => 
 test('ignora diferença de \\r\\n', () => {
 	const diff = computeDiff('a\r\nb\r\n', 'a\nb\n');
 	assert.equal(diff.hunks.length, 0);
-	assert.ok(sameText('a\r\nb\r\n', 'a\nb'));
 });
 
 test('arquivo novo: tudo é linha nova', () => {

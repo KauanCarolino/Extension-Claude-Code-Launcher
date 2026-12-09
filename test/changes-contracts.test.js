@@ -297,3 +297,13 @@ test('controller disposal at editor boundaries distinguishes cancellation before
     assert.equal(fs.readFileSync(item.file, 'utf8'), stage === 'afterSave' ? 'before' : 'after');
   });
 });
+
+test('accepting everything records the good files together and explains the one it cannot decide', async t => {
+  const f = fixture(t), items = ['a', 'b', 'c'].map(id => captured(f, id, id + '.txt'));
+  items[1].before = { exists: true, text: null, large: true };
+  const store = await seed(f, items);
+  const results = await f.controller.accept(items.map(item => [item]));
+  assert.deepEqual(results.map(result => [path.basename(result.file), result.outcome === 'complete']), [['a.txt', true], ['c.txt', true], ['b.txt', false]]);
+  assert.equal(results[2].reason, 'unknownSnapshot');
+  assert.equal(store.get().statuses.a, 'accepted'); assert.equal(store.get().statuses.c, 'accepted'); assert.equal(store.get().statuses.b, undefined);
+});

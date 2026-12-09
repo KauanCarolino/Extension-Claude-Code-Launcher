@@ -683,3 +683,32 @@ test('chat scope hides only changes claimed by another open tab and keeps unclai
 	assert.equal(publish().chat, null);
 	assert.equal(publish().entries.length, 5);
 });
+
+test('GC removes the old temporary copy of a hook that died while writing and keeps a recent one', async (t) => {
+	const f = fixture(t), store = await f.store(), blobs = path.join(f.dir, 'blobs'); fs.mkdirSync(blobs);
+	const old = path.join(blobs, 'a'.repeat(40) + '.txt.12-' + 'b'.repeat(12) + '.tmp'), recent = path.join(blobs, 'a'.repeat(40) + '.txt.13-' + 'c'.repeat(12) + '.tmp');
+	for (const file of [old, recent]) { fs.writeFileSync(file, 'half'); }
+	fs.utimesSync(old, new Date(1000), new Date(1000));
+	await f.module('housekeeping.js').collectBlobs(store, [], () => false);
+	assert.equal(fs.existsSync(old), false); assert.equal(fs.existsSync(recent), true);
+});
+
+test('a log above its limit is pruned with slack, so the next edits do not prune again', async (t) => {
+	const f = fixture(t), store = await f.store(), { pruneReviewedLog, MAX_LOG_ENTRIES, KEPT_LOG_ENTRIES } = f.module('housekeeping.js');
+	const time = i => new Date(Date.now() - 1e6 + i * 1000).toISOString();
+	const rows = Array.from({ length: MAX_LOG_ENTRIES + 1 }, (_, i) => ({ ...entry(f.root, 'e' + i, 'f.txt'), time: time(i) }));
+	const options = { clear: false, retentionDays: 30, cancelled: () => false };
+	const count = () => fs.readFileSync(path.join(f.dir, 'log.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line).id);
+	await store.update(draft => { for (const row of rows) { draft.statuses[row.id] = 'accepted'; } });
+	writeLog(f, rows.slice(1)); assert.equal(await pruneReviewedLog(store, options), false);
+	writeLog(f, rows); assert.equal(await pruneReviewedLog(store, options), true);
+	assert.deepEqual(count(), rows.slice(-KEPT_LOG_ENTRIES).map(row => row.id));
+	assert.equal(await pruneReviewedLog(store, options), false);
+});
+
+test('rejecting everything names the files a command changed', (t) => {
+	const { commandWarning } = fixture(t).module('changes-view.js'), item = (name, tool) => [{ file: path.join('p', name), tool }];
+	assert.equal(commandWarning([item('a.txt', 'Edit')]), '');
+	assert.match(commandWarning([item('a.txt', 'Edit'), item('b.txt', 'Command')]), /\(b\.txt\)/);
+	assert.match(commandWarning(Array.from({ length: 6 }, (_, i) => item(i + '.txt', 'Command'))), /\(0\.txt, 1\.txt, 2\.txt, 3\.txt, 4\.txt, …\)/);
+});

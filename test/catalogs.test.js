@@ -545,3 +545,14 @@ test('pela view, criar uma regra pergunta tipo e texto e grava no arquivo do esc
   assert.deepEqual(c.last('hooks').items, []);
   assert.deepEqual(c.errors, []);
 });
+
+test('a gravação condicional mantém a permissão do arquivo e o link simbólico', async (t) => {
+  const root = tempRoot(t), real = path.join(root, 'real.json'), link = path.join(root, 'link.json');
+  write(real, 'a'); fs.chmodSync(real, 0o600);
+  const mode = fs.statSync(real).mode;
+  await catalog.writeTextIfUnchanged(real, 'a', 'b');
+  assert.equal(fs.statSync(real).mode, mode);
+  try { fs.symlinkSync(real, link); } catch (error) { if (error.code === 'EPERM') { return t.skip('sem permissão para criar link simbólico'); } throw error; }
+  await catalog.writeTextIfUnchanged(link, 'b', 'c');
+  assert.equal(fs.lstatSync(link).isSymbolicLink(), true); assert.equal(fs.readFileSync(real, 'utf8'), 'c');
+});

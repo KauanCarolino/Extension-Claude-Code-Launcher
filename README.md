@@ -43,7 +43,7 @@ The walkthrough (**Launcher for Claude Code: Open the Walkthrough**) opens on in
 - The change log adds hooks to the project's `.claude/settings.local.json` and keeps copies in `.claude/launcher-changes/`, which gets its own `.gitignore`. The hook only observes: it never approves or blocks a tool, and it never runs anything from your project.
 - To capture what commands changed, the hook notes the project state when you send a request and keeps copies of text files, within half of the storage budget and up to 2,000 files. `.git`, `node_modules`, `.claude` and what the project's `.gitignore` files list (in any folder, with `!` negations) are skipped. Turn it off with `claudeCodeLauncher.captureCommandChanges`.
 - `.env` files, private keys, certificates and credential files are never copied (`claudeCodeLauncher.historyExcludedPatterns`). Reviewed history is cleaned up after 30 days.
-- Changes made outside Claude (by you or other programs) are not captured.
+- Changes made outside Claude (by you or other programs) are not captured while Claude is idle. During a response they are: the hook compares the project before and after and cannot tell who saved a file, so they show up as **Changed by a command**. Check those before rejecting.
 
 ## Remote windows, WSL and containers
 

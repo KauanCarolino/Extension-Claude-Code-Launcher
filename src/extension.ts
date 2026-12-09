@@ -14,7 +14,6 @@ import { randomBytes } from 'crypto';
 const CLAUDE_EXTENSION_ID = 'anthropic.claude-code';
 const SIDEBAR_COMMAND = 'claude-vscode.sidebar.open';
 const TAB_COMMAND = 'claude-vscode.editor.open';
-const NEW_CONVERSATION_COMMAND = 'claude-vscode.newConversation';
 
 type OpenTarget = 'sidebar' | 'tab';
 
@@ -410,8 +409,9 @@ async function showClaudeTab(): Promise<void> {
 
 /**
  * Abre o chat na barra lateral (a secundária, à direita, quando o editor tem uma). Com `fresh`,
- * começa uma conversa nova ali: `claude-vscode.newConversation` vale para a superfície de chat
- * focada por último, que passa a ser a lateral logo depois de recebê-la.
+ * começa uma conversa nova ali: com um `prompt`, mesmo vazio, a oficial cria a conversa na própria
+ * lateral e não grava `preferredLocation`. Já `claude-vscode.newConversation` vale para o chat
+ * visível focado por último, e trocaria a conversa de uma aba.
  */
 async function openClaudeSidebar(fresh = false): Promise<void> {
 	const available = new Set(await vscode.commands.getCommands(true));
@@ -423,12 +423,7 @@ async function openClaudeSidebar(fresh = false): Promise<void> {
 	}
 	for (const command of SIDEBAR_FALLBACKS) {
 		if (available.has(command)) {
-			await bounded(vscode.commands.executeCommand(command), 10000, 'commandTimeout');
-			if (fresh && available.has(NEW_CONVERSATION_COMMAND)) {
-				// A view recém-criada só entra na lista de superfícies de chat da oficial depois de resolvida.
-				await delay(300);
-				await bounded(vscode.commands.executeCommand(NEW_CONVERSATION_COMMAND), 10000, 'commandTimeout');
-			}
+			await bounded(vscode.commands.executeCommand(command, ...(fresh ? [{ prompt: '' }] : [])), 10000, 'commandTimeout');
 			await keepNewSessionsInTabs();
 			return;
 		}
