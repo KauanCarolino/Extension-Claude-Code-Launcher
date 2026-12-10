@@ -247,6 +247,37 @@ test('a repair that only deletes translation lines is committed, flagged, and ho
 	assert.equal(resumed.state, 'pr_open', resumed.prError);
 });
 
+test('a step changing test code and package scripts holds the PR and exposes the tested diff', async () => {
+	const cwd = makeRepo();
+	fs.writeFileSync(path.join(cwd, 'math.test.js'), 'process.exit(1);\n');
+	fs.writeFileSync(path.join(cwd, 'package.json'), '{"scripts":{"test":"node old.js","check":"node verify-project.cjs"}}\n');
+	git(cwd, 'add', '.');
+	git(cwd, 'commit', '--quiet', '-m', 'test fixture');
+	const files = {
+		'math.test.js': 'process.exit(0);\n',
+		'package.json': '{"scripts":{"test":"node math.test.js && npm run check","check":"node verify-project.cjs"}}\n',
+		'verify-project.cjs': 'process.exit(0);\n',
+	};
+	const claude = new FakeProvider({ id: 'claude', script: (packet) => packet.kind === 'plan'
+		? { output: planJson([step('1', Object.keys(files))]) } : { files } });
+	let opened = 0;
+	const publisher: Publisher = { available: async () => ({ ok: true }), open: async () => ({ url: `https://github.com/o/r/pull/${++opened}`, reused: false }) };
+	const ctx = context(cwd, [claude], project([], { test: ['npm', 'test'], baselineTest: false }), { publisher });
+	const job = await runJob(ctx, await createJob(ctx, 'update the validation fixture'), { pr: true });
+	assert.equal(job.state, 'passed');
+	assert.deepEqual(job.validationFiles, ['math.test.js', 'package.json', 'verify-project.cjs']);
+	assert.match(job.prError ?? '', /changes test files or configuration/);
+	assert.equal(opened, 0);
+
+	const diff = await runCli(cwd, ['diff', job.id], cleanEnv({}));
+	assert.equal(diff.code, 0, diff.stderr);
+	assert.match(diff.stdout, /\+process\.exit\(0\);/);
+	assert.match(diff.stdout, /\+\{"scripts":\{"test":"node math\.test\.js && npm run check"/);
+	const resumed = await resumeJob(ctx, job.id, { pr: true });
+	assert.equal(resumed.state, 'pr_open', resumed.prError);
+	assert.match(prBody(resumed), /## Validation changes\n\n- "math\.test\.js"/);
+});
+
 test('a stop between the repair commit and saving the job does not lose the flag: resume reads it from the commit', async () => {
 	const cwd = translationRepo();
 	const claude = new FakeProvider({

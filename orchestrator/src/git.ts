@@ -237,23 +237,27 @@ export async function gitGuardSnapshot(cwd: string): Promise<Map<string, string>
 
 /** Arquivos que o branch mudou desde a base, por qualquer commit, inclusive os que o orquestrador não criou. */
 export async function filesChangedSince(cwd: string, base: string, branch: string): Promise<string[]> {
+	return changedPathsBetween(cwd, base, `refs/heads/${branch}`);
+}
+
+export async function changedPathsBetween(cwd: string, base: string, tip: string): Promise<string[]> {
 	// Sem detecção de renomeação: um `.env` renomeado para um nome liberado aparece com os dois nomes. Um erro do
 	// git é erro: lista vazia deixaria passar o que devia barrar.
-	const r = await git(cwd, ['diff', '--no-ext-diff', '--no-renames', '--name-only', `${base}..refs/heads/${branch}`]);
-	return r.stdout.split(/\r?\n/).filter(Boolean);
+	const r = await git(cwd, ['diff', '--no-ext-diff', '--no-renames', '--name-only', '-z', `${base}..${tip}`, '--']);
+	return r.stdout.split('\0').filter(Boolean);
 }
 
 /**
  * Hooks rastreados que o branch da tarefa mudou desde a base: a pasta dos hooks (dentro da árvore) e, no husky
  * (`.husky/_`), a pasta de cima, onde ficam os scripts que os hooks chamam. O `git push` roda o `pre-push`.
  */
-export async function hookChangesSince(cwd: string, base: string, branch: string): Promise<string[]> {
+export async function hookChangesSince(cwd: string, base: string, tip: string): Promise<string[]> {
 	const hooks = await gitPath(cwd, 'hooks');
 	const rel = path.relative(cwd, hooks);
 	if (!rel || path.isAbsolute(rel) || rel === '..' || rel.startsWith(`..${path.sep}`) || rel.split(path.sep)[0].toLowerCase() === '.git') return [];
 	const dirs = [rel, ...(path.basename(rel) === '_' ? [path.dirname(rel)] : [])].map((d) => d.replace(/\\/g, '/'));
-	const r = await git(cwd, ['diff', '--no-ext-diff', '--no-renames', '--name-only', `${base}..refs/heads/${branch}`, '--', ...dirs]);
-	return r.stdout.split(/\r?\n/).filter(Boolean);
+	const r = await git(cwd, ['--literal-pathspecs', 'diff', '--no-ext-diff', '--no-renames', '--name-only', '-z', `${base}..${tip}`, '--', ...dirs]);
+	return r.stdout.split('\0').filter(Boolean);
 }
 
 /** Arquivos do retrato que apareceram, mudaram ou sumiram. */
@@ -357,13 +361,23 @@ export async function remoteExists(cwd: string, remote: string): Promise<boolean
 }
 
 /** Envia só o branch da tarefa, sem forçar. Os hooks de pre-push da pessoa continuam valendo. */
-export async function pushBranch(cwd: string, remote: string, branch: string): Promise<void> {
-	await git(cwd, ['push', '--quiet', '--set-upstream', remote, `refs/heads/${branch}:refs/heads/${branch}`]);
+export async function pushBranch(cwd: string, remote: string, branch: string, sha?: string): Promise<void> {
+	const ref = `refs/heads/${branch}`;
+	await git(cwd, ['push', '--quiet', ...(sha ? [] : ['--set-upstream']), remote, `${sha ?? ref}:${ref}`]);
+	if (sha) {
+		// Um SHA no refspec fixa o conteúdo enviado. O Git só configura upstream automaticamente para refs locais.
+		await git(cwd, ['config', '--local', '--replace-all', `branch.${branch}.remote`, remote]);
+		await git(cwd, ['config', '--local', '--replace-all', `branch.${branch}.merge`, ref]);
+	}
 }
 
 export async function diffSince(cwd: string, baseCommit: string): Promise<string> {
+	return diffBetween(cwd, baseCommit, 'HEAD');
+}
+
+export async function diffBetween(cwd: string, base: string, tip: string): Promise<string> {
 	// `--no-ext-diff` e `--no-textconv`: nenhum programa de diff configurado roda aqui.
-	return (await git(cwd, ['diff', '--no-color', '--no-ext-diff', '--no-textconv', `${baseCommit}..HEAD`])).stdout;
+	return (await git(cwd, ['diff', '--no-color', '--no-ext-diff', '--no-textconv', `${base}..${tip}`, '--'])).stdout;
 }
 
 /** Teto de um arquivo novo no diff da árvore: acima dele, só o nome. */

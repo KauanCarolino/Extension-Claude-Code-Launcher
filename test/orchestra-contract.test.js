@@ -110,6 +110,9 @@ test('contract: the packaged CLI plans, runs and tests; the tab reads every stat
 
 	const status = await cli(cwd, { kind: 'status', id: job.id }, e);
 	assert.match(status.stdout, /passed/);
+	const diff = await cli(cwd, { kind: 'diff', id: job.id }, e);
+	assert.equal(diff.code, 0, diff.stderr);
+	assert.match(diff.stdout, /\+exports\.add = \(a, b\) => a \+ b/);
 });
 
 test('contract: the packaged CLI recognizes the quota text embedded in the bundle, and the tab offers resume', { skip }, async () => {
@@ -126,6 +129,14 @@ test('contract: the packaged CLI recognizes the quota text embedded in the bundl
 	assert.deepEqual(o.jobActions(job), ['resume', 'discard', 'archive']);
 	assert.equal(job.reasonCode, 'quota');
 	assert.equal(git(cwd, 'status', '--porcelain'), '', 'the half-done edit is dropped');
+	assert.ok(job.resumeAt);
+	const early = await cli(cwd, { kind: 'resume', id: job.id, discard: false }, env(cwd));
+	assert.notEqual(early.code, 0);
+	assert.match(early.stdout, /blocked_quota/);
+	const file = path.join(cwd, '.orquestra', 'jobs', `${job.id}.json`);
+	const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+	saved.quota.claude.resetsAt = new Date(Date.now() - 1000).toISOString();
+	fs.writeFileSync(file, JSON.stringify(saved));
 
 	const resumed = await cli(cwd, { kind: 'resume', id: job.id, discard: false }, env(cwd));
 	assert.equal(resumed.code, 0, resumed.stderr);

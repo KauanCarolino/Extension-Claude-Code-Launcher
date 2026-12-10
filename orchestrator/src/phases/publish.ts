@@ -16,18 +16,21 @@ export async function ensurePublisher(ctx: Context): Promise<void> {
 export async function publish(ctx: Context, job: Job): Promise<void> {
 	try {
 		if (!ctx.publisher) throw new Error('no publisher configured');
+		const tested = job.lastTest?.passed ? job.lastTest.sha : undefined;
+		if (!tested) throw new Error('the pull request needs a passing test tied to a commit');
 		// O corpo do PR diz que o teste passou no último commit: um commit novo no branch, depois do teste, não vai junto.
 		const tip = (await g.git(ctx.cwd, ['rev-parse', '--verify', '--quiet', `refs/heads/${job.branch}`], true)).stdout.trim();
-		if (job.lastTest?.sha && tip && tip !== job.lastTest.sha) {
-			throw new Error(`${job.branch} has commits after the tested one (${job.lastTest.sha.slice(0, 8)}), and the pull request only leaves from the commit that passed the test: move those commits to another branch and run \`orquestra resume ${job.id} --pr\` again, or open the PR yourself`);
+		if (!tip) throw new Error(`the branch ${job.branch} does not exist in this repository`);
+		if (tip !== tested) {
+			throw new Error(`${job.branch} has commits after the tested one or moved away from it (${tested.slice(0, 8)}); restore the tested branch before opening the pull request`);
 		}
 		// O `git push` roda o `pre-push` da pessoa. Um hook que a tarefa mudou rodaria sem ninguém ter olhado.
 		// Um commit que não passou pelas conferências (feito pelo worker, retomado depois) pode ter levado um segredo.
-		const secrets = (await g.filesChangedSince(ctx.cwd, job.baseCommit, job.branch)).filter((f) => isDenied(f, ctx.project.deny));
+		const secrets = (await g.changedPathsBetween(ctx.cwd, job.baseCommit, tested)).filter((f) => isDenied(f, ctx.project.deny));
 		if (secrets.length) {
 			throw new Error(`the branch changes files on the deny list (${secrets.join(', ')}); they never leave the machine through a pull request: remove them from ${job.branch} first`);
 		}
-		const hooks = await g.hookChangesSince(ctx.cwd, job.baseCommit, job.branch);
+		const hooks = await g.hookChangesSince(ctx.cwd, job.baseCommit, tested);
 		if (hooks.length) {
 			throw new Error(`the job changed git hooks (${hooks.join(', ')}), and git push would run them: review them, then push ${job.branch} and open the pull request yourself`);
 		}

@@ -5,11 +5,47 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const vm = require('node:vm');
 const OUT = process.env.LAUNCHER_TEST_OUT || path.resolve(__dirname, '../out');
 const o = require(path.join(OUT, 'orchestra.js'));
 const h = require(path.join(OUT, 'history.js'));
 
 const base = { setting: undefined, extensionPath: '/ext', onPath: undefined, node: '/usr/bin/node', fallbackNode: '/opt/Code/code', platform: 'linux' };
+
+test('the orchestrator discards older folder reads and rejects settings for a different folder', async () => {
+	const file = path.join(OUT, 'orchestra-view.js');
+	const loaded = { exports: {} };
+	const vscode = { workspace: { getConfiguration: () => ({ get: () => true }) } };
+	vm.runInNewContext(fs.readFileSync(file, 'utf8'), {
+		module: loaded, exports: loaded.exports,
+		require: (id) => id === 'vscode' ? vscode : id.startsWith('.') ? require(path.join(OUT, id)) : require(id),
+	}, { filename: file });
+	const folders = [{ root: '/workspace/a', name: 'a' }, { root: '/workspace/b', name: 'b' }];
+	const messages = [];
+	const saves = [];
+	const view = Object.assign(Object.create(loaded.exports.OrchestraController.prototype), {
+		folderCache: folders, folderIndex: 0, cliChecked: true, postSequence: 0, jobsSequence: 0,
+		jobs: [], contextFiles: [], postToView: (state) => messages.push(state), saveProject: (text) => saves.push(text),
+	});
+	let release;
+	const delayed = new Promise((resolve) => { release = resolve; });
+	let begin;
+	const reading = new Promise((resolve) => { begin = resolve; });
+	view.readProject = async (root) => {
+		if (root === folders[0].root) { begin(); await delayed; }
+		return { exists: true, project: { defaultProvider: root === folders[0].root ? 'claude' : 'codex' } };
+	};
+	const old = view.post();
+	await reading;
+	view.selectFolder(1);
+	await view.post();
+	release();
+	await old;
+	assert.deepEqual(messages.map((message) => [message.projectKey, message.project.defaultProvider]), [['/workspace/b', 'codex']]);
+	await view.handle('orchestra.saveProject', undefined, folders[0].root, 'A');
+	await view.handle('orchestra.saveProject', undefined, folders[1].root, 'B');
+	assert.deepEqual(saves, ['B']);
+});
 
 test('cli lookup: machine setting, then the orchestrator next to the extension, then PATH; never a shell', () => {
 	const exists = (files) => (file) => files.includes(file);

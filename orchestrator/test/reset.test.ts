@@ -4,12 +4,34 @@ import { test } from 'node:test';
 import { resumeAt } from '../src/job';
 import { FakeProvider } from '../src/providers/fake';
 import { parseResetAt } from '../src/reset';
-import { createJob, runJob } from '../src/runner';
+import { createJob, resumeJob, runJob } from '../src/runner';
 import { formatStatus } from '../src/status';
 import { clock, context, makeRepo, planJson, project, step } from './helpers';
 
 const NOW = new Date('2026-12-04T12:00:00Z');
 const iso = (text: string, now = NOW) => parseResetAt(text, now)?.toISOString();
+
+test('resume uses the provider whose quota reset and preserves the later block', async () => {
+	const cwd = makeRepo();
+	const time = clock(NOW.getTime());
+	const claude = new FakeProvider({ id: 'claude', script: (p) => p.kind === 'plan'
+		? { output: planJson([step('1', ['a.txt'])]) }
+		: { quota: true, stderr: 'resets_in_seconds=3600' } });
+	const codex = new FakeProvider({ id: 'codex', script: (_p, call) => call === 1
+		? { quota: true, stderr: 'resets_in_seconds=60' }
+		: { files: { 'a.txt': 'A' } } });
+	const ctx = context(cwd, [claude, codex], project(['a.txt=A']), { now: time.now });
+	const blocked = await runJob(ctx, await createJob(ctx, 'write a'));
+	assert.equal(resumeAt(blocked)?.getTime(), NOW.getTime() + 60_000);
+	const early = await resumeJob(ctx, blocked.id);
+	assert.equal(early.state, 'blocked_quota');
+	assert.equal(codex.calls.length, 1);
+	time.advance(91_000);
+	const resumed = await resumeJob(ctx, blocked.id);
+	assert.equal(resumed.state, 'passed', resumed.reason);
+	assert.equal(claude.calls.length, 2, 'only planning and the first worker call ran on Claude');
+	assert.equal(resumed.quota.claude?.resetsAt, blocked.quota.claude?.resetsAt);
+});
 
 test('reset: a clock time with its time zone, today or tomorrow', () => {
 	// São Paulo fica em UTC-3 o ano todo.

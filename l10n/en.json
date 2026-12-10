@@ -122,7 +122,6 @@
 	"Apagar dados de revisão": "Delete review data",
 	"Apagar todos os dados locais de revisão?": "Delete all local review data?",
 	"Apareceram arquivos na árvore durante o teste do projeto. Se o teste os escreve, ponha-os no .gitignore (ou em .git/info/exclude) e apague-os; se são seus, commite ou guarde. Depois confirme o plano de novo.": "Files appeared in the working tree during the project test. If the test writes them, add them to .gitignore (or .git/info/exclude) and delete them; if they are yours, commit or stash them. Then confirm the plan again.",
-	"Apareceram arquivos na árvore durante o teste ou a checagem do projeto. Se o teste os escreve, ponha-os no .gitignore (ou em .git/info/exclude) e apague-os; se são seus, commite ou guarde. Depois retome.": "Files appeared in the working tree during the project test or check. If the test writes them, add them to .gitignore (or .git/info/exclude) and delete them; if they are yours, commit or stash them. Then resume.",
 	"Apareceu no branch da tarefa um commit que o orquestrador não criou. Revise o branch antes de retomar.": "A commit the orchestrator did not create appeared on the job branch. Review the branch before you resume.",
 	"Aplica-se a: {0}": "Applies to: {0}",
 	"Aplicar só a alguns arquivos? Globs separados por vírgula (ex.: src/**/*.ts). Vazio = vale sempre.": "Apply only to some files? Comma-separated globs (e.g. src/**/*.ts). Empty = always applies.",
@@ -900,5 +899,9 @@
 	"mexe em arquivos de tradução": "changes translation files",
 	"Reparos para conferir antes do merge:": "Repairs to check before merging:",
 	"O teste passou, mas passar apagando não é o mesmo que consertar. Confira esses commits antes de abrir o PR.": "The test passed, but passing by deleting is not the same as fixing. Check these commits before opening the PR.",
-	"Os reparos marcados para conferir vão listados no PR.": "The repairs marked for checking are listed in the PR."
+	"Os reparos marcados para conferir vão listados no PR.": "The repairs marked for checking are listed in the PR.",
+	"Ver diff": "View diff",
+	"Arquivos de validação alterados": "Changed validation files",
+	"Confira as mudanças nos testes antes de abrir o PR.": "Review the test changes before opening the pull request.",
+	"A árvore de trabalho precisa ficar limpa durante o teste. Confira os arquivos, guarde suas mudanças e ajuste o teste para que ele não altere arquivos versionados. Depois retome.": "The working tree must stay clean during the test. Review the files, save your changes, and adjust the test to leave tracked files untouched. Then resume."
 }

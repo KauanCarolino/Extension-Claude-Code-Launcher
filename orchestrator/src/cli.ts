@@ -3,7 +3,7 @@
 import * as fs from 'node:fs';
 import * as readline from 'node:readline/promises';
 import { resolveAttachments } from './attach';
-import { repoRoot } from './git';
+import { diffBetween, git, repoRoot } from './git';
 import { acquireLock, listJobs, loadJob, releaseHeldLocks, resumeAt, saveJob } from './job';
 import { killActiveChildren } from './proc';
 import { loadProject } from './project';
@@ -22,6 +22,7 @@ const USAGE = `Usage:
   orquestra replan <id> "<answers or changes>" [--context <file>]...
   orquestra run "<request>" [--yes] [--pr] [--provider claude|codex] [--context <file>]...
   orquestra status [id] [--json]
+  orquestra diff <id>
   orquestra resume [id] [--yes] [--discard] [--pr | --no-pr] [--provider claude|codex] [--skip <step>] [--wait]
   orquestra skip <id> <step>
   orquestra list [--json]
@@ -145,6 +146,20 @@ async function main(argv: string[]): Promise<number> {
 		return 0;
 	}
 	const cwd = await repoRoot(process.cwd());
+	if (args.command === 'diff') {
+		const job = loadJob(cwd, required(args.positional[0], 'diff needs a job id'));
+		const sha = job.lastTest?.passed ? job.lastTest.sha : undefined;
+		const commit = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
+		if (!sha || !commit.test(sha) || !commit.test(job.baseCommit)) throw new Error('the job does not have a validated commit to compare');
+		const diff = await diffBetween(cwd, job.baseCommit, sha);
+		const repairs = (job.flaggedRepairs ?? []).map((repair) => repair.sha).filter((ref) => commit.test(ref));
+		process.stdout.write(diff);
+		if (repairs.length) {
+			const patches = await git(cwd, ['show', '--format=short', '--no-color', '--no-ext-diff', '--no-textconv', ...repairs, '--']);
+			process.stdout.write(`\n# Flagged repair commits\n${patches.stdout}`);
+		}
+		return 0;
+	}
 	const yes = args.flags.has('--yes');
 	const project = loadProject(cwd);
 	const setup = (config: ProjectConfig) => ({

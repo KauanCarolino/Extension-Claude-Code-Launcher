@@ -2,8 +2,9 @@
 // As fases ficam em `phases/`: planejar, executar, testar, reparar, revisar e publicar. Aqui ficam as entradas.
 import * as fs from 'node:fs';
 import * as g from './git';
-import { acquireLock, archiveJob, dropJob, loadJob, newJob, saveJob } from './job';
+import { acquireLock, archiveJob, dropJob, loadJob, newJob, releaseQuotaBlocks, saveJob } from './job';
 import { resolveAttachments } from './attach';
+import { validationChanges } from './repair-check';
 import type { Attachment, Job, ProviderId } from './types';
 import { DirtyTreeError, lockRepository, log, note, nowOf, save, stopForHuman, type Context } from './phases/context';
 import { ensurePublisher, publish } from './phases/publish';
@@ -167,6 +168,9 @@ function holdPr(ctx: Context, job: Job): boolean {
 		const which = job.flaggedRepairs.map((f) => `${f.step} (${f.sha.slice(0, 8)})`).join(', ');
 		reason = `${which} ${job.flaggedRepairs.length === 1 ? 'needs' : 'need'} a person before merge (see \`orquestra status ${job.id}\`); check, then open the pull request with \`orquestra resume ${job.id} --pr\``;
 		event = 'pull request held back: a repair needs a person';
+	} else if (job.validationFiles?.length) {
+		reason = `the branch changes test files or configuration (see \`orquestra diff ${job.id}\`); review the diff, then open the pull request with \`orquestra resume ${job.id} --pr\``;
+		event = 'pull request held back: validation files changed';
 	} else {
 		return false;
 	}
@@ -199,9 +203,15 @@ async function drive(ctx: Context, job: Job, opts: RunOptions): Promise<Job> {
 		if (!status?.ok) log(ctx, `gh is not ready (${status?.reason ?? 'no publisher'}); the pull request will wait for \`orquestra resume ${job.id} --pr\`.`);
 	}
 	if (job.state === 'passed') {
-		// O push leva o ref do branch e o `gh` recebe `--head`: a árvore da pessoa e o checkout ficam como estão.
+		// O push leva o SHA testado e o `gh` recebe `--head`, sem trocar o checkout.
 		// Um PR retido só sai com `--pr`, que é a decisão da pessoa: um `resume` sem ele não passa por cima da retenção.
-		if (job.wantPr && !job.pr && (opts.pr || !holdPr(ctx, job))) await publish(ctx, job);
+		if (job.wantPr && !job.pr) {
+			if (!job.validationFiles && job.lastTest?.sha) {
+				job.validationFiles = await validationChanges(ctx.cwd, job.baseCommit, job.lastTest.sha, job.lastTest.command);
+				save(ctx, job);
+			}
+			if (opts.pr || !holdPr(ctx, job)) await publish(ctx, job);
+		}
 		return job;
 	}
 	await g.excludeJobsDir(ctx.cwd);
@@ -325,7 +335,7 @@ export async function resumeJob(ctx: Context, id: string, opts: RunOptions = {})
 				const dirty = await g.changedFiles(ctx.cwd);
 				if (dirty.length) throw dirtyBeforePlanning(job, dirty);
 			}
-			job.quota = {};
+			releaseQuotaBlocks(job, nowOf(ctx));
 			for (const step of job.steps) if (step.status !== 'done') step.attempts = 0;
 			// Sem plano, retomar é planejar de novo: as duas tentativas voltam, inclusive depois de um Parar no meio.
 			if (!job.plan) job.planAttempts = 0;
@@ -391,7 +401,7 @@ export async function replanJob(ctx: Context, id: string, text: string, contextF
 			job.steps = [];
 			job.questions = undefined;
 			job.planAttempts = 0;
-			job.quota = {};
+			releaseQuotaBlocks(job, nowOf(ctx));
 			note(ctx, job, 'replanning with the reply of the person');
 			save(ctx, job);
 			try {

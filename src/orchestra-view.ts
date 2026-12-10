@@ -92,6 +92,8 @@ export class OrchestraController implements vscode.Disposable {
 	private folderCache: Folder[] | undefined;
 	/** O último `project.json` lido, pela identidade do arquivo: um redesenho só relê depois de uma mudança. */
 	private projectCache: { file: string; mtimeMs: number; size: number; read: ProjectRead } | undefined;
+	private postSequence = 0;
+	private jobsSequence = 0;
 	private disposed = false;
 	private readonly output = vscode.window.createOutputChannel('Orquestra');
 
@@ -99,7 +101,7 @@ export class OrchestraController implements vscode.Disposable {
 		private readonly viewVisible: () => boolean = () => true) {
 		this.rewatch();
 		context.subscriptions.push(this.output,
-			vscode.workspace.onDidChangeWorkspaceFolders(() => { this.folderCache = undefined; this.folderIndex = 0; this.contextFiles = []; this.rewatch(); this.refreshJobs(0); }),
+			vscode.workspace.onDidChangeWorkspaceFolders(() => { this.folderCache = undefined; this.selectFolder(0); this.rewatch(); this.refreshJobs(0); }),
 			vscode.workspace.onDidChangeConfiguration((event) => {
 				if (event.affectsConfiguration(SETTING)) { this.cliChecked = false; this.providers = undefined; void this.refresh(true); }
 				if (event.affectsConfiguration(AUTO_RESUME)) { this.schedulePost(0); }
@@ -157,6 +159,15 @@ export class OrchestraController implements vscode.Disposable {
 	private folder(): Folder | undefined {
 		const folders = this.folders();
 		return folders[Math.min(this.folderIndex, folders.length - 1)];
+	}
+
+	private selectFolder(index: number): void {
+		this.folderIndex = index;
+		this.postSequence++;
+		this.jobsSequence++;
+		this.contextFiles = [];
+		this.jobs = [];
+		this.providers = undefined;
 	}
 
 	/** Lê o `project.json` só quando a identidade dele mudou; sem mudança, o redesenho usa a leitura anterior. */
@@ -361,10 +372,16 @@ export class OrchestraController implements vscode.Disposable {
 	refreshJobs(delay = 300): void {
 		if (this.disposed) { return; }
 		clearTimeout(this.jobsTimer);
-		this.jobsTimer = setTimeout(() => {
-			const folder = this.folder();
-			void (folder ? readJobs(folder.root) : Promise.resolve([])).then((jobs) => { this.jobs = jobs; this.schedulePost(0); });
-		}, delay);
+		this.jobsTimer = setTimeout(() => { void this.readFolderJobs().then((current) => { if (current) this.schedulePost(0); }); }, delay);
+	}
+
+	private async readFolderJobs(): Promise<boolean> {
+		const sequence = ++this.jobsSequence;
+		const root = this.folder()?.root;
+		const jobs = root ? await readJobs(root) : [];
+		if (this.disposed || sequence !== this.jobsSequence || root !== this.folder()?.root) return false;
+		this.jobs = jobs;
+		return true;
 	}
 
 	/**
@@ -390,8 +407,7 @@ export class OrchestraController implements vscode.Disposable {
 		if (!this.cli) { this.cliChecked = false; }
 		// Um `git init` desde a última vez muda a raiz de uma pasta.
 		this.folderCache = undefined;
-		const folder = this.folder();
-		this.jobs = folder ? await readJobs(folder.root) : [];
+		if (!(await this.readFolderJobs())) return;
 		await this.loadCodexModels();
 		await this.post();
 		if (providers || (!this.providers && !this.checkingProviders)) { void this.checkProviders(); }
@@ -404,12 +420,13 @@ export class OrchestraController implements vscode.Disposable {
 
 	async post(): Promise<void> {
 		if (this.disposed) { return; }
+		const sequence = ++this.postSequence;
 		const folders = this.folders();
 		const folder = this.folder();
 		const cli = await this.findCli();
 		// `post` roda a cada linha de log de uma execução: nada aqui bloqueia o Extension Host lendo o disco.
 		const read = folder ? await this.readProject(folder.root) : undefined;
-		if (this.disposed) { return; }
+		if (this.disposed || sequence !== this.postSequence || folder?.root !== this.folder()?.root) { return; }
 		// Depois das esperas: o que vai para a página é o estado de agora.
 		const running = this.running;
 		const ready = this.readyProviders();
@@ -419,6 +436,7 @@ export class OrchestraController implements vscode.Disposable {
 			type: 'orchestra',
 			folders: folders.map((f) => f.name),
 			folderIndex: folders.length ? Math.min(this.folderIndex, folders.length - 1) : 0,
+			projectKey: folder?.root,
 			hasFolder: !!folder,
 			hasProject: read?.exists ?? false,
 			project: project ? {
@@ -489,9 +507,8 @@ export class OrchestraController implements vscode.Disposable {
 				case 'orchestra.folder': {
 					const index = Number(key);
 					if (Number.isInteger(index) && index >= 0 && index < this.folders().length) {
-						// Anexos de outra pasta seriam de fora do repositório desta.
-						if (index !== this.folderIndex) { this.contextFiles = []; }
-						this.folderIndex = index; this.providers = undefined; await this.refresh(true);
+						if (index !== this.folderIndex) this.selectFolder(index);
+						await this.refresh(true);
 					}
 					return;
 				}
@@ -556,6 +573,16 @@ export class OrchestraController implements vscode.Disposable {
 					await vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(job.worktree), { forceNewWindow: true });
 				} return;
 				case 'orchestra.chat': if (job) { await this.continueInChat(job); } return;
+				case 'orchestra.diff': {
+					const folder = this.folder();
+					const cli = await this.findCli();
+					if (!job || !folder || !cli) return;
+					const result = await this.capture(cli, actionArgs({ kind: 'diff', id: job.id }), folder.root);
+					if (result.code !== 0) throw new Error(cliError(result.stderr) ?? result.stderr.trim());
+					const doc = await vscode.workspace.openTextDocument({ language: 'diff', content: result.stdout });
+					await vscode.window.showTextDocument(doc, { preview: true });
+					return;
+				}
 				case 'orchestra.details': {
 					const folder = this.folder();
 					const cli = await this.findCli();
@@ -574,7 +601,7 @@ export class OrchestraController implements vscode.Disposable {
 				}
 				case 'orchestra.log': this.output.show(true); return;
 				case 'orchestra.createProject': if (!this.running) { await this.createProject(); } return;
-				case 'orchestra.saveProject': if (!this.running && text) { await this.saveProject(text); } return;
+				case 'orchestra.saveProject': if (!this.running && text && key && key === this.folder()?.root) { await this.saveProject(text); } return;
 				case 'orchestra.settings': await vscode.commands.executeCommand('workbench.action.openSettings', SETTING); return;
 			}
 		} catch (error) {

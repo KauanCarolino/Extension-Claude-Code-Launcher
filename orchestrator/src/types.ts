@@ -211,6 +211,8 @@ export interface Job {
 	 * tradução. O teste passou com eles, mas passar apagando não é o mesmo que consertar. Seguram o PR automático.
 	 */
 	flaggedRepairs?: FlaggedRepair[];
+	/** Arquivos de validação que mudaram entre a base e o commit testado. */
+	validationFiles?: string[];
 	/** Última revisão do branch (`review` no projeto). */
 	review?: ReviewRecord;
 	/** Revisões feitas nesta tarefa: no máximo duas, com um reparo entre elas. */

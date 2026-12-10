@@ -182,6 +182,7 @@ export type OrchestraAction =
 	| { kind: 'drop'; id: string }
 	| { kind: 'archive'; id: string }
 	| { kind: 'status'; id: string }
+	| { kind: 'diff'; id: string }
 	| { kind: 'providers' };
 
 /**
@@ -202,6 +203,7 @@ export function actionArgs(action: OrchestraAction): string[] {
 		case 'drop': return ['drop', action.id];
 		case 'archive': return ['archive', action.id];
 		case 'status': return ['status', action.id];
+		case 'diff': return ['diff', action.id];
 		case 'providers': return ['providers', '--json'];
 	}
 }
@@ -229,6 +231,7 @@ export interface JobView {
 	review?: { provider: string; approved: boolean; problems: string[]; current: boolean };
 	/** Reparos que pedem uma pessoa antes do merge: o motivo vem em código (`deletions_only`, `test_files`, `translation_files`). */
 	flaggedRepairs: FlaggedRepairView[];
+	validationFiles: string[];
 	/** Pasta da worktree da tarefa, enquanto ela existe. */
 	worktree?: string;
 	baseBranch: string; startBranch?: string; prBase?: string; preferredProvider?: string; plannerProvider?: string; createdAt: string; updatedAt: string;
@@ -340,6 +343,7 @@ export function jobView(raw: unknown): JobView | undefined {
 		resumeAt: j.state === 'blocked_quota' ? resumeAtView(j.quota) : undefined,
 		review: reviewView(j.review, obj(j.lastTest).sha),
 		flaggedRepairs: flaggedRepairsView(j.flaggedRepairs),
+		validationFiles: strings(j.validationFiles, 50, 300),
 		worktree: typeof j.worktree === 'string' && j.worktree.length < 1000 && path.isAbsolute(j.worktree) ? j.worktree : undefined,
 		request: str(j.request, 8000) ?? '', branch: str(j.branch, 300) ?? '', baseBranch: str(j.baseBranch, 300) ?? '',
 		startBranch: str(j.startBranch, 300), prBase: str(j.prBase, 300), preferredProvider: str(j.preferredProvider, 16), plannerProvider: str(j.plannerProvider, 16),
@@ -474,7 +478,7 @@ export function stopHint(job: JobView): string | undefined {
 		case 'test_dirty': if (!job.planConfirmed) {
 			return t('Apareceram arquivos na árvore durante o teste do projeto. Se o teste os escreve, ponha-os no .gitignore (ou em .git/info/exclude) e apague-os; se são seus, commite ou guarde. Depois confirme o plano de novo.');
 		}
-			return t('Apareceram arquivos na árvore durante o teste ou a checagem do projeto. Se o teste os escreve, ponha-os no .gitignore (ou em .git/info/exclude) e apague-os; se são seus, commite ou guarde. Depois retome.');
+			return t('A árvore de trabalho precisa ficar limpa durante o teste. Confira os arquivos, guarde suas mudanças e ajuste o teste para que ele não altere arquivos versionados. Depois retome.');
 		case 'setup_failed': return t('O preparo da worktree (setup no .orquestra/project.json) falhou ou deixou arquivos que o git vê. Corrija o setup, ou ponha o que ele gera no .gitignore, e retome.');
 		default: return undefined;
 	}
@@ -493,6 +497,7 @@ export function chatContext(job: JobView): string {
 	if (job.flaggedRepairs.length) {
 		lines.push('', t('Reparos para conferir antes do merge:'), ...job.flaggedRepairs.map((f) => `- ${flaggedRepairText(f)}`));
 	}
+	if (job.validationFiles.length) lines.push('', t('Arquivos de validação alterados'), ...job.validationFiles.map((file) => `- ${file}`));
 	if (job.reason) { lines.push(t('Onde parou: {0}', job.reason)); }
 	const step = job.steps.find((s) => s.id === job.reasonStep);
 	if (step) {

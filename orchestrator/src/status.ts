@@ -64,6 +64,7 @@ export function formatStatus(job: Job, now: Date): string {
 	for (const f of job.flaggedRepairs ?? []) {
 		lines.push(`Check:   ${f.step} (${f.sha.slice(0, 8)}) needs a person before merge:`, ...f.concerns.map((c) => `  - ${concernText(c, f.files)}`));
 	}
+	if (job.validationFiles?.length) lines.push('Check:   Validation files changed:', ...job.validationFiles.map((file) => `  - ${JSON.stringify(file)}`));
 	const model = Object.entries(job.timing.modelMs)
 		.map(([id, ms]) => `${id} ${formatDuration(ms ?? 0)}`)
 		.join(', ');

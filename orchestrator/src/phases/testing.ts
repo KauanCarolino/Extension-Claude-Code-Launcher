@@ -3,6 +3,7 @@ import { calibrationFile, loadCalibration, recordOutcome, saveCalibration } from
 import * as g from '../git';
 import { transition } from '../job';
 import { commandLabel } from '../project';
+import { validationChanges } from '../repair-check';
 import type { Job } from '../types';
 import { verify } from '../verify';
 import { log, nowOf, save, stopForHuman, type Context, type Outcome } from './context';
@@ -13,10 +14,29 @@ export async function verifyAndRepair(ctx: Context, job: Job): Promise<Outcome> 
 	let runTest = true;
 	for (;;) {
 		if (runTest) {
+			job.lastTest = undefined;
+			job.validationFiles = undefined;
+			if ((await g.currentBranch(ctx.cwd)) !== job.branch) {
+				return stopForHuman(ctx, job, `the checkout moved away from ${job.branch} before testing; return to the job branch and resume`, { code: 'checkout_changed' });
+			}
+			const before = await g.changedFiles(ctx.cwd);
+			if (before.length) return stopForHuman(ctx, job, `the working tree must be clean before testing (${before.join(', ')}); keep or remove the changes, then resume`, { code: 'test_dirty' });
+			const sha = await g.head(ctx.cwd);
+			save(ctx, job);
 			log(ctx, `Running the project test: ${commandLabel(ctx.project.test)}`);
 			const test = await verify(ctx.project.test, ctx.cwd, ctx.project.testTimeoutSec, () => nowOf(ctx));
-			job.lastTest = { ...test, sha: await g.head(ctx.cwd) };
 			job.timing.testMs += test.durationMs;
+			if ((await g.currentBranch(ctx.cwd)) !== job.branch) {
+				return stopForHuman(ctx, job, `the checkout moved away from ${job.branch} while testing; return to the job branch and resume`, { code: 'checkout_changed' });
+			}
+			if ((await g.head(ctx.cwd)) !== sha) {
+				return stopForHuman(ctx, job, `the commit changed while testing ${sha.slice(0, 8)}; review the branch and resume to test it again`, { code: 'foreign_commit' });
+			}
+			const left = await g.changedFiles(ctx.cwd);
+			if (left.length) {
+				return stopForHuman(ctx, job, `the project test leaves files behind (${left.join(', ')}); review the changes, make sure the test leaves the working tree clean, then resume`, { code: 'test_dirty' });
+			}
+			job.lastTest = { ...test, sha };
 			if (!job.calibrationRecorded) {
 				// Só a primeira rodada conta: é ela que diz se a confiança declarada acertou. Passo pulado não conta.
 				const file = ctx.calibrationPath ?? calibrationFile();
@@ -32,6 +52,7 @@ export async function verifyAndRepair(ctx: Context, job: Job): Promise<Outcome> 
 					runTest = true;
 					continue;
 				}
+				job.validationFiles = await validationChanges(ctx.cwd, job.baseCommit, sha, ctx.project.test);
 				transition(job, 'passed', nowOf(ctx), `test passed: ${test.command}`);
 				save(ctx, job);
 				if (reviewOpen(job)) {
@@ -42,11 +63,6 @@ export async function verifyAndRepair(ctx: Context, job: Job): Promise<Outcome> 
 				return 'continue';
 			}
 			log(ctx, `Test failed (${test.timedOut ? 'timeout' : `exit ${String(test.exitCode)}`}).`);
-			// A árvore estava limpa antes do teste: o que mudou foi ele. Um reparo commitaria esses arquivos.
-			const left = await g.changedFiles(ctx.cwd);
-			if (left.length) {
-				return stopForHuman(ctx, job, `the project test leaves files behind (${left.join(', ')}); add them to .gitignore (or .git/info/exclude) and delete them, or a repair would commit them, then resume`, { code: 'test_dirty' });
-			}
 		}
 		if (job.repairCycles >= ctx.project.maxRepairCycles) {
 			return stopForHuman(ctx, job, `the test still fails after ${job.repairCycles} repair cycle(s); branch ${job.branch} is kept`, { code: 'test_failed' });

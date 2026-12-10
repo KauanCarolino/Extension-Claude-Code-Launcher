@@ -17,7 +17,7 @@ import { parseClaudeOutput } from '../src/providers/claude';
 import { CodexProvider, parseCodexOutput } from '../src/providers/codex';
 import { FakeProvider } from '../src/providers/fake';
 import { quotaFixture } from '../src/providers/quota';
-import { acquireRepoLock, dropJob, loadJob, newJob, saveJob } from '../src/job';
+import { acquireRepoLock, dropJob, listJobs, loadJob, newJob, saveJob } from '../src/job';
 import { stepTurns } from '../src/router';
 import { createJob, DirtyTreeError, replanJob, resumeJob, runJob, summaryOf } from '../src/runner';
 import { formatPlan } from '../src/status';
@@ -66,6 +66,33 @@ test('a red test that leaves files behind stops before a repair would commit the
 	assert.match(job.reason ?? '', /the project test leaves files behind \(report\.xml\)/);
 	assert.equal(claude.calls.filter((c) => c.kind === 'repair').length, 0, 'no repair ran');
 	assert.deepEqual((await stepCommits(cwd, job.branch, job.baseCommit, job.id)).map((c) => c.stepId), ['1']);
+});
+
+test('a test that passes with new tracked edits stops and keeps the worktree for inspection', async () => {
+	const cwd = makeRepo();
+	const plan = planJson([step('1', ['README.md'])]);
+	const claude = new FakeProvider({ id: 'claude', script: (p) => p.kind === 'plan' ? { output: plan } : { files: { 'README.md': 'committed' } } });
+	const test = ['node', '-e', "require('fs').writeFileSync('README.md', 'only in the test')"];
+	const ctx = context(cwd, [claude], project([], { test, baselineTest: false, worktree: true }), { worktreeRoot: path.join(cwd, '..', `${path.basename(cwd)}-trees`) });
+	const job = await runJob(ctx, await createJob(ctx, 'x'));
+	assert.equal(job.state, 'needs_human');
+	assert.equal(job.reasonCode, 'test_dirty');
+	assert.equal(job.lastTest, undefined);
+	assert.ok(job.worktree);
+	assert.equal(read(job.worktree, 'README.md'), 'only in the test');
+	assert.equal(git(cwd, 'show', `${job.branch}:README.md`), 'committed');
+});
+
+test('a test that passes after HEAD moved cannot certify the new commit', async () => {
+	const cwd = makeRepo();
+	const plan = planJson([step('1', ['a.txt'])]);
+	const claude = new FakeProvider({ id: 'claude', script: (p) => p.kind === 'plan' ? { output: plan } : { files: { 'a.txt': 'A' } } });
+	const test = ['git', '-c', `core.hooksPath=${os.devNull}`, 'commit', '--allow-empty', '-m', 'commit during test'];
+	const ctx = context(cwd, [claude], project([], { test, baselineTest: false }));
+	const job = await runJob(ctx, await createJob(ctx, 'x'));
+	assert.equal(job.reasonCode, 'foreign_commit');
+	assert.equal(job.lastTest, undefined);
+	assert.equal(git(cwd, 'log', '-1', '--format=%s'), 'commit during test');
 });
 
 test('a short check that leaves files behind stops the step instead of handing them to the next one', async () => {
@@ -309,6 +336,17 @@ test('the PR leaves only from the tested commit, and a new project.json gets its
 	fs.mkdirSync(path.join(fresh, '.orquestra'));
 	fs.writeFileSync(path.join(fresh, '.orquestra', 'project.json'), '{}');
 	await assert.rejects(createJob(context(fresh, [claude], project([])), 'x'), /Commit \.orquestra\/project\.json first/);
+});
+
+test('pushing a tested SHA cannot send a late local commit and still sets the upstream', async () => {
+	const cwd = makeRepo();
+	const remote = addBareRemote(cwd);
+	git(cwd, 'switch', '-c', 'job');
+	const tested = git(cwd, 'rev-parse', 'HEAD');
+	git(cwd, 'commit', '--allow-empty', '--quiet', '-m', 'late');
+	await pushBranch(cwd, 'origin', 'job', tested);
+	assert.equal(git(remote, 'rev-parse', 'job'), tested);
+	assert.equal(git(cwd, 'rev-parse', '--abbrev-ref', '@{upstream}'), 'origin/job');
 });
 
 test('a limit text returned with exit 0 and nothing done is still quota; on another branch, confirming keeps the old base', async () => {
@@ -591,6 +629,10 @@ test('resuming from another branch runs with the project.json of the job branch'
 	git(cwd, 'switch', '--quiet', 'main');
 	fs.writeFileSync(path.join(cwd, '.orquestra', 'project.json'), JSON.stringify({ test: 'node -e "process.exit(1)"', baseBranch: 'main' }));
 	git(cwd, 'commit', '--quiet', '-am', 'a test that always fails, only on main');
+	const [job] = listJobs(cwd);
+	assert.ok(job.quota.claude);
+	job.quota.claude.resetsAt = new Date(Date.now() - 1000).toISOString();
+	saveJob(cwd, job, new Date());
 	const resumed = await runCli(cwd, ['resume'], cleanEnv(env));
 	assert.equal(resumed.code, 0, resumed.stdout + resumed.stderr);
 	assert.match(resumed.stdout, /passed/);

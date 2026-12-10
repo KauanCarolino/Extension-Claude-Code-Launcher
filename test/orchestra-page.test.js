@@ -431,3 +431,12 @@ test('cross review and one worktree per job are saved with the project', () => {
 	assert.equal(saved.review, true);
 	assert.equal(saved.worktree, true);
 });
+
+test('a held PR shows the validation files and can open the tested diff', () => {
+	const ui = page();
+	ui.render(state({ jobs: [job({ state: 'passed', planConfirmed: true, validationFiles: ['math.test.js', 'package.json'], actions: ['pr'] })] }));
+	const card = ui.field(`oq-job:${ID}`).parent;
+	assert.match(card.textContent, /Arquivos de validação alteradosmath\.test\.jspackage\.json/);
+	ui.click('Ver diff');
+	assert.deepEqual(ui.messages.at(-1), ['orchestra.diff', { id: ID }]);
+});

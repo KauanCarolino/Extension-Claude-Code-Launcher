@@ -302,11 +302,12 @@
 	 */
 	function projectSettings(state, send, busy, redraw) {
 		const box = el('div', 'oq-form');
-		const draftKey = 'projectDraft:' + state.folderIndex;
-		const savingKey = 'projectSaving:' + state.folderIndex;
-		const savedKey = 'projectSavedAt:' + state.folderIndex;
+		const projectKey = state.projectKey ?? state.folderIndex;
+		const draftKey = 'projectDraft:' + projectKey;
+		const savingKey = 'projectSaving:' + projectKey;
+		const savedKey = 'projectSavedAt:' + projectKey;
 		/** Etapas do Codex com "Outro modelo…" escolhido e o nome ainda por digitar: a página redesenha a cada atualização. */
-		const otherKey = 'codexOther:' + state.folderIndex;
+		const otherKey = 'codexOther:' + projectKey;
 		const otherRoutes = () => { const list = memo.get(otherKey); return Array.isArray(list) ? list : []; };
 		const current = projectValues(state.project);
 		const saving = memo.get(savingKey);
@@ -317,6 +318,11 @@
 		}
 		/** @type {any} */
 		let saved = memo.get(draftKey);
+		if (state.projectKey && !saved) {
+			const legacyKey = 'projectDraft:' + state.folderIndex;
+			saved = memo.get(legacyKey);
+			if (saved) { memo.set(draftKey, saved); memo.set(legacyKey, undefined); }
+		}
 		// Rascunho do formato antigo (sem modelos por provedor) ou igual ao arquivo: não há nada pendente.
 		if (saved && (typeof saved !== 'object' || typeof saved.claude !== 'object' || typeof saved.codex !== 'object' || sameValues(saved, current))) {
 			memo.set(draftKey, undefined); saved = undefined;
@@ -507,7 +513,7 @@
 			if (Object.keys(fieldErrors(values)).length || sameValues(values, current)) { return; }
 			const clean = formValues(values);
 			const routes = (id) => Object.fromEntries(MODEL_ROUTES.map(([key]) => [key, clean[id][key]]));
-			send('orchestra.saveProject', { text: JSON.stringify({ models: { claude: routes('claude'), codex: routes('codex') },
+			send('orchestra.saveProject', { ...(state.projectKey ? { key: state.projectKey } : {}), text: JSON.stringify({ models: { claude: routes('claude'), codex: routes('codex') },
 				defaultProvider: clean.defaultProvider, modelTimeoutSec: Number(clean.modelTimeoutSec), maxRepairCycles: Number(clean.maxRepairCycles),
 				review: clean.review === 'true', worktree: clean.worktree === 'true' }) });
 			memo.set(draftKey, values);
@@ -733,8 +739,15 @@
 		card.append(head);
 		if (!mine && (job.hint || job.reason)) { card.append(reasonBox(job)); }
 		if (!mine && job.resumeAt) { card.append(el('p', 'oq-resume-at', resumeText(job.resumeAt, state.autoResume !== false))); }
-		if (!mine && job.review && job.review.current && !job.review.approved && job.state === 'passed') { card.append(reviewBox(job)); }
-		if (!mine && job.repairChecks && job.repairChecks.length && job.state === 'passed') { card.append(repairsBox(job)); }
+		if (!mine && job.state === 'passed') {
+			const review = job.review?.current && !job.review.approved;
+			if (review) { card.append(reviewBox(job)); }
+			if (job.repairChecks?.length) { card.append(repairsBox(job)); }
+			if (job.validationFiles?.length) { card.append(validationBox(job)); }
+			if (review || job.repairChecks?.length || job.validationFiles?.length) {
+				card.append(btn('btn-ghost btn-sm', 'diff', t('Ver diff'), () => send('orchestra.diff', { id: job.id })));
+			}
+		}
 		// As perguntas do planner ficam à vista: sem resposta, a tarefa não anda.
 		if (questions) { card.append(questionsBox(job, send, busy)); }
 		if (open) { card.append(jobBody(job, state, send, busy)); }
@@ -771,6 +784,15 @@
 		const list = el('ul', 'oq-question-list');
 		for (const line of job.repairChecks) { list.append(el('li', null, line)); }
 		box.append(list, el('p', 'oq-note', t('O teste passou, mas passar apagando não é o mesmo que consertar. Confira esses commits antes de abrir o PR.')));
+		return box;
+	}
+
+	function validationBox(job) {
+		const box = el('div', 'oq-questions oq-review');
+		box.append(el('p', 'oq-questions-title', t('Arquivos de validação alterados')));
+		const list = el('ul', 'oq-question-list');
+		for (const file of job.validationFiles) { list.append(el('li', null, file)); }
+		box.append(list, el('p', 'oq-note', t('Confira as mudanças nos testes antes de abrir o PR.')));
 		return box;
 	}
 

@@ -1,7 +1,8 @@
 // Um reparo existe para consertar, e o teste verde não prova isso: apagar o teste que falha, ou as linhas que ele
 // confere, também deixa o teste verde. O orquestrador não desfaz um reparo assim (ele pode estar certo), mas marca
 // para uma pessoa olhar antes do merge: o PR automático espera, e o commit, o status e o PR dizem por quê.
-import type { FileChange } from './git';
+import { isDeepStrictEqual } from 'node:util';
+import { changedPathsBetween, git, type FileChange } from './git';
 import { isDenied as matchesAny } from './project';
 import type { RepairConcern } from './types';
 
@@ -26,6 +27,63 @@ export const TEST_FILES: readonly string[] = [
 	'**/test_*.py',
 	'**/*.Tests/**',
 ];
+
+const VALIDATION_FILES = [
+	...TEST_FILES,
+	'**/scripts/test', '**/scripts/test-*', '**/scripts/test_*', '**/scripts/test.*',
+	'**/jest.config.*', '**/vitest.config.*', '**/playwright.config.*', '**/cypress.config.*',
+	'**/.mocharc*', '**/pytest.ini', '**/tox.ini', '**/conftest.py', '**/.orquestra/project.json',
+];
+
+const PACKAGE_VALIDATION_KEYS = ['scripts', 'jest', 'ava', 'mocha', 'nyc', 'tap'];
+
+async function packageManifest(cwd: string, ref: string, file: string): Promise<Record<string, unknown> | null> {
+	const content = await git(cwd, ['show', `${ref}:${file}`], true);
+	if (content.code !== 0) return {};
+	try {
+		const manifest = JSON.parse(content.stdout) as Record<string, unknown> | null;
+		return manifest && typeof manifest === 'object' && !Array.isArray(manifest) ? manifest : null;
+	} catch {
+		return null;
+	}
+}
+
+function scriptNames(command: string): string[] {
+	return [...command.matchAll(/(?:^|[\s;&|])(?:npm|pnpm|yarn|bun)\s+(?:run(?:-script)?\s+)?([\w:-]+)/g)].map((match) => match[1]);
+}
+
+function commandPaths(command: string | string[]): string[] {
+	const args = typeof command === 'string' ? (command.match(/"[^"]*"|'[^']*'|[^\s;&|]+/g) ?? []) : command;
+	return args.map((arg) => arg.replace(/^["']|["']$/g, '').replace(/\\/g, '/').replace(/^\.\//, ''));
+}
+
+/** Validação alterada no diff final, inclusive quando a edição veio de um passo normal. */
+export async function validationChanges(cwd: string, base: string, tip: string, command: string | string[]): Promise<string[]> {
+	const paths = await changedPathsBetween(cwd, base, tip);
+	if (!paths.length) return [];
+	const scripts = new Set(commandPaths(command));
+	const names = scriptNames(typeof command === 'string' ? command : command.join(' '));
+	if (names.length) {
+		const manifests = await Promise.all([packageManifest(cwd, base, 'package.json'), packageManifest(cwd, tip, 'package.json')]);
+		for (const manifest of manifests) {
+			const entries = manifest?.scripts as Record<string, unknown> | undefined;
+			const pending = new Set(names);
+			for (const name of pending) {
+				const script = entries?.[name];
+				if (typeof script !== 'string') continue;
+				for (const file of commandPaths(script)) scripts.add(file);
+				for (const dependency of scriptNames(script)) pending.add(dependency);
+			}
+		}
+	}
+	const checks = await Promise.all(paths.map(async (file) => {
+		if (matchesAny(file, VALIDATION_FILES) || scripts.has(file)) return true;
+		if (!matchesAny(file, ['**/package.json'])) return false;
+		const [before, after] = await Promise.all([packageManifest(cwd, base, file), packageManifest(cwd, tip, file)]);
+		return !before || !after || PACKAGE_VALIDATION_KEYS.some((key) => !isDeepStrictEqual(before[key], after[key]));
+	}));
+	return paths.filter((_, index) => checks[index]);
+}
 
 /** Arquivos de tradução: pastas de idiomas e os formatos de catálogo de mensagens. */
 export const TRANSLATION_FILES: readonly string[] = [

@@ -4,7 +4,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { unlinkQuietly, warn } from './debug';
 import { orquestraDir } from './project';
-import type { Attachment, Job, JobState, ProviderId, ReasonCode } from './types';
+import { PROVIDER_IDS, type Attachment, type Job, type JobState, type ProviderId, type ReasonCode } from './types';
 
 export function jobsDir(cwd: string): string {
 	return path.join(orquestraDir(cwd), 'jobs');
@@ -355,10 +355,17 @@ export function archiveJob(cwd: string, id: string, opts: HeldLock = {}): Job {
 	}
 }
 
-/**
- * Quando um job parado por cota pode seguir: a primeira cota que volta, entre as que a mensagem de limite disse.
- * `undefined` quando nenhuma disse, ou o job não está parado por cota.
- */
+/** Uma retomada pode sondar cotas sem horário e usar as que já venceram. */
+export function releaseQuotaBlocks(job: Job, now: Date): void {
+	for (const id of PROVIDER_IDS) {
+		const block = job.quota[id];
+		if (!block) continue;
+		const reset = Date.parse(block.resetsAt ?? '');
+		if (!Number.isFinite(reset) || reset <= now.getTime()) delete job.quota[id];
+	}
+}
+
+/** Primeira cota com horário conhecido, quando a tarefa está pausada por cota. */
 export function resumeAt(job: Job): Date | undefined {
 	if (job.state !== 'blocked_quota') return undefined;
 	const times = Object.values(job.quota).map((q) => (q?.resetsAt ? Date.parse(q.resetsAt) : NaN)).filter((t) => Number.isFinite(t));

@@ -61,6 +61,9 @@ export function prBody(job: Job): string {
 		for (const f of job.flaggedRepairs) lines.push(`- \`${f.sha.slice(0, 8)}\` ${f.step}: ${f.concerns.map((c) => concernText(c, f.files)).join('; ')}`);
 		lines.push('');
 	}
+	if (job.validationFiles?.length) {
+		lines.push('## Validation changes', '', ...job.validationFiles.map((file) => `- ${JSON.stringify(file)}`), '');
+	}
 	if (job.review && job.review.sha === job.lastTest?.sha) {
 		// Quem abre o PR com problemas apontados decidiu isso: os problemas vão junto, para quem revisa o PR.
 		lines.push('## Review', '', job.review.approved
@@ -131,7 +134,7 @@ export class GhPublisher implements Publisher {
 			throw new Error(`the pull request would go into ${base}, which is not on ${this.opts.remote}; push ${base} first, then run \`orquestra resume ${job.id} --pr\``);
 		}
 		// Sem `--force`: se o branch remoto divergiu, a pessoa decide.
-		await g.pushBranch(cwd, this.opts.remote, job.branch);
+		await g.pushBranch(cwd, this.opts.remote, job.branch, job.lastTest?.sha);
 
 		const view = await this.gh(cwd, ['pr', 'view', job.branch, '--json', 'url,state']);
 		if (view.exitCode === 0) {
