@@ -108,14 +108,14 @@ function storage(root, io = fs) {
 			fd = io.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0));
 			const stat = io.fstatSync(fd);
 			if (!stat.isFile() || stat.size > maximum) { throw new Error('readBudgetOrType'); }
-			const buffer = Buffer.alloc(maximum + 1);
+			// Own files only grow by whole appended lines: what arrives after the stat is left for the next read.
+			const buffer = Buffer.alloc(stat.size);
 			let length = 0;
 			while (length < buffer.length) {
 				const count = io.readSync(fd, buffer, length, buffer.length - length, length);
 				if (count === 0) { break; }
 				length += count;
 			}
-			if (length > maximum) { throw new Error('readBudgetExceeded'); }
 			return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(buffer.subarray(0, length));
 		} finally { if (fd !== undefined) { io.closeSync(fd); } }
 	}
@@ -184,14 +184,29 @@ function rebuildBefore(tool, input, after) {
 	return Buffer.byteLength(text, 'utf8') <= MAX_FILE_BYTES ? { exists: true, large: false, text } : null;
 }
 
-/** Guarda `text` em `directory/<sha1>.txt` (conferindo uma cópia que já exista) e renova a data dela para a coleta. */
+/** Temporário de uma cópia: sobra só quando o processo morre no meio da gravação. */
+const BLOB_TEMP = /^[a-f0-9]{40}\.txt\.\d+-[a-f0-9]{12}\.tmp$/;
+
+/** Troca atômica de um arquivo próprio: temporário exclusivo ao lado e rename. */
+function replaceOwn(store, io, file, text, durable = false) {
+	const temp = `${file}.${process.pid}-${crypto.randomBytes(6).toString('hex')}.tmp`;
+	try { store.writeNew(temp, text, durable); store.checked(file); io.renameSync(temp, file); }
+	catch (error) { try { store.checked(temp); io.unlinkSync(temp); } catch { /* The temp name is unique to this run. */ } throw error; }
+}
+
+/**
+ * Guarda `text` em `directory/<sha1>.txt` e renova a data dela para a coleta. Uma cópia que não confere
+ * com o próprio nome (gravação interrompida, disco cheio) é trocada pela certa.
+ */
 function putBlob(store, io, directory, text) {
 	const hash = crypto.createHash('sha1').update(text, 'utf8').digest('hex');
 	const file = path.join(directory, `${hash}.txt`);
-	try { store.writeNew(file, text); }
-	catch (error) {
-		if (!error || error.code !== 'EEXIST') { throw error; }
-		if (store.read(file, MAX_FILE_BYTES) !== text) { throw new Error('blobIntegrityFailed'); }
+	store.checked(file);
+	const intact = () => { try { return store.read(file, MAX_FILE_BYTES) === text; } catch { return false; } };
+	if (!intact()) {
+		try { replaceOwn(store, io, file, text); }
+		// No Windows, o rename falha se outro hook está com a mesma cópia aberta.
+		catch (error) { if (!intact()) { throw error; } }
 	}
 	let fd;
 	try {
@@ -297,8 +312,9 @@ function capture(phase, input, options = {}) {
 		store = storage(requestedRoot, io);
 		const suppliedFile = path.isAbsolute(rawFile) ? rawFile : path.resolve(input.cwd || store.root, rawFile);
 		const lexicalRoot = path.resolve(requestedRoot);
-		const absolute = inside(store.root, suppliedFile) ? suppliedFile
-			: inside(lexicalRoot, suppliedFile) ? path.join(store.root, path.relative(lexicalRoot, suppliedFile)) : undefined;
+		// Sempre a partir da raiz: "c:\x" e "C:/x" viram o mesmo caminho que a captura do turno usa.
+		const base = [store.root, lexicalRoot].find((root) => inside(root, suppliedFile));
+		const absolute = base === undefined ? undefined : path.join(store.root, path.relative(base, suppliedFile));
 		if (!absolute) { return { state: 'blocked', code: 'resourceOutsideScope' }; }
 		store.checked(absolute);
 		const dir = path.join(store.root, '.claude', 'launcher-changes');
@@ -652,7 +668,7 @@ function walkProject(store, io, globs, deadline, now) {
 				stack.push({ dir: full, relative: child, depth: depth + 1, layers });
 			} else if (stat.isFile()) {
 				if (files.size >= TURN_LIMITS.files) { return { files, complete: false }; }
-				files.set(child, { size: stat.size, mtimeMs: stat.mtimeMs });
+				files.set(child, { size: stat.size, mtimeMs: stat.mtimeMs, ctimeMs: stat.ctimeMs, birthtimeMs: stat.birthtimeMs });
 			}
 		}
 	}
@@ -664,13 +680,7 @@ function readOwnJson(store, file, maximum) {
 	try { return JSON.parse(store.read(file, maximum)); }
 	catch (error) { return isMissing(error) ? undefined : null; }
 }
-/** Troca atômica de um arquivo próprio: temporário exclusivo ao lado e rename. */
-function writeOwnJson(store, io, file, value) {
-	const temp = `${file}.${process.pid}-${crypto.randomBytes(6).toString('hex')}.tmp`;
-	store.writeNew(temp, JSON.stringify(value), true);
-	try { store.checked(file); io.renameSync(temp, file); }
-	catch (error) { try { store.checked(temp); io.unlinkSync(temp); } catch { /* The temp name is unique to this run. */ } throw error; }
-}
+function writeOwnJson(store, io, file, value) { replaceOwn(store, io, file, JSON.stringify(value), true); }
 
 function mirrorBlobExists(store, io, ctx, hash) {
 	try { const stat = io.lstatSync(store.checked(path.join(ctx.mirrorDir, `${hash}.txt`))); return stat.isFile(); }
@@ -718,7 +728,7 @@ function collectMirror(ctx, keep) {
 	}
 	const now = ctx.now();
 	for (const name of io.readdirSync(ctx.mirrorDir).slice(0, 20000)) {
-		if (!/^[a-f0-9]{40}\.txt$/.test(name) || keep.has(name.slice(0, 40)) || maintenanceExists(store, ctx.dir, io)) { continue; }
+		if (!BLOB_TEMP.test(name) && (!/^[a-f0-9]{40}\.txt$/.test(name) || keep.has(name.slice(0, 40))) || maintenanceExists(store, ctx.dir, io)) { continue; }
 		const file = store.checked(path.join(ctx.mirrorDir, name));
 		try { const stat = io.lstatSync(file); if (stat.isFile() && now - stat.mtimeMs > TURN_LIMITS.mirrorGraceMs) { io.unlinkSync(file); } }
 		catch { /* A concurrent producer may own it now. */ }
@@ -741,7 +751,10 @@ function turnStart(ctx) {
 	return { state: 'prepared', files: walk.files.size, limited: state.limited };
 }
 
-/** Último "depois" de cada arquivo editado por Edit/Write (ou por um Stop anterior) nesta conversa, desde o início do turno. */
+/**
+ * Último "depois" de cada arquivo já registrado no log desde o início do turno, por qualquer conversa: a edição
+ * de outra conversa aberta no mesmo projeto não é um comando desta.
+ */
 function editsSince(ctx, startedAt) {
 	const edits = new Map();
 	let text;
@@ -749,19 +762,26 @@ function editsSince(ctx, startedAt) {
 	catch (error) { if (isMissing(error)) { return edits; } throw error; }
 	const since = Date.parse(startedAt);
 	for (const line of text.split('\n')) {
-		if (!line.includes(ctx.session)) { continue; }
+		if (!line) { continue; }
 		let entry;
 		try { entry = JSON.parse(line); } catch { continue; }
-		if (plain(entry) && entry.session === ctx.session && typeof entry.file === 'string' && Date.parse(entry.time) >= since) {
+		if (plain(entry) && typeof entry.file === 'string' && Date.parse(entry.time) >= since) {
 			edits.set(entry.file, plain(entry.after) ? entry.after : null);
 		}
 	}
 	return edits;
 }
 
-/** O "antes" de um arquivo mudado por comando, a partir do manifesto do início do turno. */
-function turnBefore(ctx, previous, blobDir) {
-	if (!previous) { return { exists: false, text: null, large: false }; }
+/** Folga entre o relógio do processo e o do sistema de arquivos, que anda em passos. */
+const CLOCK_SLACK_MS = 100;
+
+/**
+ * O "antes" de um arquivo mudado por comando, a partir do manifesto do início do turno. Sem registro lá, o
+ * arquivo só conta como criado no turno quando a lista estava completa e ele nasceu depois dela; na dúvida, o
+ * "antes" fica desconhecido, porque recusar um arquivo "criado" o manda para a lixeira.
+ */
+function turnBefore(ctx, previous, blobDir, created) {
+	if (!previous) { return { exists: !created, text: null, large: false }; }
 	if (previous.hash && previous.mirrored) {
 		try {
 			const text = ctx.store.read(path.join(ctx.mirrorDir, `${previous.hash}.txt`), MAX_FILE_BYTES);
@@ -786,6 +806,7 @@ function turnEnd(ctx, input) {
 	const time = new Date(ctx.now()).toISOString();
 	const transcript = string(input.transcript_path, 8192) ? input.transcript_path : null;
 	const entries = [], next = { ...manifest.files };
+	const since = Date.parse(manifest.startedAt) - CLOCK_SLACK_MS;
 	let limited = manifest.limited || !walk.complete;
 	const record = (relative, absolute, before, after) => {
 		const id = crypto.createHash('sha256').update(`${ctx.session}|turn|${manifest.turnId}|${manifest.revision}|${absolute}`).digest('hex').slice(0, 32);
@@ -795,6 +816,8 @@ function turnEnd(ctx, input) {
 		if (entries.length >= TURN_LIMITS.changes || ctx.now() > ctx.deadline + 2000) { limited = true; break; }
 		const previous = manifest.files[relative];
 		if (previous && previous.size === stat.size && previous.mtimeMs === stat.mtimeMs) { continue; }
+		// Fora da lista do início (um limite, um .gitignore que mudou), mas intocado desde então: não é deste turno.
+		if (!previous && stat.ctimeMs < since) { continue; }
 		const absolute = store.checked(path.join(store.root, ...relative.split('/')));
 		const read = readSmall(absolute, io);
 		// Binário, ilegível ou sumido no meio: não há texto para revisar.
@@ -805,7 +828,7 @@ function turnEnd(ctx, input) {
 		if (previous && previous.hash && hash === previous.hash) { next[relative] = { ...current, mirrored: previous.mirrored }; continue; }
 		const edit = edits.get(absolute);
 		if (edit && edit.exists && hash && edit.hash === hash) { next[relative] = current; continue; }
-		const before = edits.has(absolute) ? edit : turnBefore(ctx, previous, blobDir);
+		const before = edits.has(absolute) ? edit : turnBefore(ctx, previous, blobDir, manifest.complete && stat.birthtimeMs >= since);
 		const after = text === undefined ? { exists: true, text: null, large: true } : { exists: true, text: null, large: false, hash: putBlob(store, io, blobDir, text) };
 		if (text !== undefined && ctx.used + stat.size <= ctx.policy.maxStorageBytes / 2) {
 			putBlob(store, io, ctx.mirrorDir, text); current.mirrored = true; ctx.used += stat.size;
@@ -822,7 +845,7 @@ function turnEnd(ctx, input) {
 			delete next[relative];
 			const edit = edits.get(absolute);
 			if (edits.has(absolute) && (!edit || edit.exists === false)) { continue; }
-			record(relative, absolute, edits.has(absolute) ? edit : turnBefore(ctx, previous, blobDir), { exists: false, text: null, large: false });
+			record(relative, absolute, edits.has(absolute) ? edit : turnBefore(ctx, previous, blobDir, false), { exists: false, text: null, large: false });
 		}
 	}
 	if (entries.length) {

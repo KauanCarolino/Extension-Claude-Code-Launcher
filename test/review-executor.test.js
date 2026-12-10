@@ -6,7 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { ReviewStore } = require('../out/review-store.js');
 const { activeReview, ingestEntries, copyReview, sameContent, ReviewError } = require('../out/review.js');
-const { executeDecision, undoItem, reconcileResource, executeDecisionDetailed, undoItemDetailed } = require('../out/reversal.js');
+const { executeDecision, undoItem, reconcileResource, executeDecisionDetailed, undoItemDetailed, acceptTogether } = require('../out/reversal.js');
 const { ReviewResultError, summarizeReviewResults } = require('../out/review-results.js');
 const { diffLines, groupsOf, groupSignature } = require('../out/diff.js');
 const text = value => ({ kind: 'text', text: value });
@@ -241,4 +241,27 @@ test('legacy conflict after canonical commit retains both persisted dimensions a
 	assert.equal(result.result.reason, 'legacyWriterConflict'); assert.equal(result.result.conflict, true); assert.equal(result.result.lastKnownStage, 'complete');
 	assert.equal(f.store.get().statuses.a, 'rejected'); assert.equal(f.store.get().undo.length, 1); assert.deepEqual(f.disk.get(file), text('before'));
 	assert.match(result.error.message, /conteúdo foi salvo e a decisão canônica foi registrada/); assert.doesNotMatch(result.error.message, /inalterado/);
+});
+
+test('accepting together records every file in one state write and leaves out what changed midway or is unfinished', async t => {
+	const f = await fixture(t), files = [];
+	for (let i = 0; i < 5; i++) { files.push(await f.add('e' + i, 'before\n', 'after\n', i + '.txt')); }
+	const late = await f.add('late', 'before\n', 'after\n', 'late.txt');
+	const open = await f.add('open', 'before\n', 'after\n', 'open.txt');
+	f.setSaving(false); await assert.rejects(executeDecision(f.store, open, { action: 'reject' }, f.adapter), /saveReturnedFalse/); f.setSaving(true);
+	// "late" muda entre a primeira e a segunda leitura do lote.
+	const read = f.adapter.read; let reads = 0;
+	f.adapter.read = async file => { if (file === late && ++reads === 2) { f.buffer.set(late, text('LATE\n')); } return read(file); };
+	const generation = f.store.get().generation;
+	const results = await acceptTogether(f.store, [...files, late, open], f.adapter, 'batch');
+	assert.deepEqual(results.map(item => item.file), files);
+	assert.ok(results.every(item => item.outcome === 'complete' && item.decision === 'persisted'));
+	const state = f.store.get();
+	assert.equal(state.generation, generation + 2, 'one decision and its legacy projection, whatever the number of files');
+	assert.deepEqual(state.statuses, Object.fromEntries(files.map((_, i) => ['e' + i, 'accepted'])));
+	assert.equal(state.undo.length, 0);
+	assert.deepEqual(f.disk.get(files[0]), text('after\n'));
+	// As filas foram soltas: a próxima decisão não fica esperando.
+	await executeDecision(f.store, await f.add('next', 'before\n', 'after\n', '0.txt'), { action: 'accept' }, f.adapter);
+	assert.equal(f.store.get().statuses.next, 'accepted');
 });

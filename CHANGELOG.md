@@ -2,6 +2,24 @@
 
 The project follows [Semantic Versioning](https://semver.org/) from 1.0.0 on. [Versão em português](https://github.com/KauanCarolino/Extension-Claude-Code-Launcher/blob/main/CHANGELOG.pt-BR.md).
 
+## 1.3.1 — 2026-12-09
+
+### Changed
+
+- The **New conversation** button of the launcher view starts the conversation in the official sidebar instead of a tab. It never replaces the conversation of an open tab and does not change `claudeCode.preferredLocation`.
+- **Accept all** records every file in a single write: hundreds of files take a moment instead of tens of seconds.
+- The confirmation to reject names the files marked as changed by a command, since what you or another program saved during the response also shows up that way.
+
+### Fixed
+
+- **Command capture:** a file that already existed but was not in the initial list (over 5,000 files, a slow disk, a `.gitignore` changed during the turn) was recorded as created by Claude, and rejecting it sent it to the trash. Untouched files are now left out, and in doubt the "before" is unknown.
+- **Command capture:** an edit made by another conversation in the same project, or with the path spelled differently (`c:\` and `C:/`), was recorded again as a command.
+- **Command capture:** a copy left half-written by a full disk or an interrupted hook blocked the capture of every later turn.
+- Deciding the last hunk of a file whose final newline or line endings also changed left the file pending with nothing to review.
+- With more than 400 entries, the change log was pruned, and the capture paused, on every new edit. It now goes down to 300 at once.
+- Saving Claude's settings from the launcher keeps the file's permissions and a symbolic link.
+- Reading small data files no longer allocates up to 128 MB.
+
 ## 1.3.0 — 2026-11-25
 
 ### Added

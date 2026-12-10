@@ -5,7 +5,7 @@ import { RequestInfo, sessionsDir, clearTranscriptMetadataForRoots, transcriptMe
 import { activeReview, copyReview, ingestEntries, ReviewDecisionRequest, ReviewError, ReviewResolution, SharedReview } from './review';
 import { ReviewStore } from './review-store';
 import { withCaptureMaintenance, recoverCaptureMaintenance } from './maintenance';
-import { executeDecisionDetailed, ResourceAdapter, undoItemDetailed } from './reversal';
+import { acceptTogether, executeDecisionDetailed, ResourceAdapter, undoItemDetailed } from './reversal';
 import { inspectHookConfiguration } from './hooks';
 import { CaptureSetup, LOG_DIR } from './capture-setup';
 import { collectLogBlobs, housekeep, MAX_LOG_ENTRIES, pruneReviewedLog } from './housekeeping';
@@ -21,7 +21,7 @@ import { captureHealth, CaptureConfiguration, retainCaptureEvidence } from './ca
 import { projectReview, operationView, pendingOperationView, ReviewItemResult, blockedReviewResult, ReviewResultError, formatReviewItemResult } from './review-results';
 import { inventoryPurge, planPurge, summarizePurge, PurgeInventory, PurgeEffect, PurgeReport, PurgeReason, PurgeMemory, PURGE_MEMORY_PATHS } from './purge-plan';
 import { describeReason } from './messages';
-import { BaseView, FileSummary, ViewEntry, changesSummary, basename, capitalize, countFiles, errorCode, explain, purgeFailureReason, purgeInventoryText, purgeReportText, toViewEntry, HOOK_SCRIPT_DIFFERS, NODE_MISSING, MAX_HISTORY } from './changes-view';
+import { BaseView, FileSummary, ViewEntry, changesSummary, basename, capitalize, commandWarning, countFiles, errorCode, explain, purgeFailureReason, purgeInventoryText, purgeReportText, toViewEntry, HOOK_SCRIPT_DIFFERS, NODE_MISSING, MAX_HISTORY } from './changes-view';
 import { STATUS_KEY, LEGACY_REVIEWED_KEY, UNDO_KEY, Undo, loadStatus, loadUndo, confirm, createNonce, existsLocal, canonicalResource } from './changes-support';
 import * as nodeFs from 'node:fs';
 import * as nodePath from 'node:path';
@@ -713,7 +713,7 @@ export class ChangesController implements
 		}
 		const ok = await confirm(
 			t('Recusar as mudanças do Claude em {0}?', countFiles(groups.length)),
-			t('Cada arquivo volta a ser como era antes do Claude editar: arquivos que ele criou vão para a lixeira e os que ele apagou são recriados. Dá para desfazer logo depois.'),
+			t('Cada arquivo volta a ser como era antes do Claude editar: arquivos que ele criou vão para a lixeira e os que ele apagou são recriados. Dá para desfazer logo depois.') + commandWarning(groups),
 			t('Recusar todas'),
 		);
 		if (ok) {
@@ -805,7 +805,7 @@ export class ChangesController implements
 		const ok = await confirm(
 			t('Desfazer o pedido "{0}"?', text),
 			plural(groups.length, '{0} arquivo volta a ser como era antes deste pedido. Arquivos mudados depois dele ficam como estão. Dá para desfazer logo depois.',
-				'{0} arquivos voltam a ser como eram antes deste pedido. Arquivos mudados depois dele ficam como estão. Dá para desfazer logo depois.'),
+				'{0} arquivos voltam a ser como eram antes deste pedido. Arquivos mudados depois dele ficam como estão. Dá para desfazer logo depois.') + commandWarning(groups),
 			t('Desfazer pedido'),
 		);
 		if (ok) {
@@ -813,15 +813,31 @@ export class ChangesController implements
 		}
 	}
 
-		private async accept(groups: RawEntry[][]): Promise<ReviewItemResult[]> {
-			return this.decideGroups(groups, 'accept');
+	private async accept(groups: RawEntry[][]): Promise<ReviewItemResult[]> {
+		const batch = crypto.randomUUID() as string, files = new Map<ReviewStore, string[]>(), results: ReviewItemResult[] = [];
+		for (const [{ file }] of groups) {
+			const key = this.resourceKey(file), store = key === undefined ? undefined : this.fileStores.get(key);
+			if (key !== undefined && store && this.sharedReviews.get(key)?.blockReason !== 'purgeNeedsRecovery') { files.set(store, [...(files.get(store) ?? []), key]); }
+		}
+		for (const [store, keys] of files) {
+			const folder = vscode.workspace.workspaceFolders?.find((item) => this.stores.get(item.uri.toString()) === store);
+			try { if (!folder || await this.readPurgeState(folder)) { continue; } } catch { continue; }
+			if (this.disposed || this.maintenance) { break; }
+			const operation = acceptTogether(store, [...new Set(keys)], this.resourceAdapter(store), batch); this.activeOperations.add(operation);
+			try { results.push(...await operation); } finally { this.activeOperations.delete(operation); }
+		}
+		results.forEach((result) => this.rememberOperation(result));
+		this.synchronizeViews(); this.summaryCache.clear(); this.publish();
+		// O que o lote não registrou (arquivo mudado, operação pendente, bloqueio) segue um a um, com o próprio motivo.
+		const accepted = new Set(results.map((result) => result.file));
+		return [...results, ...await this.decideGroups(groups.filter(([{ file }]) => !accepted.has(this.resourceKey(file) ?? file)), 'accept', batch)];
 	}
 
 		private async revert(groups: RawEntry[][]): Promise<ReviewItemResult[]> {
 			return this.decideGroups(groups, 'reject');
 		}
-		private async decideGroups(groups: RawEntry[][], action: 'accept' | 'reject'): Promise<ReviewItemResult[]> {
-			const results: ReviewItemResult[] = []; const batch = crypto.randomUUID() as string;
+		private async decideGroups(groups: RawEntry[][], action: 'accept' | 'reject', batch = crypto.randomUUID() as string): Promise<ReviewItemResult[]> {
+			const results: ReviewItemResult[] = [];
 		for (const list of groups) {
 			try {
 					await this.executeReviewDecision(list[0].file, { action }, batch);

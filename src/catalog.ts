@@ -136,6 +136,7 @@ export async function readText(file: string, maxBytes: number): Promise<TextRead
 /**
  * Grava só se o arquivo ainda tiver o conteúdo lido antes (`expected`, ou ausente).
  * Escreve num temporário ao lado e troca por rename: quem lê nunca vê um JSON pela metade.
+ * Um link continua link (a troca é no arquivo apontado), e as permissões do arquivo ficam.
  */
 export async function writeTextIfUnchanged(file: string, expected: string | undefined, next: string, maxBytes = 2 * 1024 * 1024): Promise<void> {
 	const same = async () => {
@@ -144,11 +145,15 @@ export async function writeTextIfUnchanged(file: string, expected: string | unde
 	};
 	if (!(await same())) { throw new Error(t('{0} mudou enquanto era editado. Tente de novo.', path.basename(file))); }
 	await fs.mkdir(path.dirname(file), { recursive: true });
-	const temp = `${file}.${randomUUID()}.tmp`;
+	const target = expected === undefined ? file : await fs.realpath(file);
+	const mode = expected === undefined ? undefined : (await fs.stat(target)).mode & 0o777;
+	const temp = `${target}.${randomUUID()}.tmp`;
 	try {
-		await fs.writeFile(temp, next, { flag: 'wx' });
+		await fs.writeFile(temp, next, { flag: 'wx', mode });
+		// O `mode` da criação passa pelo umask.
+		if (mode !== undefined) { await fs.chmod(temp, mode); }
 		if (!(await same())) { throw new Error(t('{0} mudou enquanto era editado. Tente de novo.', path.basename(file))); }
-		await fs.rename(temp, file);
+		await fs.rename(temp, target);
 	} finally {
 		await fs.unlink(temp).catch(() => undefined);
 	}

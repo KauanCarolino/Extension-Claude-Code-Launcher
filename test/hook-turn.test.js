@@ -194,3 +194,70 @@ test('cada pasta usa o próprio .gitignore, e o mais fundo decide (inclusive rei
 	assert.deepEqual(log(root).map((entry) => path.relative(root, entry.file).split(path.sep).join('/')).sort(),
 		['keep.txt', 'packages/api/.next/out.js', 'packages/web/keep.gen.ts', 'packages/web/src/local.txt']);
 });
+
+/** Espera passar a folga entre o relógio do processo e o do disco: o que veio antes fica "antes do turno". */
+const settle = () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 150);
+const UNKNOWN = { exists: true, text: null, large: false };
+
+test('um arquivo que já existia fora da lista do início nunca conta como criado pelo turno', (t) => {
+	// Um .gitignore que muda no meio do turno passa a mostrar arquivos que a lista do início não tinha.
+	const root = project(t);
+	write(root, '.gitignore', 'data/\n'); write(root, 'data/intocado.txt', 'meu\n'); write(root, 'data/mudado.txt', 'meu\n');
+	settle(); turn(root, 'turn-start');
+	write(root, '.gitignore', '\n', later(5)); write(root, 'data/mudado.txt', 'do comando\n', later(5)); write(root, 'data/novo.txt', 'gerado\n');
+	turn(root, 'turn-end');
+	const byFile = Object.fromEntries(log(root).map((entry) => [path.basename(entry.file), entry.before]));
+	assert.deepEqual(Object.keys(byFile).sort(), ['.gitignore', 'mudado.txt', 'novo.txt'], 'o intocado não é deste turno');
+	assert.deepEqual(byFile['mudado.txt'], UNKNOWN, 'recusar não pode mandar para a lixeira um arquivo que já existia');
+	assert.deepEqual(byFile['novo.txt'], { exists: false, text: null, large: false });
+
+	// Com a lista do início cortada por um limite, nem um arquivo recente prova que foi criado no turno.
+	const cut = project(t); let calls = 0;
+	for (const name of ['a', 'b', 'c']) { write(cut, name + '/x.txt', name + '\n'); }
+	settle(); const started = Date.now();
+	const input = { session_id: SESSION, cwd: cut }, env = { CLAUDE_PROJECT_DIR: cut };
+	assert.equal(hook.runTurn('turn-start', input, { env, now: () => (++calls > 3 ? started + hook.TURN_LIMITS.millis + 1 : started) }).limited, true);
+	assert.equal(turn(cut, 'turn-end').changes, 0, 'nada mudou');
+	write(cut, 'novo.txt', 'gerado\n', later(20));
+	const fresh = path.join(cut, 'novo.txt');
+	const io = { ...fs, lstatSync: (file) => { const stat = fs.lstatSync(file); if (file === fresh) { stat.ctimeMs += 10000; stat.birthtimeMs += 10000; } return stat; } };
+	assert.equal(hook.runTurn('turn-end', input, { env, fs: io }).changes, 1);
+	assert.deepEqual(log(cut)[0].before, UNKNOWN);
+});
+
+test('a edição de outra conversa, ou com o caminho escrito de outro jeito, não vira comando desta', (t) => {
+	const other = '5d2c3a4e-0000-4000-8000-000000000002';
+	const spellings = [(file) => file, (file) => file.split(path.sep).join('/')];
+	if (process.platform === 'win32') { spellings.push((file) => file[0].toLowerCase() + file.slice(1)); }
+	for (const spell of spellings) {
+		const root = project(t), file = write(root, 'a.txt', '1\n');
+		turn(root, 'turn-start'); turn(root, 'turn-start', { session_id: other });
+		const input = { session_id: other, cwd: root, tool_name: 'Write', tool_input: { file_path: spell(file) }, tool_use_id: 'toolu_1' };
+		hook.run('pre', input, { env: { CLAUDE_PROJECT_DIR: root } });
+		write(root, 'a.txt', '2\n', later(5));
+		hook.run('post', input, { env: { CLAUDE_PROJECT_DIR: root } });
+		for (const session_id of [SESSION, other]) { assert.equal(turn(root, 'turn-end', { session_id }).changes, 0, spell(file)); }
+		assert.deepEqual(log(root).map((entry) => [entry.tool, entry.file]), [['Write', file]]);
+	}
+});
+
+test('uma cópia gravada pela metade é refeita em vez de travar os próximos turnos', (t) => {
+	const root = project(t); write(root, 'a.txt', 'inteiro\n');
+	const copy = path.join(dir(root), 'turn-blobs', sha1('inteiro\n') + '.txt');
+	write(root, path.relative(root, copy), 'int');
+	assert.equal(turn(root, 'turn-start').state, 'prepared');
+	assert.equal(fs.readFileSync(copy, 'utf8'), 'inteiro\n');
+	// Disco cheio no meio da gravação: nada com o nome final fica para trás, e o turno seguinte volta a capturar.
+	const full = project(t); write(full, 'a.txt', 'inteiro\n');
+	const io = { ...fs, writeFileSync: (fd, text, encoding) => {
+		if (text !== 'inteiro\n') { return fs.writeFileSync(fd, text, encoding); }
+		fs.writeSync(fd, 'int'); throw Object.assign(new Error('cheio'), { code: 'ENOSPC' });
+	} };
+	assert.equal(hook.runTurn('turn-start', { session_id: SESSION, cwd: full }, { env: { CLAUDE_PROJECT_DIR: full }, fs: io }).code, 'storageFull');
+	assert.deepEqual(fs.readdirSync(path.join(dir(full), 'turn-blobs')), []);
+	assert.equal(turn(full, 'turn-start').state, 'prepared');
+	// O temporário de um hook morto sai na coleta depois da folga.
+	const orphan = path.join(dir(full), 'turn-blobs', `${'a'.repeat(40)}.txt.123-${'b'.repeat(12)}.tmp`);
+	fs.writeFileSync(orphan, 'x'); fs.utimesSync(orphan, new Date(1000), new Date(1000));
+	turn(full, 'turn-start'); assert.equal(fs.existsSync(orphan), false);
+});

@@ -20,8 +20,10 @@ export const BLOB_GRACE_MS = 10 * 60 * 1000;
 export const PENDING_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 /** Manifestos da captura do turno sem uso há tanto tempo saem; o índice (index.json) fica. */
 export const TURN_MANIFEST_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
-/** Acima disso, o log perde as edições revisadas mais antigas. */
+/** Acima disso, o log perde as edições revisadas mais antigas, até sobrarem KEPT_LOG_ENTRIES. */
 export const MAX_LOG_ENTRIES = 400;
+/** A folga evita podar, e com isso pausar a captura, a cada edição nova. */
+export const KEPT_LOG_ENTRIES = 300;
 
 type Cancelled = () => boolean;
 
@@ -43,7 +45,8 @@ export async function pruneReviewedLog(store: ReviewStore, options: { clear: boo
 	const isEligible = (id: string) => Object.hasOwn(state.statuses, id) && !protectedIds.has(id);
 	const remove = new Set(options.clear ? candidates.filter((entry) => isEligible(entry.id)).map((entry) => entry.id) : retentionCandidates(candidates, options.retentionDays, Date.now(), isEligible));
 	let remaining = candidates.filter((entry) => !remove.has(entry.id)).length;
-	for (const entry of [...candidates].sort((a, b) => a.time.localeCompare(b.time))) { if (remaining <= MAX_LOG_ENTRIES) { break; } if (isEligible(entry.id) && !remove.has(entry.id)) { remove.add(entry.id); remaining -= 1; } }
+	const target = remaining > MAX_LOG_ENTRIES ? KEPT_LOG_ENTRIES : remaining;
+	for (const entry of [...candidates].sort((a, b) => a.time.localeCompare(b.time))) { if (remaining <= target) { break; } if (isEligible(entry.id) && !remove.has(entry.id)) { remove.add(entry.id); remaining -= 1; } }
 	if (!remove.size) { return false; }
 	const kept = rows.filter((row) => !row.entry || !remove.has(row.entry.id)).map((row) => row.line).filter((line) => line.trim());
 	await writeOwnedFile(store, file, kept.length ? kept.join('\n') + '\n' : '', read.text, { cancelled });
@@ -120,7 +123,8 @@ export async function collectBlobs(store: ReviewStore, logLines: readonly string
 	} catch (error) { if ((error as { code?: string }).code !== 'ENOENT') { throw error; } }
 	try {
 		for (const name of await nodeFs.promises.readdir(directory)) {
-			if (!/^[a-f0-9]{40}\.txt$/.test(name) || keep.has(name.slice(0, 40))) { continue; }
+			// O temporário de um hook que morreu gravando sai pela mesma folga.
+			if (!/^[a-f0-9]{40}\.txt\.\d+-[a-f0-9]{12}\.tmp$/.test(name) && (!/^[a-f0-9]{40}\.txt$/.test(name) || keep.has(name.slice(0, 40)))) { continue; }
 			const file = nodePath.join(directory, name); if (!(await assessStoragePath(file, store.root)).allowed) { throw new ReviewError('unsafeStorageType'); }
 			const stat = await nodeFs.promises.lstat(file); if (stat.isFile() && !stat.isSymbolicLink() && Date.now() - stat.mtimeMs > BLOB_GRACE_MS) { if (cancelled()) { throw new ReviewError('cancelledBeforeEffect'); } await nodeFs.promises.unlink(file); }
 		}

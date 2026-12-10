@@ -117,6 +117,7 @@
 	"Conferir no controle de código-fonte": "Check in Source Control",
 	"Configuração e execução são evidências distintas. Consulte o diagnóstico de captura.": "Configuration and execution are separate evidence. See the capture diagnostics.",
 	"Configuração não pôde ser confirmada": "Configuration could not be confirmed",
+	"Confira antes os marcados como \"por comando\" ({0}): o que você ou outro programa salvou durante a resposta também aparece assim.": "First check the ones marked \"by a command\" ({0}): what you or another program saved during the response also shows up that way.",
 	"Confira a condição informada antes de tentar novamente.": "Check the reported condition before trying again.",
 	"Confira a condição informada e tente novamente pelo painel.": "Check the reported condition and try again from the panel.",
 	"Confira as permissões dos dados locais de revisão; não remova locks de processos ativos.": "Check the permissions of the local review data; do not remove locks held by running processes.",

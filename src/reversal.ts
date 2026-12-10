@@ -110,6 +110,37 @@ async function executeDecisionUnlocked(store: ReviewStore, file: string, request
 		} catch (error) { await recordFailure(store, op, adapter, error); throw error; }
 }
 
+/**
+ * Aceita vários arquivos inteiros numa gravação só: aceitar não mexe no arquivo, então basta ler todos e
+ * registrar as decisões juntas. Devolve só o que foi registrado; o que tem uma operação pendente, não pôde
+ * ser lido ou mudou no meio fica para `executeDecision`, que trata e explica caso a caso.
+ */
+export async function acceptTogether(store: ReviewStore, files: readonly string[], adapter: ResourceAdapter, batchId: string): Promise<ReviewItemResult[]> {
+	// As filas de todos os arquivos são tomadas de uma vez, sem espera no meio: dois lotes não travam um ao outro.
+	let release!: () => void; const done = new Promise<void>((resolve) => { release = resolve; });
+	await Promise.all(files.map((file) => new Promise<void>((start) => { void serialized(store, file, () => { start(); return done; }); })));
+	try {
+		if (!store.writable) { return []; }
+		const state = store.get(), operations: ReviewOperation[] = [];
+		const unfinished = new Set(Object.values(state.operations).filter((op) => op.stage !== 'complete').map((op) => op.file));
+		for (const file of files) {
+			const review = activeReview(state, file); if (!review || unfinished.has(file)) { continue; }
+			try {
+				const request: ReviewDecisionRequest = { action: 'accept' }, plan = planReviewDecision(review, await adapter.read(file), request), id = crypto.randomUUID() as string;
+				operations.push({ id, file, ids: plan.ids, expected: plan.expected, target: plan.target, stage: 'complete', plan, request, batchId, createdAt: new Date().toISOString() });
+			} catch { /* executeDecision repete e explica. */ }
+		}
+		const steady: ReviewOperation[] = [];
+		for (const op of operations) { try { if (sameContent(await adapter.read(op.file), op.expected)) { steady.push(op); } } catch { /* Idem. */ } }
+		if (!steady.length) { return []; }
+		try { await store.update((draft) => { for (const op of steady) { commitReviewDecision(draft, op.plan!); draft.operations[op.id] = op; } }); }
+		catch { return []; }
+		const pending = store.get().legacyProjection.phase === 'pending';
+		return steady.map((op) => ({ ...blockedReviewResult(op.file, op.ids, 'accept', pending ? 'legacyProjectionPending' : 'completed'),
+			requestedAction: 'accept', operationId: op.id, lastKnownStage: 'complete', outcome: 'complete', decision: 'persisted', nextAction: pending ? 'reconcile' : 'none' }));
+	} finally { release(); }
+}
+
 function sameDecision(a: import('./review').SharedReview, b: import('./review').SharedReview): boolean {
 	return a.firstId === b.firstId && a.accepted === b.accepted && a.rejected === b.rejected && a.phase === b.phase && a.resolution === b.resolution
 		&& sameContent(a.base, b.base) && sameContent(a.expected, b.expected) && a.ids.join('\0') === b.ids.join('\0');

@@ -104,3 +104,17 @@ test('late explanations and resolved immutable legacy blobs update the same revi
 	const altered = JSON.parse(JSON.stringify(e)); altered.after.text = 'different';
 	assert.throws(() => ingestEntries(s, [altered]), /invalidSnapshot/);
 });
+
+test('deciding the last hunk also settles what the diff does not show: final newline and CRLF', () => {
+	for (const [before, after] of [['a', 'b\n'], ['a\n', 'b'], ['a\r\n', 'b\n'], ['a\nb\n', 'x\nb']]) {
+		const groups = groupsOf(diffLines(before, after).lines);
+		assert.equal(groups.length, 1);
+		for (const [action, status, result] of [['accept', 'accepted', after], ['reject', 'rejected', before]]) {
+			const s = state(); ingestEntries(s, [entry('a', before, after)]);
+			const plan = planReviewDecision(activeReview(s, file), text(after), { action, index: 0, signature: groupSignature(groups[0]) });
+			assert.equal(plan.target.text, result, JSON.stringify([before, after, action]));
+			commitReviewDecision(s, plan);
+			assert.equal(s.statuses.a, status); assert.equal(activeReview(s, file), undefined);
+		}
+	}
+});
