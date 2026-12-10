@@ -401,27 +401,6 @@ export async function readTranscriptMeta(transcriptPath: string, options?: Trans
 	return meta;
 }
 
-function readTranscriptTailSync(transcriptPath: string): string | undefined {
-	try {
-		const size = fs.statSync(transcriptPath).size;
-		return readRange(transcriptPath, Math.max(0, size - REASON_TAIL_BYTES), size);
-	} catch {
-		return undefined;
-	}
-}
-
-/** Texto que o Claude escreveu logo antes da chamada `toolUseId`; null se ela ainda não está no transcript. */
-export function findReasonInTranscript(transcriptPath: string, toolUseId: string): string | null {
-	const text = readTranscriptTailSync(transcriptPath);
-	return text === undefined ? null : parseTranscriptMeta(text, transcriptPath).reasons.get(toolUseId) ?? null;
-}
-
-/** Para cada chamada de ferramenta no fim do transcript, o pedido do usuário que a originou. */
-export function findRequestsInTranscript(transcriptPath: string): Map<string, RequestInfo> {
-	const text = readTranscriptTailSync(transcriptPath);
-	return text === undefined ? new Map() : parseTranscriptMeta(text, transcriptPath).requests;
-}
-
 const MAX_REQUEST = 160;
 const TURN_SHELL_TOOLS = new Set(['Bash', 'PowerShell']);
 

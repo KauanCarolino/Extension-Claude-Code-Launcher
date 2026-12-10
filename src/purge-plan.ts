@@ -43,10 +43,10 @@ function own(value: object, key: string): boolean { return Object.hasOwn(value, 
 function rule(relative: string): { category: PurgeCategory; kind: PurgeItem['kind'] } | undefined {
 	if (own(rootFiles, relative)) { return { category: rootFiles[relative], kind: 'file' }; }
 	if (own(rootDirectories, relative)) { return { category: rootDirectories[relative], kind: 'directory' }; }
-	if (/^blobs\/[a-f0-9]{40}\.txt$/.test(relative)) { return { category: 'blobs', kind: 'file' }; }
-	// Captura do turno: manifestos por conversa, o índice, temporários da troca atômica e as cópias do início do turno.
+	// Cópias do hook e os temporários da troca atômica delas.
+	if (/^(?:turn-)?blobs\/[a-f0-9]{40}\.txt(?:\.\d+-[a-f0-9]{12}\.tmp)?$/.test(relative)) { return { category: 'blobs', kind: 'file' }; }
+	// Captura do turno: manifestos por conversa, o índice e temporários da troca atômica.
 	if (/^turns\/(?:[a-f0-9]{32}|index)\.json(?:\.\d+-[a-f0-9]{12}\.tmp)?$/.test(relative)) { return { category: 'capture', kind: 'file' }; }
-	if (/^turn-blobs\/[a-f0-9]{40}\.txt$/.test(relative)) { return { category: 'blobs', kind: 'file' }; }
 	if (relative === 'review-blobs/v1') { return { category: 'blobs', kind: 'directory' }; }
 	if (/^review-blobs\/v1\/[a-f0-9]{64}\.txt$/.test(relative)) { return { category: 'blobs', kind: 'file' }; }
 	if (/^(?:pending\/[a-f0-9]{32}\.(?:json|post)|completed\/[a-f0-9]{32}\.json)$/.test(relative)) { return { category: 'capture', kind: 'file' }; }

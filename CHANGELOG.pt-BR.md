@@ -85,6 +85,24 @@ O projeto segue [Versionamento Semântico](https://semver.org/lang/pt-BR/) a par
 - A mensagem da aba quando a CLI não é encontrada não pede mais para compilar o orquestrador nem rodar `npm link`: a CLI vem com a extensão, então ela aponta para a configuração.
 - Documentação: seção do Orquestrador nos READMEs, em `docs/REFERENCIA.md` e em `docs/VERIFICACAO.md`, e os comandos, a versão do Node e os testes em `orchestrator/README.md`.
 
+## 1.3.1 — 2026-12-09
+
+### Mudado
+
+- O botão **Nova conversa** da view do launcher começa a conversa na barra lateral oficial, não mais em aba. Ele nunca troca a conversa de uma aba aberta nem muda `claudeCode.preferredLocation`.
+- **Aceitar tudo** registra todos os arquivos numa gravação só: centenas de arquivos levam um instante, não dezenas de segundos.
+- A confirmação de recusa cita os arquivos marcados como mudados por comando, porque o que você ou outro programa salvou durante a resposta também aparece assim.
+
+### Corrigido
+
+- **Captura por comando:** um arquivo que já existia, mas não estava na lista inicial (mais de 5.000 arquivos, disco lento, `.gitignore` mudado no meio do turno), era registrado como criado pelo Claude, e recusá-lo o mandava para a lixeira. Arquivos intocados agora ficam de fora e, na dúvida, o "antes" fica desconhecido.
+- **Captura por comando:** a edição de outra conversa no mesmo projeto, ou com o caminho escrito de outro jeito (`c:\` e `C:/`), era registrada de novo como comando.
+- **Captura por comando:** uma cópia gravada pela metade (disco cheio ou hook interrompido) travava a captura de todos os turnos seguintes.
+- Decidir o último trecho de um arquivo em que a quebra de linha final ou o tipo de quebra também mudou deixava o arquivo pendente sem nada para revisar.
+- Com mais de 400 edições, o registro era podado, e a captura pausada, a cada edição nova. Agora ele desce para 300 de uma vez.
+- Salvar as configurações do Claude pelo launcher mantém as permissões do arquivo e um link simbólico.
+- Ler arquivos de dados pequenos não reserva mais até 128 MB.
+
 ## 1.3.0 — 2026-11-25
 
 ### Adicionado

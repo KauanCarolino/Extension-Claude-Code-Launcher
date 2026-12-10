@@ -195,7 +195,8 @@ test('the sidebar action keeps the official sidebar where the editor shows it ou
 test('the home "new conversation" button starts a new session in the official sidebar', async t => {
   const f = fixture({ available: [...OFFICIAL, SECONDARY_CONTAINER, 'claude-vscode.newConversation'] }); t.after(() => f.dispose());
   await f.createView().receive({ command: 'newSidebar' });
-  assert.deepEqual(f.calls.map(call => call[0]), ['claude-vscode.sidebar.open', 'claude-vscode.newConversation']);
+  // O prompt vazio cria a conversa na lateral; `newConversation` agiria no chat focado por último, talvez uma aba.
+  assert.equal(JSON.stringify(f.calls), JSON.stringify([['claude-vscode.sidebar.open', { prompt: '' }]]));
   assert.equal(f.errors.length, 0);
   // Onde a lateral cairia no Explorer, a conversa nova vai para uma aba, mesmo com outra já aberta.
   const cursor = fixture({ version: '1.128.0', available: OFFICIAL, existingTab: true }); t.after(() => cursor.dispose());

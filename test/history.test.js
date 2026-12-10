@@ -132,38 +132,7 @@ test('capture-policy defaults match private-file exclusions and invalid versions
 	assert.equal(h.validateCapturePolicy({ ...policy, excludedPatterns: ['../outside'] }), false);
 });
 
-test('legacy GC never touches canonical namespaces, live blobs or an incomplete reference inventory', () => {
-	const old = 'a'.repeat(40);
-	const live = 'b'.repeat(40);
-	const files = [`blobs/${old}.txt`, `blobs/${live}.txt`, 'review-state.v1.json', 'review-state.v1.json.prev',
-		'review-writer.lock', `review-blobs/v1/${'c'.repeat(64)}.txt`, 'review-migration-backups/m/manifest.json']
-		.map((relative) => ({ relative, mtime: 0 }));
-	assert.deepEqual(h.planLegacyGc(files, new Set([live]), 1000000), [`blobs/${old}.txt`]);
-	assert.deepEqual(h.planLegacyGc(files, new Set(), 1000000, { referencesComplete: false }), []);
-	assert.equal(h.isCanonicalHistoryPath('review-state.v1.json.prev'), true);
-	assert.equal(h.isCanonicalHistoryPath('review-blobs/v1/x.txt'), true);
-	assert.equal(h.isCanonicalHistoryPath('capture-maintenance.lock'), true);
-	assert.equal(h.isCanonicalHistoryPath('review-recovery.lock'), true);
-});
-
-test('cleanup requires coordinated ownership/quiescence and keeps locks, policy and user files', () => {
-	const files = ['log.jsonl', 'meta.json', 'review-state.v1.json', 'review-writer.lock', 'capture-maintenance.lock',
-		'review-recovery.lock', 'active', 'capture-policy.json', 'launcher-record-change.js', 'unrelated.txt']
-		.map((relative) => ({ relative, mtime: 0 }));
-	assert.equal(h.planFullCleanup(files, { owned: false, quiescent: true }).kind, 'blocked');
-	assert.equal(h.planFullCleanup(files, { owned: true, quiescent: false }).kind, 'blocked');
-	const plan = h.planFullCleanup(files, { owned: true, quiescent: true });
-	assert.deepEqual(plan.paths, ['log.jsonl', 'meta.json', 'review-state.v1.json']);
-	assert.equal(h.planFullCleanup([{ relative: 'active/ordinary-lease.json', type: 'file', mtime: 0 }],
-		{ owned: true, quiescent: true }).code, 'captureInProgress');
-	assert.equal(h.planFullCleanup([{ relative: 'blobs/ordinary.txt', type: 'link', mtime: 0 }],
-		{ owned: true, quiescent: true }).code, 'cleanupUnsafeStorageType');
-});
-
-test('reference inventory fails conservatively and retention preserves pending IDs', () => {
-	const sha = 'a'.repeat(64);
-	assert.equal(h.collectContentHashes({ contentRef: `review-blobs/v1/${sha}.txt` }).hashes.has(sha), true);
-	assert.equal(h.collectContentHashes({ one: {}, two: {} }, 1).complete, false);
+test('retention preserves pending IDs', () => {
 	assert.deepEqual(h.retentionCandidates([entry('done'), entry('pending')], 30, Date.parse('2027-01-01'), (id) => id === 'done'), ['done']);
 	assert.deepEqual(h.retentionCandidates([entry()], 0, Date.now(), () => true), []);
 });
@@ -184,6 +153,42 @@ test('bounded local reads resume a normal log, preserve a BOM blob and distingui
 	const blob = path.join(root, 'blob.txt');
 	fs.writeFileSync(blob, text);
 	assert.equal(await h.readVerifiedBlob(blob, root, hash), text);
+});
+
+test('safe text reads stop at the budget even when the file grows after stat', async (t) => {
+	const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'launcher-history-growth-')));
+	const file = path.join(root, 'growing.txt');
+	t.after(() => { fs.unlinkSync(file); fs.rmdirSync(root); });
+	fs.writeFileSync(file, 'a');
+	const open = fs.promises.open.bind(fs.promises);
+	let consumed = 0, closed = false;
+	t.mock.method(fs.promises, 'open', async (...args) => {
+		const handle = await open(...args);
+		const stat = handle.stat.bind(handle), read = handle.read.bind(handle), readFile = handle.readFile.bind(handle), close = handle.close.bind(handle);
+		handle.stat = async () => {
+			const metadata = await stat();
+			fs.appendFileSync(file, Buffer.alloc(4 * 1024 * 1024, 97));
+			return metadata;
+		};
+		handle.read = async (...args) => { const result = await read(...args); consumed += result.bytesRead; return result; };
+		handle.readFile = async (...args) => { const result = await readFile(...args); consumed += result.length; return result; };
+		handle.close = async () => { await close(); closed = true; };
+		return handle;
+	});
+	assert.deepEqual(await h.safeReadText(file, root, 4096), { kind: 'error', code: 'readBudgetExceeded' });
+	assert.equal(consumed, 4097);
+	assert.equal(closed, true);
+});
+
+test('safe text reads preserve UTF-8 across chunks and accept the exact byte budget', async (t) => {
+	const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'launcher-history-chunks-')));
+	const file = path.join(root, 'text.txt');
+	t.after(() => { fs.unlinkSync(file); fs.rmdirSync(root); });
+	const text = '\uFEFF' + 'a'.repeat(64 * 1024 - 4) + '€\r\n';
+	fs.writeFileSync(file, text);
+	assert.deepEqual(await h.safeReadText(file, root, Buffer.byteLength(text)), { kind: 'content', text });
+	fs.writeFileSync(file, '');
+	assert.deepEqual(await h.safeReadText(file, root, 0), { kind: 'content', text: '' });
 });
 
 function diagnostic(fields = {}) {
@@ -289,11 +294,4 @@ test('real hook evidence retains newer completion when an older producer finishe
 	const after = await h.readCaptureDiagnostics(fixture.directory, fixture.root);
 	assert.deepEqual(after.lastCompletion, before.lastCompletion);
 	assert.equal(after.latestObservation.observedAt, new Date(initial + 3000).toISOString());
-});
-
-test('diagnostic ownership cleanup includes the ledger and keeps active coordination files protected', () => {
-	const relative = 'capture-diagnostics/v2/completions/ordinary.json';
-	const files = [{ relative, type: 'file', mtime: 0 }, { relative: 'capture-maintenance.lock', type: 'file', mtime: 0 }];
-	assert.deepEqual(h.planFullCleanup(files, { owned: true, quiescent: true }).paths, [relative]);
-	assert.equal(h.planFullCleanup([{ relative, type: 'link', mtime: 0 }], { owned: true, quiescent: true }).kind, 'blocked');
 });

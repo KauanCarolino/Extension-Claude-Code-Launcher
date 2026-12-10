@@ -60,7 +60,7 @@ The chat bubble icon in the editor title and the **Claude** item in the status b
 
 The **Launcher for Claude Code** container, in the activity bar, holds the view of the same name, which has a tab bar at the top: **Conversations**, **Skills** (see [Skills management](#skills-management)), **Rules**, **Agents**, **MCP** (see [Rules, agents and MCP](#rules-agents-and-mcp)), **Permissions** and **Hooks** (see [Permissions and hooks](#permissions-and-hooks)). The active tab shows its name; the others, only the icon. The **Conversations** tab shows:
 
-- **New conversation**, which opens a new conversation in a tab;
+- **New conversation**, which starts a new conversation in the official sidebar (in a tab where the editor would show that sidebar inside the Explorer, as in Cursor);
 - a list of conversations, one row per item, with the time on the right:
   - **Open**: conversations open in a tab, with a filled dot on the active tab and a hollow one on the others. Clicking moves the focus to the tab; the **×** button, shown on hover, closes it;
   - **Today**, **Yesterday**, **This week**, **This month** and **Older**: up to 15 recent conversations from the workspace's local folders, excluding those already open. Clicking resumes the conversation in a tab;
@@ -244,7 +244,7 @@ These changes enter the review like the others, labeled **Changed by a command**
 Limits and what is left out:
 
 - `.git`, `.hg`, `.svn`, `node_modules`, `.claude`, what the project's `.gitignore` files ignore, the privacy exclusions and symbolic links never enter. Each folder walked reads its own `.gitignore` (up to 200 files per walk, 400 rules and 64 KiB each), with git's rules: the last matching rule decides, `!` re-includes, a `/` at the start or in the middle anchors the pattern to the file's folder, a trailing `/` applies only to folders, and `*`, `**`, `?`, `[...]` and `\` work. As in git, an ignored folder is not walked, so `!` re-includes nothing inside it. `.git/info/exclude` and the global `core.excludesFile` are not read;
-- up to 5,000 files and 24 folder levels per walk, 4 seconds of walking and 200 changes per turn; beyond that, the turn is marked as limited and files that were not walked are not taken as deleted;
+- up to 5,000 files and 24 folder levels per walk, 4 seconds of walking and 200 changes per turn; beyond that, the turn is marked as limited and files that were not walked are not taken as deleted. A file that was not in the initial list counts as created only when that list was complete and the file was born after it; otherwise its "before" is unknown and it cannot be rejected, so a file that already existed never goes to the trash;
 - the copies from the start of the turn use at most half of `historyMaxStorageMB` and 2,000 files of up to 512 KiB. A file without a copy shows as changed, but without the content from before, and cannot be rejected;
 - binaries do not enter: only UTF-8 text is reviewed;
 - two conversations working at the same time in the same project may attribute to one of them what a command from the other changed.

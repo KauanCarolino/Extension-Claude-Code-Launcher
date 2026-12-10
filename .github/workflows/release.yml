@@ -85,13 +85,13 @@ jobs:
           VSCE_PAT: ${{ secrets.VSCE_PAT }}
         run: |
           if [ -z "$VSCE_PAT" ]; then echo "::warning::VSCE_PAT ausente: Marketplace pulado."; exit 0; fi
-          npx vsce publish --packagePath "${{ needs.package.outputs.vsix }}"
+          npx vsce publish --skip-duplicate --packagePath "${{ needs.package.outputs.vsix }}"
       - name: Publish to Open VSX
         env:
           OVSX_PAT: ${{ secrets.OVSX_PAT }}
         run: |
           if [ -z "$OVSX_PAT" ]; then echo "::warning::OVSX_PAT ausente: Open VSX pulado."; exit 0; fi
-          npx --yes ovsx@0.10.1 publish "${{ needs.package.outputs.vsix }}" --pat "$OVSX_PAT"
+          npx --yes ovsx@0.10.1 publish --skip-duplicate "${{ needs.package.outputs.vsix }}" --pat "$OVSX_PAT"
       - name: Create GitHub release with the verified VSIX
         env:
           GH_TOKEN: ${{ github.token }}

@@ -186,6 +186,11 @@ export function planReviewDecision(review: SharedReview, observed: ReviewContent
 	} else {
 		target = copyReview(review.base); next.rejected += 1;
 	}
+	// Depois do último bloco só pode sobrar o que o diff não mostra (a quebra de linha final, CRLF): vai junto com ele.
+	if (request.index !== undefined && next.base.kind !== 'unavailable'
+		&& !groupsOf(diffLines(text(next.base), text(target)).lines).length) {
+		if (request.action === 'accept') { next.base = copyReview(target); } else { target = copyReview(next.base); }
+	}
 	next.expected = copyReview(target);
 	next.revision += 1;
 	if (sameContent(next.base, target)) {

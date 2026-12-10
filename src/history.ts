@@ -397,15 +397,19 @@ export async function safeReadText(file: string, root: string, maxBytes = 2 * 10
 		handle = await fs.promises.open(policy.canonicalPath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0));
 		const metadata = await handle.stat();
 		if (!metadata.isFile() || metadata.size > maxBytes) { return { kind: 'error', code: 'readBudgetOrType' }; }
-		const data = Bytes.alloc(maxBytes + 1);
-		let read = 0;
-		while (read < data.length) {
-			const part = await handle.read(data, read, data.length - read, read);
-			if (part.bytesRead === 0) { break; }
-			read += part.bytesRead;
+		// O arquivo pode crescer depois do stat: leia no máximo o orçamento e um byte de prova.
+		const chunks: Buffer[] = [];
+		const chunk = Bytes.alloc(Math.min(64 * 1024, maxBytes + 1));
+		let length = 0;
+		while (length <= maxBytes) {
+			const { bytesRead } = await handle.read(chunk, 0, Math.min(chunk.length, maxBytes + 1 - length), length);
+			if (bytesRead === 0) { break; }
+			length += bytesRead;
+			if (length > maxBytes) { return { kind: 'error', code: 'readBudgetExceeded' }; }
+			chunks.push(Bytes.from(chunk.subarray(0, bytesRead)));
 		}
-		if (read > maxBytes) { return { kind: 'error', code: 'readBudgetExceeded' }; }
-		return { kind: 'content', text: new Utf8Decoder('utf-8', { fatal: true, ignoreBOM: true }).decode(data.subarray(0, read)) };
+		const data = Bytes.concat(chunks, length);
+		return { kind: 'content', text: new Utf8Decoder('utf-8', { fatal: true, ignoreBOM: true }).decode(data) };
 	} catch (error) {
 		return absent(error) ? { kind: 'absent' } : { kind: 'error', code: 'readFailed' };
 	} finally {
@@ -517,57 +521,6 @@ export function validateMessage(value: unknown, surface: 'changes' | 'home' = 'c
 	if (field && value[field] === undefined) { return undefined; }
 	return { command: value.command, id: value.id as string | undefined, key: value.key as string | undefined,
 		request: value.request as string | undefined, revision: value.revision as number | undefined, text: value.text };
-}
-
-export const PROTECTED_HISTORY_PATHS = [
-	'review-state.v1.json', 'review-state.v1.json.prev', 'review-writer.lock', 'review-recovery.lock',
-	CAPTURE_MAINTENANCE_FILE, 'review-blobs', 'review-migration-backups',
-];
-export function isCanonicalHistoryPath(relative: string): boolean {
-	const first = relative.replace(/\\/g, '/').split('/')[0];
-	return PROTECTED_HISTORY_PATHS.includes(first);
-}
-export function collectContentHashes(value: unknown, maxNodes = 100000): { hashes: Set<string>; complete: boolean } {
-	const hashes = new Set<string>();
-	const queue: unknown[] = [value];
-	let visited = 0;
-	while (queue.length) {
-		if (++visited > maxNodes) { return { hashes, complete: false }; }
-		const next = queue.pop();
-		if (typeof next === 'string') {
-			const match = /(?:^|\/)([a-f0-9]{40}|[a-f0-9]{64})(?:\.txt)?$/.exec(next);
-			if (match) { hashes.add(match[1]); }
-		} else if (next && typeof next === 'object') {
-			const children = Object.values(next);
-			if (children.length + queue.length + visited > maxNodes) { return { hashes, complete: false }; }
-			queue.push(...children);
-		}
-	}
-	return { hashes, complete: true };
-}
-export interface HistoryFile { relative: string; mtime: number; size?: number; type?: 'file' | 'directory' | 'link' }
-export function planLegacyGc(files: readonly HistoryFile[], references: ReadonlySet<string>, now: number,
-	options: { referencesComplete?: boolean; graceMs?: number } = {}): string[] {
-	if (options.referencesComplete === false) { return []; }
-	return files.filter((file) => file.type !== 'link' && file.type !== 'directory'
-		&& /^blobs\/[a-f0-9]{40}\.txt$/.test(file.relative)
-		&& !references.has(file.relative.slice(6, 46))
-		&& now - file.mtime > (options.graceMs ?? 10 * 60 * 1000)).map((file) => file.relative);
-}
-export function planFullCleanup(files: readonly HistoryFile[], ownership: { owned: boolean; quiescent: boolean }): {
-	kind: 'ready' | 'blocked'; code?: string; paths: string[];
-} {
-	if (!ownership.owned || !ownership.quiescent) { return { kind: 'blocked', code: 'cleanupNeedsOwnershipAndQuiescence', paths: [] }; }
-	if (files.some((file) => file.type !== 'directory' && (file.relative.startsWith('active/') || /^pending\/[^/]+\.post$/.test(file.relative)))) {
-		return { kind: 'blocked', code: 'captureInProgress', paths: [] };
-	}
-	const own = /^(?:log\.jsonl|status\.json|meta\.json|capture-status\.json|review-state\.v1\.json(?:\.prev)?|(?:blobs|pending|completed|review-blobs|review-migration-backups|settings-backups|quarantine-index|capture-diagnostics)(?:\/[^\u0000]+)?)$/;
-	if (files.some((file) => file.type === 'link' && own.test(file.relative))) {
-		return { kind: 'blocked', code: 'cleanupUnsafeStorageType', paths: [] };
-	}
-	const paths = files.filter((file) => file.type !== 'link' && !file.relative.split(/[\\/]/).includes('..')
-		&& own.test(file.relative) && file.relative !== 'review-writer.lock').map((file) => file.relative);
-	return { kind: 'ready', paths };
 }
 
 export function retentionCandidates(entries: readonly RawEntry[], days: number, now: number, isReviewed: (id: string) => boolean): string[] {

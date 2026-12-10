@@ -378,10 +378,3 @@ export function splitText(text: string): { lines: string[]; trailingNewline: boo
 export function joinText({ lines, trailingNewline }: { lines: string[]; trailingNewline: boolean }): string {
 	return lines.join('\n') + (trailingNewline && lines.length > 0 ? '\n' : '');
 }
-
-/** Igualdade que ignora \r\n e a quebra de linha final, como o diff. */
-export function sameText(a: string, b: string): boolean {
-	const clean = (text: string) => text.replace(/\r\n/g, '\n').replace(/\n$/, '');
-	return clean(a) === clean(b);
-}
-

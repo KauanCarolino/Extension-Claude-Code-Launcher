@@ -9,7 +9,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const OUT = process.env.LAUNCHER_TEST_OUT || path.resolve(__dirname, '../out');
 const {
-	findReasonInTranscript, findRequestsInTranscript, parseTranscriptMeta, readTranscriptMeta,
+	parseTranscriptMeta, readTranscriptMeta,
 	clearTranscriptMetadataForRoots, transcriptMetadataCacheCount,
 } = require(path.join(OUT, 'sessions.js'));
 
@@ -19,6 +19,8 @@ function transcript(lines) {
 	fs.writeFileSync(file, lines.map((line) => JSON.stringify(line)).join('\n') + '\n');
 	return file;
 }
+
+const metaOf = (file) => parseTranscriptMeta(fs.readFileSync(file, 'utf8'), file);
 
 const user = (uuid, content) => ({ type: 'user', uuid, message: { role: 'user', content } });
 const assistant = (content) => ({ type: 'assistant', message: { role: 'assistant', content } });
@@ -35,7 +37,7 @@ test('cada edição aponta para a mensagem do usuário que a pediu', () => {
 		user('p2', [{ type: 'text', text: 'agora mude a cor' }]),
 		assistant([toolUse('t3')]),
 	]);
-	const requests = findRequestsInTranscript(file);
+	const requests = metaOf(file).requests;
 	assert.deepEqual(requests.get('t1'), { id: 'p1', text: 'adicione um botão' });
 	assert.equal(requests.get('t2').id, 'p1', 'resposta de ferramenta não é pedido novo');
 	assert.deepEqual(requests.get('t3'), { id: 'p2', text: 'agora mude a cor' });
@@ -47,12 +49,12 @@ test('mensagens internas não contam como pedido', () => {
 		{ type: 'user', uuid: 'meta', isMeta: true, message: { role: 'user', content: 'lembrete do sistema' } },
 		assistant([toolUse('t1')]),
 	]);
-	assert.equal(findRequestsInTranscript(file).get('t1').id, 'p1');
+	assert.equal(metaOf(file).requests.get('t1').id, 'p1');
 });
 
-test('transcript inexistente não quebra', () => {
-	assert.equal(findRequestsInTranscript(path.join(os.tmpdir(), 'nao-existe.jsonl')).size, 0);
-	assert.equal(findReasonInTranscript(path.join(os.tmpdir(), 'nao-existe.jsonl'), 't1'), null);
+test('transcript inexistente não quebra', async () => {
+	const meta = await readTranscriptMeta(path.join(os.tmpdir(), 'nao-existe.jsonl'));
+	assert.equal(meta.requests.size, 0); assert.equal(meta.reasons.size, 0);
 });
 
 test('a explicação é o texto logo antes da edição', () => {
@@ -62,8 +64,8 @@ test('a explicação é o texto logo antes da edição', () => {
 		toolResult('t1'),
 		assistant([{ type: 'text', text: 'Agora o teste.' }, toolUse('t2')]),
 	]);
-	assert.equal(findReasonInTranscript(file, 't1'), 'Primeiro, ajusto o tipo.');
-	assert.equal(findReasonInTranscript(file, 't2'), 'Agora o teste.');
+	assert.equal(metaOf(file).reasons.get('t1'), 'Primeiro, ajusto o tipo.');
+	assert.equal(metaOf(file).reasons.get('t2'), 'Agora o teste.');
 });
 
 test('parseTranscriptMeta acha explicação e pedido de todas as edições numa passada', () => {

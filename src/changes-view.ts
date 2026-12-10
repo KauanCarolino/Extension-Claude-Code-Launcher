@@ -203,6 +203,14 @@ export function countFiles(count: number): string {
 	return plural(count, '{0} arquivo', '{0} arquivos');
 }
 
+/** Complemento da confirmação de recusa: o fim do turno não sabe quem mudou um arquivo, só que ele mudou. */
+export function commandWarning(groups: readonly (readonly RawEntry[])[]): string {
+	const files = groups.filter((list) => list.some((entry) => entry.tool === 'Command')).map((list) => basename(list[0].file));
+	if (!files.length) { return ''; }
+	const shown = files.slice(0, 5).join(', ') + (files.length > 5 ? ', …' : '');
+	return ' ' + t('Confira antes os marcados como "por comando" ({0}): o que você ou outro programa salvou durante a resposta também aparece assim.', shown);
+}
+
 /** "a", "a e b", "a, b e c" (no idioma da interface), com a primeira letra maiúscula. */
 export function joinList(parts: string[]): string {
 	if (parts.length <= 1) {
