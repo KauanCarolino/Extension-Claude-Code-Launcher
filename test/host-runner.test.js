@@ -122,14 +122,16 @@ test('coordinated host cancellation terminates its child and distinguishes cance
 test('atomic completion supervises a surviving editor child without accepting failed reports or deadlines', async t => {
   const directory = await temporary(t);
   const validateReport = report => assert.equal(report.status, 'passed');
-  const launch = async (name, program, timeout = 1000, exitGraceMs = 100) => {
+  // Generous limits: a loaded CI machine may take over a second just to start or
+  // close a child. Only the cases that must outlast a limit pass a short one.
+  const launch = async (name, program, timeout = 10000, exitGraceMs = 1500) => {
     const reportFile = path.join(directory, name + '.json');
     return runUntilReport(process.execPath, ['-e', program, reportFile], process.env,
       { reportFile, validateReport, timeout, exitGraceMs });
   };
   const write = 'const fs=require("node:fs");const p=process.argv[1];';
   const passed = 'fs.writeFileSync(p+".tmp",JSON.stringify({status:"passed"}));fs.renameSync(p+".tmp",p);';
-  const result = await launch('survives', write + passed + 'setInterval(()=>{},1000);');
+  const result = await launch('survives', write + passed + 'setInterval(()=>{},1000);', 10000, 100);
   assert.equal(result.shutdown, 'completed-report'); assert.equal(result.cancelled, true);
   assert.equal(result.timedOut, false); assert.equal(result.report.status, 'passed');
   const normal = await launch('normal', write + passed);
@@ -137,7 +139,7 @@ test('atomic completion supervises a surviving editor child without accepting fa
   // Like Electron on macOS: the editor quits by itself after the report, and a
   // SIGTERM in the middle of that shutdown aborts it. The runner must wait.
   const quitting = await launch('slow-quit', write + passed
-    + 'process.on("SIGTERM",()=>process.kill(process.pid,"SIGABRT"));setTimeout(()=>process.exit(0),400);', 2000, 1500);
+    + 'process.on("SIGTERM",()=>process.kill(process.pid,"SIGABRT"));setTimeout(()=>process.exit(0),400);');
   assert.equal(quitting.shutdown, 'normal-exit'); assert.equal(quitting.cancelled, false); assert.equal(quitting.code, 0);
   await assert.rejects(launch('failed', write + 'fs.writeFileSync(p,JSON.stringify({status:"failed"}));setInterval(()=>{},1000);'), /passed/);
   await assert.rejects(launch('malformed', write + 'fs.writeFileSync(p,"invalid");setInterval(()=>{},1000);'), SyntaxError);
@@ -145,11 +147,12 @@ test('atomic completion supervises a surviving editor child without accepting fa
   await assert.rejects(launch('exit-error', write + passed + 'process.exit(7);'), /did not finish cleanly/);
   // The exit lands 100 ms after the report; the grace must be clearly longer, or
   // a loaded machine can let the grace expire first and the SIGTERM hide the exit(7).
-  await assert.rejects(launch('exit-error-after-report', write + passed + 'setTimeout(()=>process.exit(7),100);', 3000, 1500), /did not finish cleanly/);
+  await assert.rejects(launch('exit-error-after-report', write + passed + 'setTimeout(()=>process.exit(7),100);'), /did not finish cleanly/);
   // A SIGTERM handler cannot turn a timed-out run into a successful late report.
   // Windows kills abruptly, so its handler never creates the report:
   // https://github.com/nodejs/node/blob/v22.x/doc/api/child_process.md#subprocesskillsignal
-  await assert.rejects(launch('late', write + 'process.on("SIGTERM",()=>{' + passed + 'process.exit(0);});setInterval(()=>{},1000);', 150),
+  // The deadline must leave time for the child to start and install that handler.
+  await assert.rejects(launch('late', write + 'process.on("SIGTERM",()=>{' + passed + 'process.exit(0);});setInterval(()=>{},1000);', 1500),
     process.platform === 'win32' ? { code: 'ENOENT' } : /did not finish cleanly/);
 });
 
