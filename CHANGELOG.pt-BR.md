@@ -2,10 +2,12 @@
 
 O projeto segue [Versionamento Semântico](https://semver.org/lang/pt-BR/) a partir da 1.0.0. [English version](https://github.com/KauanCarolino/Extension-Claude-Code-Launcher/blob/main/CHANGELOG.md).
 
-## Não publicado
+## 1.5.0 — Não publicada
 
 ### Adicionado
 
+- **Aba Plugins.** Lista os seus plugins do Claude Code por escopo e permite abrir, ativar, desativar, instalar dos marketplaces já configurados e desinstalar. Tudo passa pelo `claude plugin`, e desinstalar mantém os dados que o plugin salvou. Comando novo **Mostrar plugins**.
+- **Aba Configurações.** A última aba da view do launcher reúne as opções da própria extensão: idioma da interface, item na barra de status, revisão das mudanças, histórico local e orquestrador. As mudanças vão para as suas configurações de usuário. Ela também mostra quanto espaço o cache do Claude ocupa (temporários das sessões, logs e sobras), com um gráfico de pizza da parte dele no disco, e tem um botão que manda para a lixeira o que está sem alteração há mais de 7 dias. Comando novo **Mostrar configurações**.
 - **Orquestrador: imagens externas.** Anexe imagens PNG, JPEG, GIF ou WebP diretamente de fora do repositório. O planner recebe o conteúdo visual pelo Claude ou Codex, e a tarefa guarda uma cópia para retomar e replanejar (5 MB por imagem, 20 MB no total).
 - **Orquestrador: arquivos de contexto.** **Anexar arquivos**, no formulário do pedido da aba Orquestrador (e `--context <arquivo>` na CLI, em `plan`, `run` e `replan`), envia especificações, exemplos ou anotações junto com o pedido. Um arquivo do repositório vai pelo caminho: o planner o lê e o repassa aos passos que precisam dele. Um arquivo de texto de fora do repositório vai inteiro para o planner (até 60.000 caracteres). O card da tarefa lista os arquivos anexados.
 - **Orquestrador: a troca por cota leva o trabalho em andamento.** Quando um modelo atinge a cota no meio de um passo ou de um reparo, o outro modelo recebe as edições não commitadas e um aviso para terminá-las, em vez de recomeçar da árvore limpa. Vale nos dois sentidos, do Claude para o Codex e do Codex para o Claude. O plano e os passos commitados já passavam; a conversa do modelo não passa.
@@ -16,8 +18,9 @@ O projeto segue [Versionamento Semântico](https://semver.org/lang/pt-BR/) a par
 - **Orquestrador: `orquestra --version`.** A CLI agora tem versão própria, 0.1.0, num semver só dela, separado do da extensão (a 1.4.0 a levava como 0.0.1). As mudanças dela ficam aqui, em "Orquestrador".
 - **Orquestrador: `ORQUESTRA_DEBUG=1`** mostra as falhas que não param a CLI, como um arquivo temporário que não saiu ou um processo que já tinha terminado, com o lugar e o motivo.
 
-### Alterado
+### Mudado
 
+- **Orquestrador: o PR só sai do commit testado.** O teste do projeto começa com a árvore limpa, e a tarefa para se o branch, o commit ou os arquivos mudarem enquanto ele roda. Quando a tarefa mexeu no que a valida (arquivos de teste, configuração de teste ou scripts que o comando de teste usa), o PR automático espera por você. O card tem o botão **Ver diff**, e `orquestra diff <id>` mostra o mesmo no terminal.
 - **Orquestrador: um passo é corrigido no lugar em vez de refeito.** Quando a checagem curta falha, ou o modelo fica sem turnos depois de já ter editado arquivos, o mesmo modelo recebe mais uma chamada com as edições não commitadas e o que falta, e as termina em vez de começar de novo. Só se essa chamada também falhar as mudanças são descartadas (com cópia, como antes) e o passo é tentado de novo.
 - **Orquestrador: arquivos fora do passo são revertidos, não o passo inteiro.** O orquestrador devolve esses arquivos ao que eram (uma cópia vai para `.orquestra/jobs/<id>.runs/`) e mantém o resto do trabalho do passo. O passo só falha quando não sobra nada depois disso.
 - **Orquestrador: tetos de turnos.** O caminho curto agora começa com 6 turnos em vez de 4. O teto de cada caminho também aprende com os turnos que passos reais do Claude usaram (o percentil 90, a partir de 8 passos, nunca abaixo do teto fixo), guardados em `~/.orquestra/calibration.json`.

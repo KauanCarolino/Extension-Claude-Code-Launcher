@@ -9,15 +9,17 @@ Descrição completa do comportamento, dos dados locais e da validação. Para u
 3. [Primeiros passos e idioma](#primeiros-passos-e-idioma)
 4. [Conversas](#conversas)
 5. [Gerenciamento de skills](#gerenciamento-de-skills)
-6. [Regras, agentes e MCP](#regras-agentes-e-mcp)
-7. [Permissões e hooks](#permissões-e-hooks)
-8. [Revisão de mudanças](#revisão-de-mudanças)
-9. [Captura por comando](#captura-por-comando)
-10. [Hooks e dados locais](#hooks-e-dados-locais)
-11. [Janelas remotas, WSL e contêineres](#janelas-remotas-wsl-e-contêineres)
-12. [Orquestrador (experimental)](#orquestrador-experimental)
-13. [Comandos operacionais](#comandos-operacionais)
-14. [Desenvolvimento e validação](#desenvolvimento-e-validação)
+6. [Plugins](#plugins)
+7. [Regras, agentes e MCP](#regras-agentes-e-mcp)
+8. [Permissões e hooks](#permissões-e-hooks)
+9. [Configurações do launcher](#configurações-do-launcher)
+10. [Revisão de mudanças](#revisão-de-mudanças)
+11. [Captura por comando](#captura-por-comando)
+12. [Hooks e dados locais](#hooks-e-dados-locais)
+13. [Janelas remotas, WSL e contêineres](#janelas-remotas-wsl-e-contêineres)
+14. [Orquestrador (experimental)](#orquestrador-experimental)
+15. [Comandos operacionais](#comandos-operacionais)
+16. [Desenvolvimento e validação](#desenvolvimento-e-validação)
 
 ## Requisitos e compatibilidade
 
@@ -58,7 +60,7 @@ A interface segue o idioma do editor: português quando ele está em português,
 
 O ícone de balão no título do editor e o item **Claude** na barra de status abrem a barra lateral oficial. Os comandos **Nova conversa em aba** e **Abrir chat em nova aba** utilizam o editor de conversas do Claude. A opção `claudeCodeLauncher.showStatusBarItem` esconde o item da barra de status.
 
-O contêiner **Launcher for Claude Code**, na barra de atividades, contém a view homônima, que apresenta uma barra de abas no topo: **Conversas**, **Skills** (consulte [Gerenciamento de skills](#gerenciamento-de-skills)), **Regras**, **Agentes**, **MCP** (consulte [Regras, agentes e MCP](#regras-agentes-e-mcp)), **Permissões** e **Hooks** (consulte [Permissões e hooks](#permissões-e-hooks)). A aba ativa mostra o nome; as demais, só o ícone. A aba **Conversas** exibe:
+O contêiner **Launcher for Claude Code**, na barra de atividades, contém a view homônima, que apresenta uma barra de abas no topo: **Conversas**, **Skills** (consulte [Gerenciamento de skills](#gerenciamento-de-skills)), **Plugins** (consulte [Plugins](#plugins)), **Regras**, **Agentes**, **MCP** (consulte [Regras, agentes e MCP](#regras-agentes-e-mcp)), **Permissões** e **Hooks** (consulte [Permissões e hooks](#permissões-e-hooks)), **Orquestrador** e, por último, **Configurações** (consulte [Configurações do launcher](#configurações-do-launcher)). A aba ativa mostra o nome; as demais, só o ícone. A aba **Conversas** exibe:
 
 - **Nova conversa**, que começa uma conversa nova na barra lateral oficial (em aba, onde o editor mostraria essa barra dentro do Explorer, como no Cursor);
 - uma lista de conversas, com uma linha por item e o tempo à direita:
@@ -96,6 +98,27 @@ Para skills do projeto e globais, estão disponíveis as seguintes operações:
 - **Excluir**, mediante confirmação; a pasta é enviada à lixeira do sistema.
 
 A lista é atualizada quando há alterações em disco. Sem pasta aberta, são exibidas apenas as skills globais e as do claude.ai. Num workspace com várias pastas, cada skill do projeto mostra a pasta de origem, e **+ Nova** pergunta em qual pasta criar.
+
+## Plugins
+
+A aba **Plugins** lista os plugins do Claude Code no mesmo formato, com a versão e o marketplace de cada um:
+
+| Filtro | Origem | O que o launcher altera |
+| --- | --- | --- |
+| **Local** | Instalados só para você no projeto (`.claude/settings.local.json`) | Ativar, desativar, instalar e desinstalar |
+| **Projeto** | Instalados para o repositório (`.claude/settings.json`) | Ativar, desativar, instalar e desinstalar |
+| **Usuário** | Instalados para todos os seus projetos | Ativar, desativar, instalar e desinstalar |
+| **Organização** e **claude.ai** | Definidos pela organização ou sincronizados da conta | Nada |
+| **Embutidos** | Vêm com o Claude Code | Ativar e desativar |
+
+O launcher não lê nem grava o registro de plugins. Toda operação passa pelo comando `claude plugin`, executado pelo binário da extensão oficial ou, na falta dele, pelo `claude` do PATH.
+
+- **Abrir** o `README.md` do plugin (ou o `plugin.json`) pelo nome, ou **revelar** a pasta no sistema. Os embutidos não têm pasta;
+- **Ativar ou desativar** no escopo da linha. Quando o projeto muda o estado de um plugin do usuário, a linha diz em qual pasta;
+- **+ Instalar** mostra o que os marketplaces já configurados oferecem e ainda não está instalado. Um plugin pode rodar comandos com as suas permissões: instale só de fontes em que você confia;
+- **Desinstalar**, mediante confirmação. Os dados salvos pelo plugin são mantidos (`--keep-data`). Um plugin solto em `skills/` (`@skills-dir`) só pode ser ativado ou desativado.
+
+As mudanças valem para conversas novas; numa conversa aberta, envie `/reload-plugins`. Para adicionar marketplaces, configurar ou atualizar plugins, use `/plugin` no chat.
 
 ## Regras, agentes e MCP
 
@@ -165,6 +188,22 @@ As abas **Permissões** e **Hooks** leem os quatro arquivos de configurações d
 **Permissões** mostra uma linha por regra de `permissions.allow`, `ask` e `deny`, com o tipo (**permitir**, **perguntar**, **negar**) e o `defaultMode` de cada escopo. Uma regra que também aparece num tipo mais forte (negar vence perguntar, que vence permitir) fica marcada como **sobreposta**. **+ Nova** pergunta o tipo e a regra no formato do Claude Code (`Bash(npm test:*)`, `Read(./src/**)`, `WebFetch(domain:example.com)`) e grava no arquivo do escopo escolhido; **Remover regra** pede confirmação. Como no MCP, as escritas reformatam o JSON com 2 espaços, recusam JSON inválido e só gravam se o arquivo não mudou desde a leitura.
 
 **Hooks** mostra uma linha por handler, com evento, matcher, tipo e o comando sem argumentos com aparência de segredo. Os handlers do próprio registro de mudanças levam a etiqueta **launcher**. A aba é só de leitura: o nome abre o arquivo na entrada do evento. Um arquivo com `disableAllHooks: true` aparece como aviso.
+
+## Configurações do launcher
+
+A última aba, **Configurações** (comando **Mostrar configurações**), reúne as opções `claudeCodeLauncher.*` em quatro grupos: **Geral**, **Revisão das mudanças**, **Histórico local** e **Orquestrador**. Os textos seguem o idioma da interface do launcher, mesmo quando o do editor é outro.
+
+Cada mudança é gravada na hora, nas configurações do usuário, e vale para todos os projetos. Se o projeto aberto também define a opção, a aba avisa e continua mostrando o valor do usuário. Valores fora dos limites são recusados. A lista de arquivos excluídos das cópias e o caminho da CLI `orquestra` têm o botão **Editar**, que abre a opção nas configurações do editor.
+
+**Cache do Claude**, no fim da aba, mostra o espaço ocupado por:
+
+- arquivos temporários das sessões: `claude` na pasta temporária do Windows, `/tmp/claude-<uid>` nos demais sistemas, ou a pasta de `CLAUDE_CODE_TMPDIR`;
+- logs do Claude Code, na pasta `claude-cli-nodejs` do cache do usuário;
+- `shell-snapshots`, `debug`, `image-cache`, `todos` e `statsig`, na pasta de configuração do Claude.
+
+Um gráfico de pizza mostra o tamanho do disco onde fica a pasta de configuração do Claude, dividido em cache do Claude, outros arquivos e espaço livre, cada um com a porcentagem. Um cache muito pequeno ainda ganha uma fatia visível; o número ao lado é o real. Se a pasta temporária estiver em outro disco, o tamanho dela ainda conta como cache do Claude aqui. Quando o sistema não informa o tamanho do disco, o gráfico não aparece.
+
+**Limpar o que não é usado** pede confirmação e manda para a lixeira os itens em que nada mudou há mais de 7 dias; uma pasta de sessão só sai inteira, e fica se a conversa dela foi usada nesse período ou está aberta. Cada item é conferido de novo antes de sair, e o que não pode ser lido é mantido. Sem lixeira no ambiente, nada é apagado. Conversas, memória, plugins, login e `file-history` (os pontos de restauração) não entram na conta nem na limpeza.
 
 ## Revisão de mudanças
 
@@ -415,7 +454,7 @@ Todos os comandos constam na categoria **Launcher for Claude Code** da paleta, a
 | Abrir chat na barra lateral / Abrir chat em nova aba | Abrir a integração oficial |
 | Nova conversa em aba | Solicitar nova conversa |
 | Instalar Claude Code | Instalar a extensão oficial, por ação explícita |
-| Mostrar conversas e mudanças / skills / regras / agentes / servidores MCP / permissões / hooks / orquestrador | Alternar as abas da view do launcher |
+| Mostrar conversas e mudanças / skills / plugins / regras / agentes / servidores MCP / permissões / hooks / orquestrador / configurações | Alternar as abas da view do launcher |
 | Mostrar mudanças do Claude | Abrir o painel maior |
 | Atualizar mudanças | Reler o histórico e o estado da revisão |
 | Ativar / Desligar registro de mudanças | Gerir os hooks próprios |

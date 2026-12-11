@@ -6,6 +6,7 @@ import {
 	entryFromInput, findJsonKey, globalConfigFile, lineAt, loadMcp, LOCAL_SETTINGS, planAddServer, planApproval, planRemoveServer,
 	PROJECT_MCP_FILE, validServerName, type McpServer,
 } from './mcp';
+import { findClaude, parseAvailable, parsePlugins, pluginDocument, runPluginCommand, withDescription, type PluginInfo } from './plugins';
 import { createRule, MEMORY_FILE, parsePathsInput, PROJECT_MEMORY, RULES_DIR, scanMemory, scanRules, type RuleInfo } from './rules';
 import {
 	loadHooks, loadPermissions, permissionKindLabel, PERMISSION_KINDS, planAddPermission, planRemovePermission, settingsSources, validPermissionRule,
@@ -15,9 +16,9 @@ import { m, t } from './i18n';
 import { deleteToTrash, revealPath } from './remote';
 
 /** Abas da view do launcher. Só a de conversas mostra o painel de Mudanças. */
-export const PANELS = ['chats', 'skills', 'rules', 'agents', 'mcp', 'permissions', 'hooks', 'orchestra'] as const;
+export const PANELS = ['chats', 'skills', 'plugins', 'rules', 'agents', 'mcp', 'permissions', 'hooks', 'orchestra', 'settings'] as const;
 export type Panel = typeof PANELS[number];
-export type CatalogKind = 'rules' | 'agents' | 'mcp' | 'permissions' | 'hooks';
+export type CatalogKind = 'plugins' | 'rules' | 'agents' | 'mcp' | 'permissions' | 'hooks';
 
 interface Item { id: string; name: string; scope: string; state: string; folder?: string; projectRoot?: string }
 
@@ -216,6 +217,81 @@ export const agentsSource: Source<AgentInfo & Item> = {
 	},
 };
 
+// ---- Plugins -------------------------------------------------------------------------
+
+/** Roda `claude plugin …`. Sem pasta, roda na do próprio binário, onde nenhum projeto muda o resultado. */
+async function claudePlugin(args: readonly string[], cwd?: string): Promise<string> {
+	const claude = await findClaude(vscode.extensions.getExtension('anthropic.claude-code')?.extensionPath);
+	if (!claude) { throw new Error(t('Claude Code não encontrado. Instale a extensão oficial ou a CLI claude.')); }
+	return runPluginCommand(claude, args, cwd ?? path.dirname(claude));
+}
+
+const ownPlugin = (plugin: PluginInfo) => plugin.scope === 'local' || plugin.scope === 'project';
+/** Os embutidos são ligados e desligados nas configurações do usuário. */
+const pluginScopeArgs = (plugin: PluginInfo) => ['--scope', plugin.scope === 'builtin' ? 'user' : plugin.scope, '--json'];
+const canTogglePlugin = (plugin: PluginInfo) => plugin.scope !== 'managed' && plugin.scope !== 'claudeai';
+/** Um plugin solto em `skills/` não tem instalação a desfazer: o `claude` recusa. */
+const canRemovePlugin = (plugin: PluginInfo) => canTogglePlugin(plugin) && plugin.scope !== 'builtin' && plugin.marketplace !== 'skills-dir';
+
+export const pluginsSource: Source<PluginInfo & Item> = {
+	kind: 'plugins', title: m('Plugins'),
+	async load() {
+		const folders = projectFolders();
+		const list = async (root?: string) => parsePlugins(await claudePlugin(['list', '--json'], root), root);
+		const [shared, ...listings] = await Promise.all([list(), ...folders.map((folder) => list(folder.root))]);
+		const own = listings.flatMap((listing, position) => fromFolder(listing.filter(ownPlugin), folders[position], position, folders.length));
+		// O estado mostrado é o do usuário; uma pasta pode mudá-lo nas configurações dela.
+		const others = shared.filter((plugin) => !ownPlugin(plugin)).map((plugin) => {
+			const differs = folders.filter((_, position) => listings[position].some((local) => local.id === plugin.id && local.state !== plugin.state)).map((folder) => folder.name).join(', ');
+			const override = !differs ? '' : plugin.state === 'active' ? t('Desativado pelas configurações do projeto em: {0}.', differs) : t('Ativado pelas configurações do projeto em: {0}.', differs);
+			return { ...plugin, note: [plugin.note, override].filter(Boolean).join(' ') };
+		});
+		return { items: await Promise.all([...own, ...others].map(async (plugin) => ({ ...plugin, ...await withDescription(plugin) }))),
+			extra: { notes: [t('As mudanças valem para conversas novas. Numa conversa aberta, envie /reload-plugins.')] } };
+	},
+	view: (plugin) => ({
+		id: plugin.id, name: plugin.name, description: plugin.description, scope: plugin.scope, state: plugin.state, note: plugin.note,
+		canOpen: Boolean(plugin.installPath), canToggle: canTogglePlugin(plugin), canDelete: canRemovePlugin(plugin),
+		tags: [{ text: plugin.version }, { text: plugin.scope === 'builtin' || plugin.scope === 'claudeai' ? '' : plugin.marketplace }],
+	}),
+	async open(plugin) {
+		if (!plugin.installPath) { return; }
+		const file = await pluginDocument(plugin.installPath);
+		await (file ? openFile(file) : reveal(plugin.installPath));
+	},
+	reveal: async (plugin) => { if (plugin.installPath) { await reveal(plugin.installPath); } },
+	async toggle(plugin) {
+		if (canTogglePlugin(plugin)) { await claudePlugin([plugin.state === 'disabled' ? 'enable' : 'disable', plugin.pluginId, ...pluginScopeArgs(plugin)], plugin.projectRoot); }
+	},
+	async remove(plugin) {
+		if (!canRemovePlugin(plugin)) { return; }
+		const uninstall = t('Desinstalar');
+		const ok = await vscode.window.showWarningMessage(t('Desinstalar o plugin "{0}"?', plugin.name), { modal: true, detail: [plugin.pluginId,
+			...(plugin.scope === 'project' ? [t('Ele sai do .claude/settings.json, que costuma ser compartilhado pelo repositório.')] : []),
+			t('Os dados salvos pelo plugin são mantidos.')].join('\n\n') }, uninstall);
+		if (ok === uninstall) { await claudePlugin(['uninstall', plugin.pluginId, '--keep-data', ...pluginScopeArgs(plugin)], plugin.projectRoot); }
+	},
+	async create(scope) {
+		if (scope !== 'local' && scope !== 'project' && scope !== 'user') { return; }
+		const folder = scope === 'user' ? undefined : await pickProjectFolder();
+		if (scope !== 'user' && !folder) { return; }
+		const available = parseAvailable(await claudePlugin(['list', '--json', '--available'], folder?.root));
+		if (!available.length) { throw new Error(t('nenhum plugin disponível. Adicione um marketplace com /plugin no chat.')); }
+		const picked = await vscode.window.showQuickPick(available.map((plugin) => ({ plugin, label: plugin.name, description: plugin.marketplace, detail: plugin.description })), {
+			placeHolder: t('Plugin a instalar. Ele pode rodar comandos com as suas permissões: escolha só fontes em que você confia.'), matchOnDescription: true, matchOnDetail: true,
+		});
+		if (!picked) { return; }
+		await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: t('Instalando o plugin "{0}"…', picked.plugin.name) },
+			() => claudePlugin(['install', picked.plugin.pluginId, '--scope', scope, '--json'], folder?.root));
+	},
+	watch() {
+		return [
+			{ base: configDir(), pattern: '{settings.json,plugins/installed_plugins.json}' },
+			...projectFolders().map((folder) => ({ base: folder.root, pattern: '.claude/{settings.json,settings.local.json}' })),
+		];
+	},
+};
+
 // ---- MCP -----------------------------------------------------------------------------
 
 const MCP_EDIT_LIMIT = 2 * 1024 * 1024;
@@ -402,7 +478,8 @@ export interface Catalogs {
 /** `onPanel` avisa quem desenha uma aba fora dos catálogos (o orquestrador) de cada troca de aba. */
 export function registerCatalogs(context: vscode.ExtensionContext, postToView: (message: unknown) => void, onPanel?: (panel: Panel) => void): Catalogs {
 	const controllers: Array<CatalogController<RuleInfo & Item> | CatalogController<AgentInfo & Item> | CatalogController<McpServer & Item>
-		| CatalogController<PermissionRule & Item> | CatalogController<HookHandlerInfo & Item>> = [
+		| CatalogController<PermissionRule & Item> | CatalogController<HookHandlerInfo & Item> | CatalogController<PluginInfo & Item>> = [
+		new CatalogController(pluginsSource, postToView),
 		new CatalogController(rulesSource, postToView), new CatalogController(agentsSource, postToView), new CatalogController(mcpSource, postToView),
 		new CatalogController(permissionsSource, postToView), new CatalogController(hooksSource, postToView),
 	];
@@ -426,7 +503,7 @@ export function registerCatalogs(context: vscode.ExtensionContext, postToView: (
 		if (!fromView) { postToView({ type: 'tab', tab: panel }); }
 	};
 	void setPanel('chats', true);
-	const titles: Record<Panel, string> = { chats: 'Chats', skills: 'Skills', rules: 'Rules', agents: 'Agents', mcp: 'Mcp', permissions: 'Permissions', hooks: 'Hooks', orchestra: 'Orchestra' };
+	const titles: Record<Panel, string> = { chats: 'Chats', skills: 'Skills', plugins: 'Plugins', rules: 'Rules', agents: 'Agents', mcp: 'Mcp', permissions: 'Permissions', hooks: 'Hooks', orchestra: 'Orchestra', settings: 'Settings' };
 	context.subscriptions.push(...controllers, { dispose: () => watchers.forEach((w) => w.dispose()) },
 		vscode.workspace.onDidChangeWorkspaceFolders(() => { rewatch(); controllers.forEach((c) => c.refresh(0)); }),
 		...PANELS.map((panel) => vscode.commands.registerCommand(`claude-code-launcher.show${titles[panel]}`, () => setPanel(panel, false))),

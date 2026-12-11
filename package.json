@@ -2,7 +2,7 @@
   "name": "launcher-for-claude-code",
   "displayName": "Launcher for Claude Code",
   "description": "%extension.description%",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "publisher": "KauanDeveloper",
   "license": "MIT",
   "icon": "media/icon.png",
@@ -215,6 +215,12 @@
         "icon": "$(sparkle)"
       },
       {
+        "command": "claude-code-launcher.showPlugins",
+        "title": "%command.showPlugins%",
+        "category": "Launcher for Claude Code",
+        "icon": "$(extensions)"
+      },
+      {
         "command": "claude-code-launcher.showChats",
         "title": "%command.showChats%",
         "category": "Launcher for Claude Code",
@@ -255,6 +261,12 @@
         "title": "%command.showOrchestra%",
         "category": "Launcher for Claude Code",
         "icon": "$(rocket)"
+      },
+      {
+        "command": "claude-code-launcher.showSettings",
+        "title": "%command.showSettings%",
+        "category": "Launcher for Claude Code",
+        "icon": "$(settings-gear)"
       },
       {
         "command": "claude-code-launcher.openWalkthrough",

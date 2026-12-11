@@ -9,15 +9,17 @@ Full description of the behavior, the local data and the validation. For a quick
 3. [Getting started and language](#getting-started-and-language)
 4. [Conversations](#conversations)
 5. [Skills management](#skills-management)
-6. [Rules, agents and MCP](#rules-agents-and-mcp)
-7. [Permissions and hooks](#permissions-and-hooks)
-8. [Change review](#change-review)
-9. [Command capture](#command-capture)
-10. [Hooks and local data](#hooks-and-local-data)
-11. [Remote windows, WSL and containers](#remote-windows-wsl-and-containers)
-12. [Orchestrator (experimental)](#orchestrator-experimental)
-13. [Operational commands](#operational-commands)
-14. [Development and validation](#development-and-validation)
+6. [Plugins](#plugins)
+7. [Rules, agents and MCP](#rules-agents-and-mcp)
+8. [Permissions and hooks](#permissions-and-hooks)
+9. [Launcher settings](#launcher-settings)
+10. [Change review](#change-review)
+11. [Command capture](#command-capture)
+12. [Hooks and local data](#hooks-and-local-data)
+13. [Remote windows, WSL and containers](#remote-windows-wsl-and-containers)
+14. [Orchestrator (experimental)](#orchestrator-experimental)
+15. [Operational commands](#operational-commands)
+16. [Development and validation](#development-and-validation)
 
 ## Requirements and compatibility
 
@@ -58,7 +60,7 @@ The interface follows the editor's language: Portuguese when the editor is in Po
 
 The chat bubble icon in the editor title and the **Claude** item in the status bar open the official sidebar. The **New Conversation in Tab** and **Open Chat in New Tab** commands use Claude's conversation editor. `claudeCodeLauncher.showStatusBarItem` hides the status bar item.
 
-The **Launcher for Claude Code** container, in the activity bar, holds the view of the same name, which has a tab bar at the top: **Conversations**, **Skills** (see [Skills management](#skills-management)), **Rules**, **Agents**, **MCP** (see [Rules, agents and MCP](#rules-agents-and-mcp)), **Permissions** and **Hooks** (see [Permissions and hooks](#permissions-and-hooks)). The active tab shows its name; the others, only the icon. The **Conversations** tab shows:
+The **Launcher for Claude Code** container, in the activity bar, holds the view of the same name, which has a tab bar at the top: **Conversations**, **Skills** (see [Skills management](#skills-management)), **Plugins** (see [Plugins](#plugins)), **Rules**, **Agents**, **MCP** (see [Rules, agents and MCP](#rules-agents-and-mcp)), **Permissions** and **Hooks** (see [Permissions and hooks](#permissions-and-hooks)), **Orchestrator** and, last, **Settings** (see [Launcher settings](#launcher-settings)). The active tab shows its name; the others, only the icon. The **Conversations** tab shows:
 
 - **New conversation**, which starts a new conversation in the official sidebar (in a tab where the editor would show that sidebar inside the Explorer, as in Cursor);
 - a list of conversations, one row per item, with the time on the right:
@@ -96,6 +98,27 @@ For project and global skills, these operations are available:
 - **Delete**, after confirmation; the folder goes to the system trash.
 
 The list refreshes when the disk changes. With no folder open, only global and claude.ai skills are shown. In a workspace with several folders, each project skill shows its source folder, and **+ New** asks which folder to create in.
+
+## Plugins
+
+The **Plugins** tab lists Claude Code's plugins in the same format, with the version and marketplace of each one:
+
+| Filter | Source | What the launcher changes |
+| --- | --- | --- |
+| **Local** | Installed only for you in the project (`.claude/settings.local.json`) | Enable, disable, install and uninstall |
+| **Project** | Installed for the repository (`.claude/settings.json`) | Enable, disable, install and uninstall |
+| **User** | Installed for all your projects | Enable, disable, install and uninstall |
+| **Organization** and **claude.ai** | Set by the organization or synced from the account | Nothing |
+| **Built-in** | Come with Claude Code | Enable and disable |
+
+The launcher neither reads nor writes the plugin registry. Every operation goes through the `claude plugin` command, run by the official extension's binary or, without it, by the `claude` on the PATH.
+
+- **Open** the plugin's `README.md` (or `plugin.json`) from its name, or **reveal** the folder in the system. Built-in plugins have no folder;
+- **Enable or disable** in the row's scope. When the project changes the state of a user plugin, the row says in which folder;
+- **+ Install** shows what the marketplaces you already configured offer and is not installed yet. A plugin can run commands with your permissions: install only from sources you trust;
+- **Uninstall**, after confirmation. The data saved by the plugin is kept (`--keep-data`). A plugin placed directly in `skills/` (`@skills-dir`) can only be enabled or disabled.
+
+Changes apply to new conversations; in an open conversation, send `/reload-plugins`. To add marketplaces, or to configure or update plugins, use `/plugin` in the chat.
 
 ## Rules, agents and MCP
 
@@ -165,6 +188,22 @@ The **Permissions** and **Hooks** tabs read Claude Code's four settings files, f
 **Permissions** shows one row per rule in `permissions.allow`, `ask` and `deny`, with the type (**allow**, **ask**, **deny**) and the `defaultMode` of each scope. A rule that also appears with a stronger type (deny beats ask, which beats allow) is marked **overridden**. **+ New** asks for the type and the rule in Claude Code's format (`Bash(npm test:*)`, `Read(./src/**)`, `WebFetch(domain:example.com)`) and writes it to the file of the chosen scope; **Remove rule** asks for confirmation. As with MCP, writes reformat the JSON with 2 spaces, refuse invalid JSON and only write if the file has not changed since it was read.
 
 **Hooks** shows one row per handler, with event, matcher, type and the command without arguments that look like secrets. The change log's own handlers carry the **launcher** tag. The tab is read-only: the name opens the file at the event's entry. A file with `disableAllHooks: true` shows as a warning.
+
+## Launcher settings
+
+The last tab, **Settings** (**Show Settings** command), gathers the `claudeCodeLauncher.*` settings in four groups: **General**, **Change review**, **Local history** and **Orchestrator**. The texts follow the launcher's interface language, even when the editor uses another one.
+
+Each change is saved right away to the user settings and applies to all projects. If the open project also sets the option, the tab says so and keeps showing the user value. Values outside the limits are refused. The list of files excluded from copies and the path of the `orquestra` CLI have an **Edit** button, which opens the option in the editor settings.
+
+**Claude cache**, at the end of the tab, shows the space taken by:
+
+- temporary session files: `claude` in the Windows temporary folder, `/tmp/claude-<uid>` on the other systems, or the `CLAUDE_CODE_TMPDIR` folder;
+- Claude Code logs, in the `claude-cli-nodejs` folder of the user cache;
+- `shell-snapshots`, `debug`, `image-cache`, `todos` and `statsig`, in Claude's configuration folder.
+
+A pie chart shows the size of the disk that holds Claude's configuration folder and splits it into Claude cache, other files and free space, each with its percentage. A very small cache still gets a visible slice; the number next to it is the real one. If the temporary folder is on another disk, its size still counts as Claude cache here. When the system does not report the disk size, the chart does not appear.
+
+**Clear what is unused** asks for confirmation and moves to the trash the items where nothing has changed for more than 7 days; a session folder only goes as a whole, and stays if its conversation was used in that period or is open. Each item is checked again before it goes, and anything that cannot be read is kept. Without a trash in the environment, nothing is deleted. Conversations, memory, plugins, sign-in and `file-history` (the restore points) are neither counted nor cleared.
 
 ## Change review
 
@@ -415,7 +454,7 @@ All commands are in the **Launcher for Claude Code** category of the palette, in
 | Open Chat in Sidebar / Open Chat in New Tab | Open the official integration |
 | New Conversation in Tab | Request a new conversation |
 | Install Claude Code | Install the official extension, through an explicit action |
-| Show Conversations and Changes / Skills / Rules / Agents / MCP Servers / Permissions / Hooks / Orchestrator | Switch the tabs of the launcher view |
+| Show Conversations and Changes / Skills / Plugins / Rules / Agents / MCP Servers / Permissions / Hooks / Orchestrator / Settings | Switch the tabs of the launcher view |
 | Show Claude's Changes | Open the larger panel |
 | Refresh Changes | Read the history and review state again |
 | Turn On / Turn Off Change Log | Manage the launcher's own hooks |

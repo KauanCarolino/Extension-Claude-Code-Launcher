@@ -2,10 +2,12 @@
 
 The project follows [Semantic Versioning](https://semver.org/) from 1.0.0 on. [Versão em português](https://github.com/KauanCarolino/Extension-Claude-Code-Launcher/blob/main/CHANGELOG.pt-BR.md).
 
-## Unreleased
+## 1.5.0 — Unreleased
 
 ### Added
 
+- **Plugins tab.** Lists your Claude Code plugins by scope and lets you open, enable, disable, install from the marketplaces you already configured and uninstall them. Everything goes through `claude plugin`, and uninstalling keeps the data the plugin saved. New command **Show Plugins**.
+- **Settings tab.** The last tab of the launcher view gathers the extension's own settings: interface language, status bar item, change review, local history and orchestrator. Changes go to your user settings. It also shows how much space Claude's cache takes (temporary session files, logs and leftovers), with a pie chart of its share of the disk, and has a button that moves to the trash what has not changed for more than 7 days. New command **Show Settings**.
 - **Orchestrator: external images.** Attach PNG, JPEG, GIF or WebP images directly from outside the repository. The planner receives visual input through Claude or Codex, and the job keeps a snapshot for resume and replan (5 MB per image, 20 MB total).
 - **Orchestrator: context files.** **Attach files** in the request form of the Orchestrator tab (and `--context <file>` in the CLI, for `plan`, `run` and `replan`) sends specs, examples or notes along with the request. A file of the repository goes by its path: the planner reads it and hands it to the steps that need it. A text file from outside the repository goes in full to the planner (up to 60,000 characters). The job card lists the attached files.
 - **Orchestrator: the quota handover keeps the work in progress.** When a model hits its quota in the middle of a step or a repair, the other model gets the uncommitted edits and a note to finish them, instead of starting over from a clean tree. It works both ways, Claude to Codex and Codex to Claude. The plan and the committed steps already carried over; the conversation of the model does not.
@@ -18,6 +20,7 @@ The project follows [Semantic Versioning](https://semver.org/) from 1.0.0 on. [V
 
 ### Changed
 
+- **Orchestrator: the PR leaves only from the tested commit.** The project test starts on a clean working tree, and the job stops if the branch, the commit or the files change while it runs. When the job changed what validates it (test files, test configuration or scripts the test command uses), the automatic PR waits for you. The card has a **View diff** button, and `orquestra diff <id>` shows the same in the terminal.
 - **Orchestrator: a step is fixed in place instead of redone.** When the short check fails, or the model runs out of turns after it already edited files, the same model gets one more call with the uncommitted edits and what is missing, and finishes them instead of starting over. Only if that call fails too are the changes discarded (with a copy, as before) and the step retried.
 - **Orchestrator: files outside a step are reverted, not the whole step.** The orchestrator puts those files back the way they were (a copy goes to `.orquestra/jobs/<id>.runs/`) and keeps the rest of the step's work. The step only fails when nothing is left after that.
 - **Orchestrator: turn caps.** The short path now starts at 6 turns instead of 4. The cap of each path also learns from the turns that real Claude steps took (the 90th percentile, after 8 steps, never lower than the fixed cap), saved in `~/.orquestra/calibration.json`.

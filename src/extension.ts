@@ -8,6 +8,7 @@ import { listSessionsAsync, sessionsDir, type SessionInfo } from './sessions';
 import { matchChatSessions, sessionsForTabLabel } from './logic';
 import { ManagedPreference, PreferenceManager } from './preferences';
 import { validateMessage } from './history';
+import { SettingsController } from './settings-view';
 import { configureLanguage, htmlLanguage, resolveLanguage, t, webviewDictionaryScript } from './i18n';
 
 import { randomBytes } from 'crypto';
@@ -85,7 +86,11 @@ class LauncherViewProvider implements vscode.WebviewViewProvider, vscode.Disposa
 							await orchestra?.handle(message.command, message.id, message.key, message.text);
 							return;
 						}
-						if (/^(rules|agents|mcp|permissions|hooks)\./.test(message.command)) {
+						if (message.command.startsWith('settings.')) {
+							await settings?.handle(message.command, message.key, message.text);
+							return;
+						}
+						if (/^(plugins|rules|agents|mcp|permissions|hooks)\./.test(message.command)) {
 							await catalogs?.handle(message.command, message.id, message.key);
 							return;
 						}
@@ -155,6 +160,7 @@ class LauncherViewProvider implements vscode.WebviewViewProvider, vscode.Disposa
 		const catalogScript = webview.asWebviewUri(vscode.Uri.joinPath(media, 'catalog.js'));
 		const skillsStyle = webview.asWebviewUri(vscode.Uri.joinPath(media, 'skills.css'));
 		const orchestraScript = webview.asWebviewUri(vscode.Uri.joinPath(media, 'orchestra.js'));
+		const settingsScript = webview.asWebviewUri(vscode.Uri.joinPath(media, 'settings.js'));
 		const orchestraStyle = webview.asWebviewUri(vscode.Uri.joinPath(media, 'orchestra.css'));
 		const base = webview.asWebviewUri(vscode.Uri.joinPath(media, 'base.css'));
 		const codicons = webview.asWebviewUri(vscode.Uri.joinPath(media, 'codicons', 'codicon.css'));
@@ -179,6 +185,7 @@ class LauncherViewProvider implements vscode.WebviewViewProvider, vscode.Disposa
 	<script nonce="${nonce}" src="${skillsScript}"></script>
 	<script nonce="${nonce}" src="${catalogScript}"></script>
 	<script nonce="${nonce}" src="${orchestraScript}"></script>
+	<script nonce="${nonce}" src="${settingsScript}"></script>
 	<script nonce="${nonce}" src="${script}"></script>
 </body>
 </html>`;
@@ -245,6 +252,7 @@ let provider: LauncherViewProvider | undefined;
 let skills: ReturnType<typeof registerSkills> | undefined;
 let catalogs: Catalogs | undefined;
 let orchestra: OrchestraController | undefined;
+let settings: SettingsController | undefined;
 let changes: ChangesController | undefined;
 let preferenceManager: PreferenceManager | undefined;
 const PREFERENCE_KEY = 'claudeCodeLauncher.managedPreferences.v1';
@@ -268,7 +276,8 @@ export function activate(context: vscode.ExtensionContext): void {
 	scheduleActiveChat(1000);
 	skills = registerSkills(context, (message) => { void provider?.postRaw(message); });
 	orchestra = new OrchestraController(context, (message) => { void provider?.postRaw(message); }, () => provider?.isVisible() ?? false);
-	context.subscriptions.push(orchestra);
+	settings = new SettingsController(context.extension, (message) => { void provider?.postRaw(message); });
+	context.subscriptions.push(orchestra, settings);
 	catalogs = registerCatalogs(context, (message) => { void provider?.postRaw(message); }, (panel) => {
 		if (!orchestra) { return; }
 		const wasActive = orchestra.active;

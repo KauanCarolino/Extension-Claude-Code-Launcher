@@ -32,6 +32,8 @@ interface Window {
 	renderOrchestra(host: HTMLElement, state: any, send: WebviewSend, store?: WebviewStore): void;
 	/** orchestra.js: troca só o log quando nada mais mudou. Falso: precisa do desenho completo. */
 	patchOrchestra(host: HTMLElement, state: any): boolean;
+	/** settings.js */
+	renderSettings(host: HTMLElement, state: any, send: WebviewSend): void;
 	/** catalog.js */
 	renderCatalog(host: HTMLElement, kind: string, state: any, send: WebviewSend): void;
 	/** changes-time.js */
