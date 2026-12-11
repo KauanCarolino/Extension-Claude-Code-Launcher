@@ -10,6 +10,7 @@ tsconfig.*.json
 types/**
 orchestrator/**
 eslint.config.mjs
+CLAUDE.md
 **/*.ts
 **/*.map
 
