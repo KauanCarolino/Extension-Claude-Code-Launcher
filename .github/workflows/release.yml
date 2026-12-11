@@ -44,6 +44,7 @@ jobs:
           done
           echo "vsix=launcher-for-claude-code-${version}.vsix" >> "$GITHUB_OUTPUT"
       - run: npm ci --ignore-scripts --no-audit --fund=false
+      - run: npm run test:orchestrator
       - run: npm run typecheck
       - run: npm run lint
       - run: npm test

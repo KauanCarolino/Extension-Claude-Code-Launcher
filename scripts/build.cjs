@@ -28,6 +28,44 @@ const bundle = {
   absWorkingDir: root,
 };
 
+// A CLI `orquestra` vai no pacote como um arquivo só, dist/orchestrator/cli.js, para a aba Orquestrador
+// funcionar sem clonar o repositório. Ela não tem dependências fora do Node.
+const orchestratorDir = path.join(root, 'orchestrator');
+
+/** Textos de cota de `orchestrator/fixtures/quota/<provider>/*.txt`: o pacote não leva a pasta, então vão no bundle. */
+function quotaFixtures() {
+  const base = path.join(orchestratorDir, 'fixtures', 'quota');
+  const out = {};
+  for (const provider of ['claude', 'codex']) {
+    const dir = path.join(base, provider);
+    out[provider] = fs.readdirSync(dir).filter((name) => name.endsWith('.txt')).sort()
+      .map((name) => fs.readFileSync(path.join(dir, name), 'utf8').trim()).filter(Boolean);
+    if (!out[provider].length) { throw new Error(`nenhuma fixture de cota em ${path.relative(root, dir)}`); }
+  }
+  return out;
+}
+
+/** @returns {import('esbuild').BuildOptions} */
+function orchestratorBundle() {
+  return {
+    entryPoints: [path.join(orchestratorDir, 'src', 'cli.ts')],
+    outfile: path.join(root, 'dist', 'orchestrator', 'cli.js'),
+    bundle: true,
+    platform: 'node',
+    format: 'cjs',
+    // Sem `node` no PATH, a aba roda a CLI pelo Electron do editor, que no VS Code 1.94 é Node 20.
+    target: 'node20',
+    // A versão da CLI vai embutida: o pacote não leva orchestrator/package.json, de onde o tsc a lê.
+    define: {
+      ORQUESTRA_EMBEDDED_QUOTA: JSON.stringify(quotaFixtures()),
+      ORQUESTRA_VERSION: JSON.stringify(JSON.parse(fs.readFileSync(path.join(orchestratorDir, 'package.json'), 'utf8')).version),
+    },
+    sourcemap: false,
+    logLevel: 'warning',
+    absWorkingDir: root,
+  };
+}
+
 async function main() {
   // out/ e dist/ contêm só arquivos gerados. Uma compilação limpa não pode empacotar módulos antigos.
   for (const directory of ['out', 'dist']) { fs.rmSync(path.join(root, directory), { recursive: true, force: true }); }
@@ -35,8 +73,8 @@ async function main() {
   if (watch) {
     // A saída do tsc vai direto para o terminal: a tarefa do editor reconhece os erros por ela.
     spawn(process.execPath, [tsc, '-watch', '-p', root], { cwd: root, stdio: 'inherit', shell: false });
-    const context = await esbuild.context(bundle);
-    await context.watch();
+    const contexts = await Promise.all([esbuild.context(bundle), esbuild.context(orchestratorBundle())]);
+    await Promise.all(contexts.map((context) => context.watch()));
     return;
   }
   const result = spawnSync(process.execPath, [tsc, '-p', root, '--noEmitOnError'], { cwd: root, stdio: 'inherit', shell: false });
@@ -47,7 +85,7 @@ async function main() {
     process.exitCode = result.status ?? 1;
     return;
   }
-  await esbuild.build(bundle);
+  await Promise.all([esbuild.build(bundle), esbuild.build(orchestratorBundle())]);
 }
 
 main().catch((error) => {
