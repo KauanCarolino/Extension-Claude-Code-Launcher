@@ -1,0 +1,136 @@
+/* Aba do orquestrador dentro da view do launcher. Prefixo oq- evita colisão com home.css e skills.css. */
+.oq { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.oq[hidden] { display: none; }
+.oq button[aria-pressed="true"] { background: var(--surface-strong); color: var(--accent); }
+.oq-field { display: flex; align-items: center; gap: 6px; }
+.oq-label { font-size: var(--text-sm); color: var(--muted); }
+.oq-select { flex: none; min-width: 0; padding: 4px 6px; color: var(--vscode-dropdown-foreground); background: var(--vscode-dropdown-background); border: 1px solid var(--vscode-dropdown-border, var(--border-subtle)); border-radius: var(--radius); font: inherit; font-size: var(--text-sm); }
+.oq-field .oq-select { flex: 1; }
+.oq-select:focus { border-color: var(--focus); outline: none; }
+
+.oq-providers { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; font-size: var(--text-sm); }
+.oq-providers .sk-icon-btn { width: 24px; height: 24px; margin-left: auto; border-color: transparent; }
+.oq-chip { display: inline-flex; align-items: center; gap: 5px; padding: 1px 8px; border-radius: var(--radius-sm); background: var(--surface-strong); font-size: var(--text-xs); cursor: default; }
+.oq-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--muted); }
+.oq-chip.ok .oq-dot { background: var(--add-fg, var(--vscode-testing-iconPassed)); }
+.oq-chip.off { color: var(--muted); }
+.oq-chip.off .oq-dot { background: var(--del-fg, var(--vscode-testing-iconFailed)); }
+
+.oq-error { display: flex; align-items: center; gap: 6px; padding: 6px 8px; border-radius: var(--radius); font-size: var(--text-sm); background: var(--surface-strong); }
+.oq-error > span:nth-child(2) { flex: 1; min-width: 0; }
+.oq-error { color: var(--del-fg, var(--vscode-errorForeground)); }
+
+.oq-form { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.oq-config-field { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+.oq-config-field .oq-select { width: 100%; }
+.oq-request { width: 100%; box-sizing: border-box; min-height: 64px; resize: vertical; padding: 6px 8px; color: var(--vscode-input-foreground); background: var(--vscode-input-background); border: 1px solid var(--vscode-input-border, var(--border-subtle)); border-radius: var(--radius); font: inherit; }
+.oq-request:focus { border-color: var(--focus); outline: none; }
+/* Depois de .oq-request e mais específico: campo de uma linha, da altura dos selects. */
+.oq-request.oq-config-input { min-height: 0; height: 28px; padding: 4px 6px; resize: none; font-size: var(--text-sm); }
+.oq-request.oq-config-input[aria-invalid="true"] { border-color: var(--vscode-inputValidation-errorBorder, var(--del-fg, var(--vscode-errorForeground))); }
+.oq-config-group { display: flex; flex-direction: column; gap: 6px; padding-top: 8px; border-top: 1px solid var(--border-subtle); }
+.oq-config-group > .oq-form[hidden] { display: none; }
+.oq-tabs { display: flex; gap: 4px; }
+.oq-field-error { font-size: var(--text-xs); color: var(--del-fg, var(--vscode-errorForeground)); }
+.oq-field-error[hidden], .oq-form-actions > button[hidden] { display: none; }
+.oq-options { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.oq-check { display: inline-flex; align-items: center; gap: 4px; font-size: var(--text-sm); cursor: pointer; }
+.oq-form-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.oq-note { font-size: var(--text-xs); color: var(--muted); }
+
+.oq-running { border: 1px solid var(--border-subtle); border-radius: var(--radius); overflow: hidden; }
+.oq-running-head { display: flex; align-items: center; gap: 6px; padding: 6px 8px; background: var(--surface-strong); font-size: var(--text-sm); }
+.oq-running-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.oq-running-head .sk-icon-btn { width: 24px; height: 24px; border-color: transparent; }
+.oq-log { margin: 0; max-height: 180px; overflow: auto; padding: 6px 8px; font-family: var(--vscode-editor-font-family, monospace); font-size: var(--text-xs); white-space: pre-wrap; word-break: break-word; color: var(--muted); }
+
+.oq-jobs { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.oq-jobs .sk-group { margin: 4px 0 0; }
+.oq-job { min-width: 0; padding: 12px; border: 1px solid var(--border-subtle); border-radius: var(--radius-lg); background: var(--surface); }
+.oq-job.awaiting { border-left: 3px solid var(--accent); padding-left: 10px; }
+.oq-job-head { display: grid; grid-template-columns: 16px minmax(0, 1fr); align-items: center; gap: 7px 8px; width: 100%; padding: 2px 0; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.oq-job-head:focus-visible { outline: 1px solid var(--focus); outline-offset: 4px; border-radius: var(--radius-sm); }
+.oq-job-title { grid-column: 2; min-width: 0; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; white-space: normal; font-weight: 600; line-height: 1.55; }
+.oq-state { justify-self: start; padding: 2px 8px; border-radius: var(--radius-sm); background: var(--surface-strong); font-size: var(--text-xs); }
+.oq-state.awaiting, .oq-state.planning { color: var(--accent); }
+.oq-state.passed, .oq-state.pr_open { color: var(--add-fg, var(--vscode-testing-iconPassed)); }
+.oq-state.needs_human, .oq-state.blocked_test { color: var(--del-fg, var(--vscode-errorForeground)); }
+.oq-state.blocked_quota { color: var(--mod-fg, var(--vscode-editorWarning-foreground)); }
+.oq-reason { margin: 3px 0 0 20px; font-size: var(--text-sm); word-break: break-word; }
+.oq-reason p { margin: 0; }
+.oq-reason-detail { margin-top: 2px; font-size: var(--text-xs); color: var(--muted); }
+.oq-tip { margin: 0; font-size: var(--text-xs); color: var(--muted); }
+.oq-questions, .oq-replan { margin: 6px 0 0 20px; display: flex; flex-direction: column; gap: 6px; }
+.oq-questions-title { margin: 0; font-size: var(--text-sm); font-weight: 600; }
+.oq-question-list { margin: 0; padding-left: 18px; font-size: var(--text-sm); display: flex; flex-direction: column; gap: 2px; }
+.oq-reply { min-height: 48px; }
+.oq-dialog { display: flex; flex-direction: column; gap: 4px; padding: 6px 8px; border-radius: var(--radius); background: var(--surface-strong); font-size: var(--text-sm); }
+.oq-dialog-entry { display: flex; gap: 6px; }
+.oq-dialog-from { flex: none; color: var(--muted); font-weight: 600; }
+.oq-dialog-text { min-width: 0; white-space: pre-wrap; word-break: break-word; }
+.oq-baseline { display: flex; flex-direction: column; gap: 6px; padding: 10px; background: var(--surface-strong); border-radius: var(--radius); }
+.oq-warn { display: flex; align-items: flex-start; gap: 6px; font-size: var(--text-sm); color: var(--mod-fg, var(--vscode-editorWarning-foreground)); }
+.oq-warn .codicon { margin-top: 2px; }
+.oq-job-body { margin: 14px 0 0; display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.oq-request-full { margin: 10px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--text-sm); line-height: 1.65; font-weight: 400; }
+.oq-steps { list-style: none; margin: 2px 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.oq-step { display: flex; gap: 8px; align-items: flex-start; padding: 10px; border: 1px solid var(--border-subtle); border-radius: var(--radius); font-size: var(--text-sm); }
+.oq-step .codicon { margin-top: 2px; color: var(--muted); }
+.oq-step.done .codicon { color: var(--add-fg, var(--vscode-testing-iconPassed)); }
+.oq-step.running .codicon { color: var(--accent); }
+.oq-step-text { flex: 1; display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+.oq-step-meta { font-size: var(--text-xs); color: var(--muted); word-break: break-word; }
+.oq-step-files, .oq-step-done, .oq-step-summary { font-size: var(--text-xs); word-break: break-word; }
+.oq-step-files { color: var(--muted); }
+.oq-step-summary { color: var(--add-fg, var(--vscode-testing-iconPassed)); }
+.oq-step .oq-step-remove { flex: none; width: 22px; height: 22px; border-color: transparent; }
+.oq-step.skipped .oq-step-title { text-decoration: line-through; color: var(--muted); }
+.oq-meta { display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 8px; font-size: var(--text-sm); }
+.oq-meta-label { flex: none; color: var(--muted); }
+.oq-meta-value { flex: 1 1 180px; min-width: 0; overflow-wrap: anywhere; }
+.oq-job-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 12px 0 0; padding-top: 10px; border-top: 1px solid var(--border-subtle); }
+.oq-job-actions .sk-icon-btn { width: 24px; height: 24px; border-color: transparent; margin-left: auto; }
+
+.oq-context { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.oq-context-file { max-width: 100%; padding-right: 2px; }
+.oq-context-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.oq-context-file .sk-icon-btn { width: 18px; height: 18px; border-color: transparent; }
+
+.oq-resume-at { margin: 8px 0 0; font-size: var(--text-sm); color: var(--muted); }
+.oq-meta .sk-icon-btn { width: 20px; height: 20px; border-color: transparent; flex: none; }
+
+/* Superfícies e contraste acompanham o tema do editor. */
+.oq-nav { display: flex; gap: 4px; padding: 4px; border: 1px solid var(--border-subtle); border-radius: var(--radius-lg); background: var(--surface); }
+.oq-nav > button { flex: 1; min-width: 0; white-space: normal; line-height: 1.4; padding: 8px; border-radius: var(--radius); }
+.oq-nav > button[aria-pressed="true"] { background: var(--surface-strong); box-shadow: inset 0 -2px var(--accent); }
+.oq-composer { padding: 12px; border: 1px solid var(--border-subtle); border-radius: var(--radius-lg); background: var(--surface); gap: 10px; }
+.oq-composer > .oq-request { min-height: 96px; padding: 10px 12px; line-height: 1.6; }
+.oq-composer > .oq-form-actions { align-items: flex-start; }
+.oq-composer > .oq-form-actions > .oq-note { flex: 1 1 150px; }
+.oq-composer .oq-options, .oq-composer .oq-field { width: 100%; }
+.oq-providers { gap: 6px; }
+.oq-chip { padding: 3px 8px; border: 1px solid var(--border-subtle); border-radius: 20px; }
+.oq-job-head:hover .oq-job-title { color: var(--accent); }
+.oq-disclosure { border: 1px solid var(--border-subtle); border-radius: var(--radius); padding: 8px 10px; min-width: 0; }
+.oq-disclosure > summary { cursor: pointer; color: var(--muted); font-size: var(--text-xs); }
+.oq-disclosure > summary:hover { color: var(--vscode-foreground); }
+.oq-settings-section { padding: 14px 12px; border: 1px solid var(--border-subtle); border-radius: var(--radius-lg); background: var(--surface); }
+.oq-settings-section > h3 { color: var(--accent); }
+.oq-settings .oq-config-group { gap: 12px; padding-top: 16px; }
+.oq-settings .oq-tabs { padding: 3px; align-self: flex-start; border: 1px solid var(--border-subtle); border-radius: var(--radius); background: var(--surface); }
+.oq-settings .oq-tabs > button { min-width: 76px; padding: 5px 12px; }
+.oq-settings .oq-config-field > .oq-questions-title { font-weight: 500; }
+.oq-settings .oq-select { padding: 7px 9px; }
+.oq-settings .oq-config-input { height: 34px; padding: 7px 9px; }
+.oq-settings .oq-check { margin-top: 4px; gap: 8px; font-weight: 600; }
+.oq-check input { accent-color: var(--accent); margin: 0; width: 14px; height: 14px; flex: none; }
+.oq-settings-actions { padding-top: 12px; border-top: 1px solid var(--border-subtle); }
+.oq-settings-actions > .oq-note { flex-basis: 100%; }
+.oq-tip, .oq-note { line-height: 1.55; }
+.oq-request:focus-visible, .oq-select:focus-visible { outline: 1px solid var(--focus); outline-offset: 1px; }
+@media (max-width: 300px) {
+  .oq-composer, .oq-job, .oq-settings-section { padding: 10px; }
+  .oq-job.awaiting { padding-left: 8px; }
+  .oq-nav > button { font-size: var(--text-xs); padding: 7px 4px; }
+  .oq-job-actions > button { white-space: normal; }
+}

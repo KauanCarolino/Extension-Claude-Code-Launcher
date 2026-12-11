@@ -15,6 +15,7 @@ Extensão independente: não é feita nem mantida pela Anthropic. "Claude" e "Cl
 - **Captura o que os comandos mudaram.** Formatadores, `npm install`, geradores de código e ferramentas MCP mudam arquivos sem passar pelas ferramentas de edição do Claude. Ao fim de cada resposta, o launcher compara o projeto com o estado do momento em que você enviou o pedido e lista essas mudanças como **Mudou por comando**, prontas para revisar e recusar.
 - **Copia um resumo para o PR.** Um clique põe na área de transferência um resumo em markdown das mudanças, agrupado por pedido.
 - **Gerencia skills, regras, agentes, servidores MCP, permissões e hooks** em abas próprias, inclusive em workspaces com várias pastas.
+- **Orquestrador (experimental).** A aba **Orquestrador** recebe um pedido e o entrega à CLI `orquestra`, que vem com a extensão. A CLI planeja, mostra o plano, executa cada passo no Claude Code ou no Codex com o seu próprio login de assinatura, faz um commit por passo num branch `orquestra/…`, roda o teste do projeto e, se você pedir, abre o PR. Nada é editado antes de você confirmar o plano: se o pedido é vago, o planner pergunta primeiro, e você pode pedir mudanças no plano ou tirar passos. Quando a tarefa termina ou para, uma notificação avisa e o card diz o que fazer. A extensão em si nunca roda `git` nem `gh`. [Como funciona](https://github.com/KauanCarolino/Extension-Claude-Code-Launcher/blob/main/orchestrator/README.md).
 
 O chat, o login, os modelos e as permissões continuam com a extensão oficial **Claude Code** (`anthropic.claude-code`).
 
@@ -55,6 +56,7 @@ O launcher roda onde o workspace está, como a extensão oficial: no WSL, por SS
 - A extensão oficial Claude Code.
 - Node.js 22 ou mais novo no `PATH` da máquina onde está o workspace, para o registro de mudanças.
 - Workspace confiável. No Restricted Mode, o launcher fica desligado.
+- Só para a aba Orquestrador: `git`, a CLI do Claude Code (`claude`) ou a do Codex (`codex`) com login de assinatura, e o `gh` com login para abrir PRs. A aba confere cada um antes de chamar um modelo.
 
 ## Configurações
 
@@ -69,11 +71,14 @@ O launcher roda onde o workspace está, como a extensão oficial: no WSL, por SS
 | `claudeCodeLauncher.manageEditorGroups` | `false` | Deixa o launcher tirar abas de arquivo do grupo do chat |
 | `claudeCodeLauncher.showStatusBarItem` | `true` | Mostra o item **Claude** na barra de status |
 | `claudeCodeLauncher.hookExecutionMode` | `auto` | Como o hook é registrado; `disabled` desliga |
+| `claudeCodeLauncher.orchestrator.cliPath` | vazio | Outra cópia da CLI `orquestra` para a aba Orquestrador. Vazio usa a que vem com a extensão. Configuração da máquina: um projeto não a altera |
+| `claudeCodeLauncher.orchestrator.autoResume` | `true` | Retoma uma tarefa da aba Orquestrador pausada por cota na hora que a mensagem de limite deu, com o VS Code aberto |
 
 ## Mais detalhes
 
 - [Referência completa](https://github.com/KauanCarolino/Extension-Claude-Code-Launcher/blob/main/docs/REFERENCIA.md): semântica da revisão, captura por comando, diagnóstico de captura, dados locais, janelas remotas, recuperação e desenvolvimento.
 - [O que os testes comprovam](https://github.com/KauanCarolino/Extension-Claude-Code-Launcher/blob/main/docs/VERIFICACAO.md).
+- [O orquestrador](https://github.com/KauanCarolino/Extension-Claude-Code-Launcher/blob/main/orchestrator/README.md) (em inglês): comandos, `.orquestra/project.json`, verificações de segurança e testes.
 - [Changelog](https://github.com/KauanCarolino/Extension-Claude-Code-Launcher/blob/main/CHANGELOG.pt-BR.md).
 
 Licença MIT.

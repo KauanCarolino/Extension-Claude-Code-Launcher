@@ -235,13 +235,13 @@ test('blob collection removes only old copies that no canonical, previous or bac
 });
 
 test('blob collection is cancelled, deleting nothing, when a reference source cannot be read', async t => {
-	if (process.platform === 'win32') { t.skip('symlink creation needs privileges on Windows'); return; }
 	const root = await fixture(t), store = await ReviewStore.open(root); t.after(() => store.close());
 	await store.update(s => ingestEntries(s, [entry(root, 'a', 'before', 'after')]));
 	const blobs = path.join(store.directory, 'review-blobs/v1'), orphan = path.join(blobs, 'f'.repeat(64) + '.txt');
 	fs.writeFileSync(orphan, 'orphan'); const time = new Date(Date.now() - 3600000); fs.utimesSync(orphan, time, time);
 	const backups = path.join(store.directory, 'review-migration-backups'); fs.mkdirSync(backups, { recursive: true });
-	fs.symlinkSync(root, path.join(backups, 'linked'));
+	// A junction needs no privilege on Windows, and Node reads it as a link.
+	fs.symlinkSync(root, path.join(backups, 'linked'), process.platform === 'win32' ? 'junction' : 'dir');
 	await assert.rejects(store.collectUnreferencedBlobs(), /unsupportedStore/);
 	assert.equal(fs.existsSync(orphan), true);
 });

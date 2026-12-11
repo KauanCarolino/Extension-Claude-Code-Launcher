@@ -478,11 +478,11 @@ test('housekeeping belongs to the review owner and never follows an unsafe marke
 		await f.controller.applyHousekeeping(); assert.equal(fs.existsSync(marker), true);
 	});
 	await t.test('a linked directory is refused and retried later', async (sub) => {
-		if (process.platform === 'win32') { sub.skip('symlink creation needs privileges on Windows'); return; }
 		const f = fixture(sub); await f.store();
 		const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'launcher-outside-')); sub.after(() => fs.rmSync(outside, { recursive: true, force: true }));
 		const marker = path.join(outside, 'a'.repeat(32) + '.json'); fs.writeFileSync(marker, '{}'); aged(marker, 25);
-		fs.symlinkSync(outside, path.join(f.dir, 'completed'));
+		// A junction needs no privilege on Windows, and Node reads it as a link, like the housekeeping does.
+		fs.symlinkSync(outside, path.join(f.dir, 'completed'), process.platform === 'win32' ? 'junction' : 'dir');
 		const before = Date.now(); await f.controller.applyHousekeeping();
 		assert.equal(fs.existsSync(marker), true);
 		const next = f.controller.nextHousekeeping.get(f.folder.uri.toString());

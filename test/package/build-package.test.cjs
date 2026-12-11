@@ -17,7 +17,7 @@ async function fixture(t) {
   for (const name of ['package.json', 'package.nls.json', 'package.nls.pt-br.json', '.vscodeignore', 'tsconfig.json', 'LICENSE', 'README.md', 'CHANGELOG.md']) {
     await fs.copyFile(path.join(root, name), path.join(directory, name));
   }
-  for (const name of ['media', 'hooks', 'scripts', 'l10n']) {
+  for (const name of ['media', 'hooks', 'scripts', 'l10n', 'orchestrator/src', 'orchestrator/fixtures', 'orchestrator/package.json']) {
     await fs.cp(path.join(root, name), path.join(directory, name), { recursive: true });
   }
   // A minimal source fixture keeps this gate independent of concurrent runtime work.
@@ -51,6 +51,15 @@ test('package compila uma árvore limpa e exclui documentos locais e testes', as
   assert(report.entries.some(entry => entry.name === 'extension/changelog.md'));
   assert.match(await fs.readFile(path.join(directory, 'dist/extension.js'), 'utf8'), /fresh-package-sentinel/);
   assert(!report.entries.some(entry => entry.name.startsWith('extension/out/')), 'o pacote leva só o bundle, não os módulos do tsc');
+  assert(report.entries.some(entry => entry.name === 'extension/dist/orchestrator/cli.js'), 'o pacote leva a CLI orquestra');
+  assert(!report.entries.some(entry => entry.name.startsWith('extension/orchestrator/')), 'o código-fonte do orquestrador fica fora');
+  const usage = spawnSync(process.execPath, [path.join(directory, 'dist/orchestrator/cli.js'), 'help'], { encoding: 'utf8', timeout: 30000, shell: false });
+  assert.match(usage.stdout + usage.stderr, /orquestra plan/, 'a CLI empacotada roda sozinha, sem node_modules');
+  const { version } = JSON.parse(await fs.readFile(path.join(root, 'orchestrator/package.json'), 'utf8'));
+  const printed = spawnSync(process.execPath, [path.join(directory, 'dist/orchestrator/cli.js'), '--version'], { encoding: 'utf8', timeout: 30000, shell: false });
+  assert.equal(printed.stdout.trim(), `orquestra ${version}`, 'a versão vai embutida: o pacote não leva o package.json do orquestrador');
+  const cliText = await fs.readFile(path.join(directory, 'dist/orchestrator/cli.js'), 'utf8');
+  assert.match(cliText, /You've hit your 5-hour limit/i, 'as mensagens de cota vão dentro do bundle');
 });
 
 test('package substitui saída antiga e não aprova artefato após erro de compilação', async t => {
