@@ -587,3 +587,60 @@ test('one continuous producer lease spans append, diagnostic publication and pru
 	assert.deepEqual(releases, [true], 'no lease is released in a gap before diagnostic evidence is published');
 	assert.deepEqual(fs.readdirSync(path.join(changesDir(root), 'active')), []);
 });
+
+test('exclusion matches names case-insensitively, so SECRET.PEM is never captured', () => {
+	const root = project(), file = path.join(root, 'SECRET.PEM');
+	fs.writeFileSync(file, 'ordinary content');
+	assert.equal(capture(root, 'pre', edit(root, file, 'upper-exclusion')).state, 'excluded');
+	assert.equal(fs.existsSync(path.join(changesDir(root), 'blobs')), false);
+});
+
+test('a non-string tool_use_id is ignored instead of being stringified into a shared key', () => {
+	const root = project(), file = path.join(root, 'ordinary.txt');
+	fs.writeFileSync(file, 'ordinary content');
+	assert.equal(capture(root, 'pre', { ...edit(root, file, 'x'), tool_use_id: { id: 1 } }).state, 'ignored');
+	assert.equal(fs.existsSync(path.join(changesDir(root), 'pending')), false);
+});
+
+test('an unreadable file marks the turn snapshot as limited instead of skipping it silently', () => {
+	const root = project();
+	fs.writeFileSync(path.join(root, 'locked.txt'), 'ordinary content');
+	const io = { ...fs, openSync(name, flags, ...args) {
+		if (path.basename(String(name)) === 'locked.txt') { throw Object.assign(new Error('fixture'), { code: 'EACCES' }); }
+		return fs.openSync(name, flags, ...args);
+	} };
+	const result = hook.runTurn('turn-start', { session_id: 'turn-session', cwd: root }, { fs: io, env: { CLAUDE_PROJECT_DIR: root } });
+	assert.equal(result.state, 'prepared');
+	assert.equal(result.limited, true);
+});
+
+test('a binary file is not a limitation of the turn snapshot', () => {
+	const root = project();
+	fs.writeFileSync(path.join(root, 'image.bin'), Buffer.from([0xff, 0xfe, 0x00, 0x80]));
+	const result = hook.runTurn('turn-start', { session_id: 'turn-session', cwd: root }, { env: { CLAUDE_PROJECT_DIR: root } });
+	assert.equal(result.limited, false);
+});
+
+test('a file name the turn format rejects makes the walk incomplete instead of disappearing', { skip: process.platform === 'win32' }, () => {
+	const root = project();
+	fs.writeFileSync(path.join(root, 'odd:name.txt'), 'ordinary content');
+	const result = hook.runTurn('turn-start', { session_id: 'turn-session', cwd: root }, { env: { CLAUDE_PROJECT_DIR: root } });
+	assert.equal(result.limited, true);
+});
+
+test('a before whose content was unknown at turn start stays null instead of claiming existence without text', () => {
+	const root = project(), file = path.join(root, 'ordinary.txt');
+	fs.writeFileSync(file, 'v1\n');
+	const turnInput = { session_id: 'turn-session', cwd: root };
+	const env = { CLAUDE_PROJECT_DIR: root };
+	const io = { ...fs, openSync(name, flags, ...args) {
+		if (path.basename(String(name)) === 'ordinary.txt') { throw Object.assign(new Error('fixture'), { code: 'EACCES' }); }
+		return fs.openSync(name, flags, ...args);
+	} };
+	hook.runTurn('turn-start', turnInput, { fs: io, env });
+	fs.writeFileSync(file, 'v2 changed\n');
+	assert.equal(hook.runTurn('turn-end', turnInput, { env }).state, 'recorded');
+	const [entry] = readLog(root);
+	assert.equal(entry.before, null);
+	assert.equal(blob(root, entry.after.hash), 'v2 changed\n');
+});
