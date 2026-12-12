@@ -792,7 +792,7 @@ const CLOCK_SLACK_MS = 100;
  * "antes" fica desconhecido, porque recusar um arquivo "criado" o manda para a lixeira.
  */
 function turnBefore(ctx, previous, blobDir, created) {
-	if (!previous) { return created ? { exists: false, text: null, large: false } : null; }
+	if (!previous) { return { exists: !created, text: null, large: false }; }
 	if (previous.hash && previous.mirrored) {
 		try {
 			const text = ctx.store.read(path.join(ctx.mirrorDir, `${previous.hash}.txt`), MAX_FILE_BYTES);

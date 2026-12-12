@@ -207,7 +207,7 @@ export class ReviewStore {
 		const text = this.readOptional(this.file('review-state.v1.json'));
 		if (text === null) {
 			// A previous generation exists only after a canonical state was written: its absence means loss, and importing legacy status would drop decisions.
-			if (this.readOptional(this.file('review-state.v1.json.prev')) !== null) { throw new ReviewError('canonicalMissing'); }
+			if (this.readOptional(this.file('review-state.v1.json.prev')) !== null) { throw new ReviewError('invalidReviewState'); }
 			this.state = this.empty(legacyStatus); return;
 		}
 		let raw;

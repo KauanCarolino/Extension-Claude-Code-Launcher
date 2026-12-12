@@ -279,7 +279,7 @@ test('corrupt canonical state is refused, and a lost canonical file never falls 
 	fs.writeFileSync(canonical, '{not json');
 	await assert.rejects(ReviewStore.open(root), /invalidReviewState/);
 	fs.writeFileSync(canonical, original); fs.unlinkSync(canonical);
-	await assert.rejects(ReviewStore.open(root), /canonicalMissing/);
+	await assert.rejects(ReviewStore.open(root), /invalidReviewState/);
 	assert.equal(fs.existsSync(canonical), false);
 });
 
