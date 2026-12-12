@@ -269,3 +269,26 @@ test('blob collection is cancelled, deleting nothing, when a reference source ca
 	await assert.rejects(store.collectUnreferencedBlobs(), /unsupportedStore/);
 	assert.equal(fs.existsSync(orphan), true);
 });
+
+test('corrupt canonical state is refused, and a lost canonical file never falls back to legacy status', async t => {
+	const root = await fixture(t), store = await ReviewStore.open(root);
+	await store.update(s => { s.statuses.a = 'accepted'; }); await store.update(s => { s.statuses.b = 'accepted'; }); await store.close();
+	const canonical = path.join(store.directory, 'review-state.v1.json'), original = fs.readFileSync(canonical, 'utf8');
+	fs.writeFileSync(canonical, 'null');
+	await assert.rejects(ReviewStore.open(root), /invalidReviewState/);
+	fs.writeFileSync(canonical, '{not json');
+	await assert.rejects(ReviewStore.open(root), /invalidReviewState/);
+	fs.writeFileSync(canonical, original); fs.unlinkSync(canonical);
+	await assert.rejects(ReviewStore.open(root), /canonicalMissing/);
+	assert.equal(fs.existsSync(canonical), false);
+});
+
+test('a snapshot copy whose name matches but whose bytes differ is refused on write, never overwritten', async t => {
+	const root = await fixture(t), store = await ReviewStore.open(root); t.after(() => store.close());
+	const e = entry(root, 'a', 'before', 'after'); await store.update(s => ingestEntries(s, [e]));
+	const raw = JSON.parse(fs.readFileSync(path.join(store.directory, 'review-state.v1.json'), 'utf8'));
+	const blob = path.join(store.directory, 'review-blobs/v1', raw.reviews[e.file][0].base.contentRef.digest + '.txt');
+	fs.writeFileSync(blob, 'tampered');
+	await assert.rejects(store.update(s => { s.statuses.x = 'accepted'; }), /invalidSnapshot/);
+	assert.equal(fs.readFileSync(blob, 'utf8'), 'tampered'); assert.equal(store.get().statuses.x, undefined);
+});
