@@ -234,6 +234,30 @@ test('blob collection removes only old copies that no canonical, previous or bac
 	assert.equal(activeReview(reopened.get(), e.file).expected.text, 'fourth expected');
 });
 
+test('owned writes: swap atomically, refuse concurrent or doubtful content, and leave no temporary behind', async t => {
+	const { writeOwnedFile } = require('../out/owned-file.js');
+	const root = await fixture(t), store = await ReviewStore.open(root); t.after(() => store.close());
+	const file = path.join(root, 'owned.json'), none = () => false, temps = () => fs.readdirSync(root).filter(name => name.endsWith('.tmp'));
+	// Ausente com expected undefined: cria; substitui conteúdo conferido e não deixa temporário.
+	await writeOwnedFile(store, file, 'one', undefined, { cancelled: none });
+	await writeOwnedFile(store, file, 'two', 'one', { cancelled: none });
+	assert.equal(fs.readFileSync(file, 'utf8'), 'two'); assert.deepEqual(temps(), []);
+	// Conteúdo diferente do esperado: recusa e não toca no arquivo.
+	await assert.rejects(writeOwnedFile(store, file, 'three', 'stale', { cancelled: none }), /stateChanged/);
+	assert.equal(fs.readFileSync(file, 'utf8'), 'two');
+	// Mudança concorrente depois da última leitura, antes da troca: recusa, mantém o conteúdo concorrente, sem temporário.
+	let calls = 0;
+	await assert.rejects(writeOwnedFile(store, file, 'four', 'two', { cancelled: none, assertPermits: async () => { if (++calls === 1) { return; } fs.writeFileSync(file, 'concurrent'); } }), /stateChanged/);
+	assert.equal(fs.readFileSync(file, 'utf8'), 'concurrent'); assert.deepEqual(temps(), []);
+	// Ausente de leitura duvidosa (é um diretório): nunca sobrescreve.
+	const dir = path.join(root, 'is-a-dir'); fs.mkdirSync(dir);
+	await assert.rejects(writeOwnedFile(store, dir, 'x', undefined, { cancelled: none }), /stateChanged/);
+	assert.equal(fs.statSync(dir).isDirectory(), true); assert.deepEqual(temps(), []);
+	// Cancelado antes do efeito: nada é gravado.
+	await assert.rejects(writeOwnedFile(store, file, 'five', 'concurrent', { cancelled: () => true }), /cancelledBeforeEffect|unsafeOrReadOnlyStorage/);
+	assert.equal(fs.readFileSync(file, 'utf8'), 'concurrent');
+});
+
 test('blob collection is cancelled, deleting nothing, when a reference source cannot be read', async t => {
 	const root = await fixture(t), store = await ReviewStore.open(root); t.after(() => store.close());
 	await store.update(s => ingestEntries(s, [entry(root, 'a', 'before', 'after')]));
