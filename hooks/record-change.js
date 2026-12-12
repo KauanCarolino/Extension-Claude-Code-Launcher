@@ -801,8 +801,10 @@ function turnBefore(ctx, previous, blobDir, created) {
 			}
 		} catch { /* Fall through: content unknown. */ }
 	}
-	// Conteúdo desconhecido: o "antes" fica null, e não um arquivo que existe sem texto.
-	return previous.hash === null && previous.size > MAX_FILE_BYTES ? { exists: true, text: null, large: true } : null;
+	// Um hash prova a leitura anterior, mesmo sem cópia por limite de orçamento.
+	// Sem hash nem evidência de arquivo grande, o conteúdo anterior é desconhecido.
+	if (previous.hash) { return { exists: true, text: null, large: false }; }
+	return previous.size > MAX_FILE_BYTES ? { exists: true, text: null, large: true } : null;
 }
 
 function turnEnd(ctx, input) {
