@@ -24,7 +24,7 @@ const DIAGNOSTIC_CODES = [
 ];
 const DEFAULT_EXCLUDED_PATTERNS = [
 	'**/.env', '**/.env.*', '**/*.pem', '**/*.key', '**/*.p12', '**/*.pfx',
-	'**/id_rsa', '**/id_ed25519', '**/credentials.json',
+	'**/id_rsa', '**/id_ed25519', '**/*credential*',
 ];
 const DEFAULT_POLICY = Object.freeze({
 	schemaVersion: 1, generation: 'legacy-default', paused: false,
@@ -54,7 +54,8 @@ function globExpression(pattern) {
 		else if (char === '?') { expression += '[^/]'; }
 		else { expression += char.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
 	}
-	return new RegExp(`^${expression}$`);
+	// Case-insensitive: Windows and macOS disks treat "SECRET.PEM" and "secret.pem" as the same file.
+	return new RegExp(`^${expression}$`, 'i');
 }
 function compileGlobs(patterns) { return patterns.map(globExpression); }
 function matchesGlobs(relative, expressions) {
@@ -143,7 +144,11 @@ function readSmall(file, io = fs) {
 			length += count;
 		}
 		if (length > MAX_FILE_BYTES) { return { exists: true, large: true, text: undefined }; }
-		return { exists: true, large: false, text: new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes.subarray(0, length)) };
+		let text;
+		try { text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes.subarray(0, length)); }
+		// Binary is a known file without text, which is not the same as an unreadable one (null).
+		catch { return { exists: true, large: false, text: undefined }; }
+		return { exists: true, large: false, text };
 	} catch (error) {
 		return isMissing(error) ? { exists: false, large: false, text: undefined } : null;
 	} finally { if (fd !== undefined) { io.closeSync(fd); } }
@@ -320,7 +325,9 @@ function capture(phase, input, options = {}) {
 		const dir = path.join(store.root, '.claude', 'launcher-changes');
 		store.checked(dir);
 		const operation = String(input.tool_use_id || `${input.session_id || ''}|${absolute}`);
-		if (operation.length > 512 || (input.session_id !== undefined && !string(input.session_id, 256))) { return { state: 'ignored' }; }
+		// A non-string id would be stringified ("[object Object]") and merge unrelated operations.
+		if (operation.length > 512 || (input.session_id !== undefined && !string(input.session_id, 256))
+			|| (input.tool_use_id !== undefined && !string(input.tool_use_id, 256))) { return { state: 'ignored' }; }
 		const key = crypto.createHash('sha256').update(`${input.session_id || ''}|${operation}|${absolute}`).digest('hex').slice(0, 32);
 		// Only minimum control directories and this own lease may precede the guard check.
 		// Maintenance preserves active/ so producers arriving during a purge remain visible.
@@ -345,7 +352,8 @@ function capture(phase, input, options = {}) {
 		if (maintenanceExists(store, dir, io)) { return { state: 'paused', code: 'captureMaintenance' }; }
 		if (policy.paused) { return { state: 'paused', code: 'capturePaused' }; }
 		const relative = path.relative(store.root, absolute).replace(/\\/g, '/');
-		if (relative === '.claude' || relative.startsWith('.claude/') || excluded(relative, policy.excludedPatterns)) {
+		const lower = relative.toLowerCase();
+		if (lower === '.claude' || lower.startsWith('.claude/') || excluded(relative, policy.excludedPatterns)) {
 			return { state: 'excluded', code: 'excludedByPolicy' };
 		}
 		const ignore = path.join(dir, '.gitignore');
@@ -364,7 +372,8 @@ function capture(phase, input, options = {}) {
 		try { store.read(completed, 1024); return { state: 'duplicate' }; }
 		catch (error) { if (!isMissing(error)) { throw error; } }
 		function snapshot(read) {
-			if (read === null) { return null; }
+			// Unreadable or binary (no text): unknown content, not a file with an empty body.
+			if (read === null || read.exists && !read.large && typeof read.text !== 'string') { return null; }
 			if (!read.exists || read.large || typeof read.text !== 'string') {
 				return { exists: read.exists, text: null, large: read.large };
 			}
@@ -657,7 +666,9 @@ function walkProject(store, io, globs, deadline, now) {
 		}
 		for (const name of names.sort()) {
 			const child = relative ? `${relative}/${name}` : name;
-			if (TURN_SKIPPED_NAMES.includes(name) || !validTurnPath(child) || matchesGlobs(child, globs)) { continue; }
+			if (TURN_SKIPPED_NAMES.includes(name.toLowerCase()) || matchesGlobs(child, globs)) { continue; }
+			// A name the format rejects leaves the list incomplete; it must not vanish silently.
+			if (!validTurnPath(child)) { complete = false; continue; }
 			const full = path.join(dir, name);
 			let stat;
 			try { stat = io.lstatSync(full); } catch { continue; }
@@ -708,7 +719,7 @@ function snapshotProject(ctx, walk, previous) {
 				if (read && read.exists && !read.large && typeof read.text === 'string') {
 					if (fits(stat.size)) { hash = putBlob(store, io, ctx.mirrorDir, read.text); mirrored = true; ctx.used += stat.size; }
 					else { hash = crypto.createHash('sha1').update(read.text, 'utf8').digest('hex'); limited = true; }
-				}
+				} else if (read === null || !read.exists || read.large) { limited = true; }
 			} else { limited = true; }
 		}
 		if (mirrored) { mirrorFiles += 1; mirrorBytes += stat.size; }
@@ -790,7 +801,10 @@ function turnBefore(ctx, previous, blobDir, created) {
 			}
 		} catch { /* Fall through: content unknown. */ }
 	}
-	return { exists: true, text: null, large: previous.hash === null && previous.size > MAX_FILE_BYTES };
+	// Um hash prova a leitura anterior, mesmo sem cópia por limite de orçamento.
+	// Sem hash nem evidência de arquivo grande, o conteúdo anterior é desconhecido.
+	if (previous.hash) { return { exists: true, text: null, large: false }; }
+	return previous.size > MAX_FILE_BYTES ? { exists: true, text: null, large: true } : null;
 }
 
 function turnEnd(ctx, input) {
@@ -821,7 +835,9 @@ function turnEnd(ctx, input) {
 		const absolute = store.checked(path.join(store.root, ...relative.split('/')));
 		const read = readSmall(absolute, io);
 		// Binário, ilegível ou sumido no meio: não há texto para revisar.
-		if (read === null || !read.exists || !read.large && typeof read.text !== 'string') { continue; }
+		// Ilegível: o turno não prova o conteúdo. Binário ou sumido: não há texto para revisar.
+		if (read === null) { limited = true; continue; }
+		if (!read.exists || !read.large && typeof read.text !== 'string') { continue; }
 		const text = read.large ? undefined : read.text;
 		const hash = text === undefined ? null : crypto.createHash('sha1').update(text, 'utf8').digest('hex');
 		const current = { size: stat.size, mtimeMs: stat.mtimeMs, hash, mirrored: false };

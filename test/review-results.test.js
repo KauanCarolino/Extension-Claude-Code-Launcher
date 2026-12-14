@@ -52,6 +52,8 @@ test('unknown reasons stay redacted and blocked guards retain explicit cancellat
   const unknown = blockedReviewResult('/fixture', ['id'], 'accept', new Error('PRIVATE-error'));
   assert.equal(unknown.reason, 'operationFailed'); assert.equal(formatReviewItemResult(unknown).includes('PRIVATE'), false);
   assert.equal(blockedReviewResult('/fixture', [], 'reject', 'cancelledBeforeEffect').cancellation, 'beforeEffect');
+  const afterEffect = blockedReviewResult('/fixture', [], 'reject', 'cancelledAfterEffect');
+  assert.equal(afterEffect.cancellation, 'afterEffect'); assert.match(formatReviewItemResult({ ...afterEffect, content: 'persisted' }), /cancelada após a aplicação/);
   assert.equal(blockedReviewResult('/fixture', [], 'reject', { code: 'anotherWriter' }).nextAction, 'recoverWriter');
 });
 test('interrupted purge has a redacted explicit recovery action without suggesting a decision retry or manual marker removal', () => {

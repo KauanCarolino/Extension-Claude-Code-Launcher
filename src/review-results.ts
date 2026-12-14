@@ -43,7 +43,7 @@ const ownerReasons = new Set<ReviewResultReason>(['readOnlyOwner', 'anotherWrite
 export function blockedReviewResult(file: string, ids: readonly string[], action: ReviewAction, error: unknown): ReviewItemResult {
 	const reason = reviewResultReason(error);
 	return { file, ids: [...ids], operationId: null, action, outcome: 'blocked', content: 'unchanged', decision: 'notPersisted',
-		conflict: conflictReasons.has(reason), cancellation: reason === 'cancelledBeforeEffect' ? 'beforeEffect' : 'none', reason,
+		conflict: conflictReasons.has(reason), cancellation: reason === 'cancelledBeforeEffect' ? 'beforeEffect' : reason === 'cancelledAfterEffect' ? 'afterEffect' : 'none', reason,
 		nextAction: reason === 'purgeNeedsRecovery' ? 'reconcile' : ownerReasons.has(reason) ? 'recoverWriter' : ['unknownSnapshot', 'externalChange', 'staleRevision', 'dirtyDocument', 'ambiguousContext',
 			'unsupportedNotebook', 'unsupportedResource', 'unsupportedEncoding', 'resourceOutsideScope'].includes(reason) ? 'compare' : 'retry' };
 }

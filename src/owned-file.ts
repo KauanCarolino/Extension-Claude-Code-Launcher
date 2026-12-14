@@ -28,10 +28,10 @@ export async function writeOwnedFile(store: ReviewStore, file: string, text: str
 	try {
 		handle = await nodeFs.promises.open(temp, 'wx', 0o600); created = true;
 		await handle.writeFile(text, 'utf8'); await handle.sync(); await handle.close(); handle = undefined;
+		await assertPermits?.();
+		// Conferência por último: depois dela só código síncrono até o rename, sem janela de await.
 		const again = await safeReadText(file, store.root, 128 * 1024 * 1024);
 		if (again.kind === 'error' || (again.kind === 'content' ? again.text : undefined) !== expected) { throw new ReviewError('stateChanged'); }
-		if (cancelled() || !store.writable) { throw new ReviewError('cancelledBeforeEffect'); }
-		await assertPermits?.();
 		if (cancelled() || !store.writable) { throw new ReviewError('cancelledBeforeEffect'); }
 		await nodeFs.promises.rename(temp, file); created = false;
 	} finally {
