@@ -20,7 +20,7 @@ test('review projection retains partial decisions and explains barriers without 
   assert.equal(human.phase, 'blocked'); assert.match(human.blockedReason, /mudou/); assert.equal(human.canAcceptCurrent, true);
   assert.equal(f.current().phase, 'pending', 'presentation must not mutate the canonical model');
   const unavailable = projectReview({ ...f.current(), phase: 'blocked', blockReason: 'unknownSnapshot', base: { kind: 'unavailable', reason: 'PRIVATE' } });
-  assert.equal(unavailable.pendingParts, null); assert.equal(unavailable.canAcceptCurrent, false);
+  assert.equal(unavailable.pendingParts, null); assert.equal(unavailable.canAcceptCurrent, true);
   assert.equal(JSON.stringify(unavailable).includes('PRIVATE'), false); assert.equal(projectReview(undefined).pendingParts, null);
 });
 test('item messages distinguish saved content, buffer-only application, unknown effect and recovered prior work', () => {

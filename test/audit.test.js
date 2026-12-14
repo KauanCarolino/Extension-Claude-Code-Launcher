@@ -11,7 +11,8 @@ const { writeOwnedFile } = require('../out/owned-file.js');
 const { reviewResultReason, blockedReviewResult } = require('../out/review-results.js');
 
 async function fixture(t) {
-	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'launcher-audit-'));
+	// No macOS o tmpdir passa por link simbólico (/var -> /private/var), que a extensão recusa como armazenamento.
+	const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'launcher-audit-')));
 	t.after(() => fs.rmSync(root, { recursive: true, force: true }));
 	return root;
 }

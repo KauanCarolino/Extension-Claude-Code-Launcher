@@ -118,7 +118,7 @@ export const CAPTURE_MAINTENANCE_FILE = 'capture-maintenance.lock';
 export const MAX_SNAPSHOT_BYTES = 512 * 1024;
 export const DEFAULT_EXCLUDED_PATTERNS = [
 	'**/.env', '**/.env.*', '**/*.pem', '**/*.key', '**/*.p12', '**/*.pfx',
-	'**/id_rsa', '**/id_ed25519', '**/credentials.json',
+	'**/id_rsa', '**/id_ed25519', '**/*credential*',
 ];
 export interface CapturePolicy {
 	schemaVersion: 1;
@@ -179,7 +179,8 @@ export function matchesExcludedPath(relative: string, patterns: readonly string[
 				expression += char.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 			}
 		}
-		return new RegExp(`^${expression}$`).test(normalized);
+		// Sem diferença de maiúsculas, como o hook: discos do Windows e do macOS tratam SECRET.PEM e secret.pem como o mesmo arquivo.
+		return new RegExp(`^${expression}$`, 'i').test(normalized);
 	});
 }
 

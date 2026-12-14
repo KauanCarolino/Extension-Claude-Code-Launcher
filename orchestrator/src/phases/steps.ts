@@ -13,6 +13,17 @@ import { blockForQuota, callProvider, discardUsage, hitQuota, summaryOf } from '
 import { firstLine, haltNoProvider, log, modelFor, note, nowOf, save, stopForHuman, type Context, type Outcome } from './context';
 import { backupFiles, checkoutMoved, discard, gitTouched } from './tree';
 
+/** Devolve ao que eram (com cópia) os arquivos mudados fora do passo e diz quais foram. */
+async function revertOutside(ctx: Context, job: Job, step: Step, changed: string[]): Promise<string[]> {
+	const outside = step.files.length ? changed.filter((f) => !isAllowed(f, step.files)) : [];
+	if (!outside.length) return outside;
+	const saved = backupFiles(ctx, job, `outside-${step.id}`, outside);
+	await g.revertFiles(ctx.cwd, outside);
+	note(ctx, job, `step ${step.id}: reverted the changes outside the step (${outside.join(', ')})${saved.dir ? `; a copy is in ${saved.dir}/` : ''}`);
+	if (saved.skipped.length) note(ctx, job, `discarded without a copy: ${saved.skipped.slice(0, 20).join(', ')}${saved.skipped.length > 20 ? ', …' : ''}`);
+	return outside;
+}
+
 /** Falhas de tarefa no mesmo passo antes de parar para a pessoa. */
 export const MAX_STEP_ATTEMPTS = 2;
 
@@ -161,13 +172,7 @@ export async function executeSteps(ctx: Context, job: Job): Promise<Outcome> {
 				return stopForHuman(ctx, job, `step ${step.id} touched denied files (${denied.join(', ')}); changes discarded`, { code: 'denied_files', step: step.id });
 			}
 			if (hitQuota(provider, result, usable)) {
-				const outside = step.files.length ? changed.filter((f) => !isAllowed(f, step.files)) : [];
-				if (outside.length) {
-					const saved = backupFiles(ctx, job, `outside-${step.id}`, outside);
-					await g.revertFiles(ctx.cwd, outside);
-					note(ctx, job, `step ${step.id}: reverted the changes outside the step (${outside.join(', ')})${saved.dir ? `; a copy is in ${saved.dir}/` : ''}`);
-					if (saved.skipped.length) note(ctx, job, `discarded without a copy: ${saved.skipped.join(', ')}`);
-				}
+				await revertOutside(ctx, job, step, changed);
 				if ((await g.changedFiles(ctx.cwd)).length) {
 					handoff = { from: provider.id, results: allResults() };
 					note(ctx, job, `step ${step.id}: keeping partial edits for the next model`);
@@ -195,21 +200,16 @@ export async function executeSteps(ctx: Context, job: Job): Promise<Outcome> {
 			else {
 				// Arquivo fora do passo volta ao que era (com cópia), e o resto do trabalho segue: descartar tudo e
 				// refazer o passo daria, na melhor hipótese, o mesmo resultado pelo dobro da cota.
-				const outside = step.files.length ? changed.filter((f) => !isAllowed(f, step.files)) : [];
-				if (outside.length) {
-					const saved = backupFiles(ctx, job, `outside-${step.id}`, outside);
-					await g.revertFiles(ctx.cwd, outside);
-					note(ctx, job, `step ${step.id}: reverted the changes outside the step (${outside.join(', ')})${saved.dir ? `; a copy is in ${saved.dir}/` : ''}`);
-					if (saved.skipped.length) note(ctx, job, `discarded without a copy: ${saved.skipped.slice(0, 20).join(', ')}${saved.skipped.length > 20 ? ', …' : ''}`);
-					changed = await g.changedFiles(ctx.cwd);
-				}
+				const outside = await revertOutside(ctx, job, step, changed);
+				if (outside.length) changed = await g.changedFiles(ctx.cwd);
 				if (!changed.length) failure = { code: 'outside_files', text: `changed only files outside the step: ${outside.join(', ')}` };
 				else {
 					const check = await shortCheck(ctx);
 					if (check) failure = { code: 'check_failed', text: check };
 					else {
-						const extra = (await g.changedFiles(ctx.cwd)).filter((f) => !changed.includes(f));
-						if (!(await g.changedFiles(ctx.cwd)).length) {
+						const after = await g.changedFiles(ctx.cwd);
+						const extra = after.filter((f) => !changed.includes(f));
+						if (!after.length) {
 							// A checagem (um formatador) desfez o que o worker mudou: nada a commitar.
 							failure = { code: 'no_change', text: 'worker changed no files (the short check undid the change)' };
 						} else if (extra.length) {

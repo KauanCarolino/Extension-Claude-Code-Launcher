@@ -2,7 +2,7 @@
 
 The project follows [Semantic Versioning](https://semver.org/) from 1.0.0 on. [Versão em português](https://github.com/KauanCarolino/Extension-Claude-Code-Launcher/blob/main/CHANGELOG.pt-BR.md).
 
-## 1.5.0 — Unreleased
+## 1.5.0 — 2026-12-14
 
 ### Added
 
@@ -35,6 +35,10 @@ The project follows [Semantic Versioning](https://semver.org/) from 1.0.0 on. [V
 - **Orchestrator: resume when the quota comes back, in every folder.** With several folders in the workspace, a job paused by quota is resumed on its own in any of them, not only in the folder chosen in the tab.
 - **Orchestrator: a lock that cannot be removed is reported.** When the CLI could not delete its own lock file at the end, it said nothing, and the next command called the job or the repository busy. Now it prints a warning with the file to delete, and the "could not take the lock" error says why.
 - **Orchestrator tab: less disk work while a job runs.** The tab redraws on every line of the live log, and each redraw read `.orquestra/project.json` and looked for the git repository of every workspace folder, synchronously. Now the file is read only when it changed, without blocking, and the folders are looked up again only when the workspace changes or the tab is refreshed.
+- **Review: large files can be accepted.** A file over 512 KB that Claude created or changed stayed blocked in the review, and **Accept** and **Accept All** failed, because there was no copy of the before and after. Accepting does not touch the file, so it now works. **Reject** stays blocked, since without the copy there is no way to confirm what would be restored.
+- **Capture: wider exclusions that ignore letter case.** `SECRET.PEM` or `.ENV` now fall under the same exclusions as `secret.pem` and `.env`, as Windows and macOS disks already treat them, both for the copied content and for the stored request and explanation. The default `**/credentials.json` became `**/*credential*`, which also catches names like `gcp-credentials.json`. If you changed `claudeCodeLauncher.historyExcludedPatterns`, your list still applies.
+- **Capture: unknown content no longer becomes an empty file.** A file that could not be read at the start of the turn shows as unknown content, not as an existing file with no text. Unreadable files and names the log does not accept mark the turn as incomplete instead of dropping out of the list.
+- **Review: corrupt state is refused.** An unreadable or lost review state blocks the review instead of falling back to the old format and dropping decisions. A stored copy with the same name and different content is refused, never overwritten. On macOS and Linux, the swap of the state file reaches the disk before moving on, so a power loss does not bring the previous state back.
 
 ## 1.4.0 — 2026-12-03
 

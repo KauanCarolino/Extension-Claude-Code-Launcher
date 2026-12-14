@@ -1,4 +1,4 @@
-import { activeReview, commitReviewDecision, copyReview, planReviewDecision, ReviewContent, ReviewDecisionRequest, ReviewError, ReviewOperation, sameContent } from './review';
+import { activeReview, commitReviewDecision, copyReview, planAcceptWithoutSnapshot, planReviewDecision, ReviewContent, ReviewDecisionRequest, ReviewError, ReviewOperation, sameContent } from './review';
 import { ReviewStore } from './review-store';
 import type { ReviewState } from './review';
 import { blockedReviewResult, ReviewAction, ReviewItemResult, ReviewResultError, reviewResultReason } from './review-results';
@@ -93,6 +93,8 @@ async function executeDecisionUnlocked(store: ReviewStore, file: string, request
 		if (!store.writable) { throw new ReviewError(store.blockReason || 'readOnlyOwner'); }
 		if (await reconcileResource(store, file, adapter)) { return 'recovered' as const; }
 		const review = activeReview(store.get(), file); if (!review) { throw new ReviewError('missingReview'); }
+		const blind = planAcceptWithoutSnapshot(review, request);
+		if (blind) { await store.update((state) => commitReviewDecision(state, blind)); return 'committed' as const; }
 		const observed = await adapter.read(file);
 		const plan = planReviewDecision(review, observed, request);
 		if (!sameContent(plan.expected, plan.target)) { supported(plan.expected); supported(plan.target); }

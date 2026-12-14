@@ -2,7 +2,7 @@
 
 O projeto segue [Versionamento Semântico](https://semver.org/lang/pt-BR/) a partir da 1.0.0. [English version](https://github.com/KauanCarolino/Extension-Claude-Code-Launcher/blob/main/CHANGELOG.md).
 
-## 1.5.0 — Não publicada
+## 1.5.0 — 2026-12-14
 
 ### Adicionado
 
@@ -35,6 +35,10 @@ O projeto segue [Versionamento Semântico](https://semver.org/lang/pt-BR/) a par
 - **Orquestrador: retomar quando a cota volta, em todas as pastas.** Com várias pastas no workspace, uma tarefa pausada por cota é retomada sozinha em qualquer uma delas, não só na pasta escolhida na aba.
 - **Orquestrador: um lock que não sai é avisado.** Quando a CLI não conseguia apagar o próprio arquivo de lock no fim, ela não dizia nada, e o comando seguinte dizia que a tarefa ou o repositório estava ocupado. Agora ela avisa com o arquivo a apagar, e o erro "could not take the lock" diz o motivo.
 - **Aba Orquestrador: menos disco enquanto uma tarefa roda.** A aba redesenha a cada linha do log ao vivo, e cada redesenho lia o `.orquestra/project.json` e procurava o repositório git de cada pasta do workspace, de forma síncrona. Agora o arquivo só é lido quando mudou, sem bloquear, e as pastas só são procuradas de novo quando o workspace muda ou a aba é atualizada.
+- **Revisão: arquivos grandes podem ser aceitos.** Um arquivo acima de 512 KB que o Claude criou ou mudou ficava bloqueado na revisão, e **Aceitar** e **Aceitar todos** falhavam, porque não havia cópia do antes e do depois. Aceitar não mexe no arquivo, então agora funciona. **Recusar** continua bloqueado, já que sem a cópia não dá para confirmar o que seria restaurado.
+- **Captura: exclusões mais amplas e sem diferença de maiúsculas.** `SECRET.PEM` ou `.ENV` agora caem nas mesmas exclusões que `secret.pem` e `.env`, como já acontece nos discos do Windows e do macOS, tanto na cópia do conteúdo quanto no pedido e na explicação guardados. O padrão `**/credentials.json` virou `**/*credential*`, que também pega nomes como `gcp-credentials.json`. Se você mudou `claudeCodeLauncher.historyExcludedPatterns`, a sua lista continua valendo.
+- **Captura: conteúdo desconhecido não vira arquivo vazio.** Um arquivo que não pôde ser lido no início do turno aparece como conteúdo desconhecido, e não como arquivo existente sem texto. Arquivos ilegíveis e nomes que o registro não aceita marcam o turno como incompleto em vez de sumirem da lista.
+- **Revisão: estado corrompido é recusado.** Um estado de revisão ilegível ou perdido bloqueia a revisão em vez de cair no formato antigo e descartar decisões. Uma cópia guardada com o mesmo nome e outro conteúdo é recusada, nunca sobrescrita. No macOS e no Linux, a troca do arquivo de estado é gravada no disco antes de seguir, e uma queda de energia não traz o estado anterior de volta.
 
 ## 1.4.0 — 2026-12-03
 

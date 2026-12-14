@@ -125,10 +125,13 @@ test('capture-policy defaults match private-file exclusions and invalid versions
 	assert.equal(policy.maxStorageBytes, 128 * 1024 * 1024);
 	assert.equal(h.validateCapturePolicy(policy), true);
 	assert.equal(h.validateCapturePolicy({ ...policy, schemaVersion: 2 }), false);
-	for (const file of ['.env', 'nested/.env.local', 'nested/server.key', 'id_ed25519']) {
+	for (const file of ['.env', 'nested/.env.local', 'nested/server.key', 'id_ed25519', 'nested/SECRET.PEM', 'gcp-credentials.json']) {
 		assert.equal(h.matchesExcludedPath(file, policy.excludedPatterns), true);
 	}
 	assert.equal(h.matchesExcludedPath('src/ordinary.ts', policy.excludedPatterns), false);
+	// O hook não importa src/: as duas listas e o padrão do manifesto precisam continuar iguais.
+	assert.deepEqual(h.DEFAULT_EXCLUDED_PATTERNS, require('../hooks/record-change.js').DEFAULT_POLICY.excludedPatterns);
+	assert.deepEqual(h.DEFAULT_EXCLUDED_PATTERNS, require('../package.json').contributes.configuration.properties['claudeCodeLauncher.historyExcludedPatterns'].default);
 	assert.equal(h.validateCapturePolicy({ ...policy, excludedPatterns: ['../outside'] }), false);
 });
 

@@ -147,5 +147,5 @@ export function projectReview(review: SharedReview | undefined, observed?: Revie
 	}
 	return { revision: review.revision, phase, blockedReason: phase === 'blocked' ? t(reasonText[reviewResultReason({ code: reason })] || m('A revisão está bloqueada; confira o contexto e os dados de recuperação.')) : null,
 		acceptedParts: review.accepted, rejectedParts: review.rejected, pendingParts,
-		canAcceptCurrent: phase === 'blocked' && reason === 'externalChange' && review.base.kind !== 'unavailable' && review.expected.kind !== 'unavailable' && observed?.kind !== 'unavailable' };
+		canAcceptCurrent: phase === 'blocked' && reason === 'unknownSnapshot' || phase === 'blocked' && reason === 'externalChange' && review.base.kind !== 'unavailable' && review.expected.kind !== 'unavailable' && observed?.kind !== 'unavailable' };
 }

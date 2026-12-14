@@ -37,7 +37,7 @@ export function evaluateMetadataPolicy(context: MetadataPolicyContext): Metadata
 	if (!relative || relative === '..' || relative.startsWith('..' + paths.sep) || paths.isAbsolute(relative)) {
 		return { allowed: false, reason: 'resourceOutsideScope' };
 	}
-	// Reuse capture's policy matcher; do not reinterpret glob syntax or fold directory/file case.
+	// Reuse capture's policy matcher; do not reinterpret glob syntax.
 	if (matchesExcludedPath(relative, context.policy.excludedPatterns)) { return { allowed: false, reason: 'excludedByPolicy' }; }
 	const policy = context.policy;
 	return { allowed: true, permit: Object.freeze({ generation: policy.generation,
