@@ -11,6 +11,8 @@ import { loadQuotaFixtures, matchesQuotaFixtures } from './quota';
 /** Versões principais cujas flags este adapter conhece. Outra versão recusa com mensagem clara. */
 export const SUPPORTED_MAJORS: readonly number[] = [2];
 export const PROBE_FLAG = '--zzz-orquestra-probe';
+/** Primeira versão com `--permission-prompts`. Abaixo dela, a pessoa só precisa rodar `claude update`. */
+export const MIN_VERSION: readonly [number, number, number] = [2, 1, 259];
 
 const READ_TOOLS = 'Read,Glob,Grep';
 const EDIT_TOOLS = 'Read,Edit,Write,Glob,Grep';
@@ -119,9 +121,14 @@ export function probeArgs(mode = 'acceptEdits'): string[] {
 	];
 }
 
-export function parseVersion(text: string): { major: number; label: string } | undefined {
+export function parseVersion(text: string): { major: number; parts: [number, number, number]; label: string } | undefined {
 	const m = /(\d+)\.(\d+)\.(\d+)/.exec(text);
-	return m ? { major: Number(m[1]), label: m[0] } : undefined;
+	return m ? { major: Number(m[1]), parts: [Number(m[1]), Number(m[2]), Number(m[3])], label: m[0] } : undefined;
+}
+
+function olderThan(a: readonly number[], b: readonly number[]): boolean {
+	const i = a.findIndex((n, k) => n !== b[k]);
+	return i >= 0 && a[i] < b[i];
 }
 
 function firstLine(text: string): string {
@@ -271,6 +278,9 @@ export class ClaudeProvider implements Provider {
 				ok: false,
 				reason: `claude ${version.label} is a version this adapter does not know (it supports ${SUPPORTED_MAJORS.map((m) => `${m}.x`).join(', ')}); update the orchestrator, or set ORQUESTRA_CLAUDE_ANY_VERSION=1 at your own risk`,
 			};
+		}
+		if (olderThan(version.parts, MIN_VERSION)) {
+			return { ok: false, reason: `claude ${version.label} is too old (needs ${MIN_VERSION.join('.')} or newer): run \`claude update\` in a terminal, then check again` };
 		}
 		// Duas sondas: o modo do worker (acceptEdits) e o do planner (dontAsk).
 		for (const mode of ['acceptEdits', 'dontAsk']) {

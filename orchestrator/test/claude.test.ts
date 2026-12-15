@@ -72,6 +72,11 @@ test('claude availability: reads the version, probes the flags, refuses what it 
 	assert.match(future.reason ?? '', /claude 3\.0\.0 is a version this adapter does not know/);
 	assert.equal((await mk({ FAKE_CLAUDE_VERSION: '3.0.0 (Claude Code)', ORQUESTRA_CLAUDE_ANY_VERSION: '1' }).available()).ok, true);
 
+	const old = await mk({ FAKE_CLAUDE_VERSION: '2.1.84 (Claude Code)', FAKE_CLAUDE_REJECT: '--permission-prompts' }).available();
+	assert.equal(old.ok, false);
+	assert.match(old.reason ?? '', /claude 2\.1\.84 is too old \(needs 2\.1\.259 or newer\): run `claude update`/);
+	assert.equal((await mk({ FAKE_CLAUDE_VERSION: '2.1.259 (Claude Code)' }).available()).ok, true);
+
 	const renamed = await mk({ FAKE_CLAUDE_REJECT: '--max-turns' }).available();
 	assert.equal(renamed.ok, false);
 	assert.match(renamed.reason ?? '', /rejected a flag the adapter uses: error: unknown option '--max-turns'/);
