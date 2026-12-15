@@ -74,7 +74,7 @@ test('claude availability: reads the version, probes the flags, refuses what it 
 
 	const old = await mk({ FAKE_CLAUDE_VERSION: '2.1.84 (Claude Code)', FAKE_CLAUDE_REJECT: '--permission-prompts' }).available();
 	assert.equal(old.ok, false);
-	assert.match(old.reason ?? '', /claude 2\.1\.84 is too old \(needs 2\.1\.259 or newer\): run `claude update`/);
+	assert.match(old.reason ?? '', /claude 2\.1\.84 at .+ is too old \(needs 2\.1\.259 or newer\): run `claude update`/);
 	assert.equal((await mk({ FAKE_CLAUDE_VERSION: '2.1.259 (Claude Code)' }).available()).ok, true);
 
 	const renamed = await mk({ FAKE_CLAUDE_REJECT: '--max-turns' }).available();

@@ -121,9 +121,9 @@ export function probeArgs(mode = 'acceptEdits'): string[] {
 	];
 }
 
-export function parseVersion(text: string): { major: number; parts: [number, number, number]; label: string } | undefined {
+export function parseVersion(text: string): { parts: [number, number, number]; label: string } | undefined {
 	const m = /(\d+)\.(\d+)\.(\d+)/.exec(text);
-	return m ? { major: Number(m[1]), parts: [Number(m[1]), Number(m[2]), Number(m[3])], label: m[0] } : undefined;
+	return m ? { parts: [Number(m[1]), Number(m[2]), Number(m[3])], label: m[0] } : undefined;
 }
 
 function olderThan(a: readonly number[], b: readonly number[]): boolean {
@@ -273,14 +273,14 @@ export class ClaudeProvider implements Provider {
 		if (v.spawnError || !version) {
 			return { ok: false, reason: `could not read the claude version from ${bin}: ${v.spawnError ?? firstLine(v.stdout + v.stderr)}` };
 		}
-		if (!SUPPORTED_MAJORS.includes(version.major) && this.env.ORQUESTRA_CLAUDE_ANY_VERSION !== '1') {
+		if (!SUPPORTED_MAJORS.includes(version.parts[0]) && this.env.ORQUESTRA_CLAUDE_ANY_VERSION !== '1') {
 			return {
 				ok: false,
 				reason: `claude ${version.label} is a version this adapter does not know (it supports ${SUPPORTED_MAJORS.map((m) => `${m}.x`).join(', ')}); update the orchestrator, or set ORQUESTRA_CLAUDE_ANY_VERSION=1 at your own risk`,
 			};
 		}
 		if (olderThan(version.parts, MIN_VERSION)) {
-			return { ok: false, reason: `claude ${version.label} is too old (needs ${MIN_VERSION.join('.')} or newer): run \`claude update\` in a terminal, then check again` };
+			return { ok: false, reason: `claude ${version.label} at ${bin} is too old (needs ${MIN_VERSION.join('.')} or newer): run \`claude update\` in a terminal, then check again` };
 		}
 		// Duas sondas: o modo do worker (acceptEdits) e o do planner (dontAsk).
 		for (const mode of ['acceptEdits', 'dontAsk']) {
