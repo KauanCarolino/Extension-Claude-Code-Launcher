@@ -118,7 +118,7 @@ export const CAPTURE_MAINTENANCE_FILE = 'capture-maintenance.lock';
 export const MAX_SNAPSHOT_BYTES = 512 * 1024;
 export const DEFAULT_EXCLUDED_PATTERNS = [
 	'**/.env', '**/.env.*', '**/*.pem', '**/*.key', '**/*.p12', '**/*.pfx',
-	'**/id_rsa', '**/id_ed25519', '**/credentials.json',
+	'**/id_rsa', '**/id_ed25519', '**/*credential*',
 ];
 export interface CapturePolicy {
 	schemaVersion: 1;
@@ -179,7 +179,8 @@ export function matchesExcludedPath(relative: string, patterns: readonly string[
 				expression += char.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 			}
 		}
-		return new RegExp(`^${expression}$`).test(normalized);
+		// Sem diferença de maiúsculas, como o hook: discos do Windows e do macOS tratam SECRET.PEM e secret.pem como o mesmo arquivo.
+		return new RegExp(`^${expression}$`, 'i').test(normalized);
 	});
 }
 
@@ -488,15 +489,22 @@ export function validateSavedMeta(value: unknown): Record<string, { reason: stri
 	return result;
 }
 
-export interface HistoryMessage { command: string; id?: string; key?: string; request?: string; revision?: number }
+export interface HistoryMessage { command: string; id?: string; key?: string; request?: string; revision?: number; text?: string }
 const CHANGES_COMMANDS = new Set([
 	'ready', 'refresh', 'toggleChatFilter', 'enable', 'disable', 'clear', 'purge', 'openPanel', 'compare', 'showInCode', 'openFile',
 	'acceptAll', 'rejectAll', 'acceptFile', 'rejectFile', 'rejectRequest', 'undoReject',
 	'release', 'recover', 'releaseWriter', 'recoverWriter', 'clearAllReviewData', 'openScm', 'newChat', 'openWalkthrough', 'acceptRequest', 'copySummary',
 ]);
 const CATALOG_ACTIONS = ['refresh', 'open', 'reveal', 'toggle', 'delete', 'create'];
+/** Aba do orquestrador: cada ação vira um processo da CLI `orquestra` (orchestra-view.ts). */
+export const ORCHESTRA_COMMANDS = ['refresh', 'folder', 'plan', 'replan', 'confirm', 'resume', 'discard', 'skip', 'switch', 'pr', 'drop',
+	'archive', 'stop', 'openPr', 'details', 'log', 'chat', 'createProject', 'saveProject', 'settings',
+	'attach', 'detach', 'openWorktree', 'diff'].map((action) => `orchestra.${action}`);
 const HOME_COMMANDS = new Set(['ready', 'install', 'newTab', 'newSidebar', 'openSidebar', 'refresh', 'openSession', 'focusTab', 'closeTab', 'showPanel',
-	...['skills', 'rules', 'agents', 'mcp', 'permissions', 'hooks'].flatMap((kind) => CATALOG_ACTIONS.map((action) => `${kind}.${action}`))]);
+	...['skills', 'plugins', 'rules', 'agents', 'mcp', 'permissions', 'hooks'].flatMap((kind) => CATALOG_ACTIONS.map((action) => `${kind}.${action}`)),
+	'settings.refresh', 'settings.set', 'settings.open', 'settings.clearCache', ...ORCHESTRA_COMMANDS]);
+/** Pedido digitado na aba do orquestrador: aceita quebra de linha e tab, nenhum outro controle. */
+const MAX_TEXT = 8000;
 export function validateMessage(value: unknown, surface: 'changes' | 'home' = 'changes'): HistoryMessage | undefined {
 	if (!object(value) || typeof value.command !== 'string'
 		|| !(surface === 'changes' ? CHANGES_COMMANDS : HOME_COMMANDS).has(value.command)) { return undefined; }
@@ -504,6 +512,8 @@ export function validateMessage(value: unknown, surface: 'changes' | 'home' = 'c
 		if (value[field] !== undefined && !limitedString(value[field], field === 'key' ? 8192 : 256)) { return undefined; }
 	}
 	if (value.revision !== undefined && (!Number.isSafeInteger(value.revision) || (value.revision as number) < 0)) { return undefined; }
+	if (value.text !== undefined && (surface !== 'home' || typeof value.text !== 'string' || value.text.length > MAX_TEXT
+		|| /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(value.text))) { return undefined; }
 	const required = new Map([
 		['compare', 'id'], ['showInCode', 'id'], ['openFile', 'id'], ['openSession', 'id'],
 		['acceptFile', 'key'], ['rejectFile', 'key'], ['focusTab', 'key'], ['closeTab', 'key'], ['rejectRequest', 'request'], ['acceptRequest', 'request'],
@@ -511,7 +521,7 @@ export function validateMessage(value: unknown, surface: 'changes' | 'home' = 'c
 	const field = required.get(value.command);
 	if (field && value[field] === undefined) { return undefined; }
 	return { command: value.command, id: value.id as string | undefined, key: value.key as string | undefined,
-		request: value.request as string | undefined, revision: value.revision as number | undefined };
+		request: value.request as string | undefined, revision: value.revision as number | undefined, text: value.text };
 }
 
 export function retentionCandidates(entries: readonly RawEntry[], days: number, now: number, isReviewed: (id: string) => boolean): string[] {

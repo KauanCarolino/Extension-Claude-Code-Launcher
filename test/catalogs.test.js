@@ -279,7 +279,7 @@ function withVscode(name, vscode) {
   return loaded.exports;
 }
 
-function controllerFixture(t, { project, projects, config, answers = {} }) {
+function controllerFixture(t, { project, projects, config, answers = {}, plugins }) {
   const previous = process.env.CLAUDE_CONFIG_DIR;
   process.env.CLAUDE_CONFIG_DIR = config;
   t.after(() => { if (previous === undefined) { delete process.env.CLAUDE_CONFIG_DIR; } else { process.env.CLAUDE_CONFIG_DIR = previous; } });
@@ -287,7 +287,7 @@ function controllerFixture(t, { project, projects, config, answers = {} }) {
   const Uri = { file: (fsPath) => ({ fsPath, scheme: 'file' }) };
   const event = () => ({ dispose() {} });
   const vscode = {
-    Uri,
+    Uri, ProgressLocation: { Notification: 15 }, extensions: { getExtension: () => undefined },
     Range: class { constructor(l, c) { this.start = { line: l, character: c }; } },
     RelativePattern: class { constructor(base, pattern) { this.base = base.fsPath; this.pattern = pattern; } },
     window: {
@@ -297,6 +297,7 @@ function controllerFixture(t, { project, projects, config, answers = {} }) {
       showInputBox: async (options) => answers.input?.shift()?.(options),
       showWorkspaceFolderPick: async () => answers.folder?.(),
       showQuickPick: async (items) => answers.pick?.(items),
+      withProgress: async (_options, task) => task(),
     },
     workspace: {
       workspaceFolders: projects ? projects.map((root, index) => ({ uri: Uri.file(root), name: path.basename(root), index }))
@@ -319,7 +320,7 @@ function controllerFixture(t, { project, projects, config, answers = {} }) {
   const filename = path.join(OUT, 'catalog-view.js'), module = { exports: {} };
   vm.runInNewContext(fs.readFileSync(filename, 'utf8'), {
     module, exports: module.exports, setTimeout, clearTimeout, process, Error,
-    require: (id) => id === 'vscode' ? vscode : id === './remote' ? withVscode('remote.js', vscode) : id.startsWith('.') ? require(path.join(OUT, id)) : require(id),
+    require: (id) => id === 'vscode' ? vscode : id === './remote' ? withVscode('remote.js', vscode) : id === './plugins' && plugins ? plugins : id.startsWith('.') ? require(path.join(OUT, id)) : require(id),
   }, { filename });
   const context = { subscriptions: [] };
   const catalogs = module.exports.registerCatalogs(context, (message) => posted.push(JSON.parse(JSON.stringify(message))));
@@ -555,4 +556,99 @@ test('a gravação condicional mantém a permissão do arquivo e o link simbóli
   try { fs.symlinkSync(real, link); } catch (error) { if (error.code === 'EPERM') { return t.skip('sem permissão para criar link simbólico'); } throw error; }
   await catalog.writeTextIfUnchanged(link, 'b', 'c');
   assert.equal(fs.lstatSync(link).isSymbolicLink(), true); assert.equal(fs.readFileSync(real, 'utf8'), 'c');
+});
+
+test('todo comando que as abas de catálogo enviam passa pelo filtro de mensagens da view', () => {
+  const { validateMessage } = require(path.join(OUT, 'history.js'));
+  const page = fs.readFileSync(path.resolve(__dirname, '../media/catalog.js'), 'utf8');
+  const kinds = [...page.matchAll(/^\t\t(\w+): \{\r?$/gm)].map((match) => match[1]);
+  const actions = new Set([...page.matchAll(/send\(kind \+ '\.(\w+)'/g)].map((match) => match[1]));
+  assert.ok(kinds.length >= 6 && actions.size >= 6, 'as abas e os comandos da página foram encontrados');
+  for (const kind of kinds) {
+    for (const action of actions) { assert.ok(validateMessage({ command: kind + '.' + action }, 'home'), kind + '.' + action + ' é descartado'); }
+  }
+});
+
+// ---- Plugins -------------------------------------------------------------------------
+
+const plugins = require(path.join(OUT, 'plugins.js'));
+
+test('a listagem de plugins separa escopos, ignora outros projetos e recusa ids que seriam opções', () => {
+  const here = path.resolve('/w/aqui');
+  const listed = plugins.parsePlugins(JSON.stringify([
+    { id: 'a@mk', version: '1.0.0', scope: 'user', enabled: true, installPath: '/c/a', errors: ['Hook load failed'] },
+    { id: 'a@mk', version: '1.0.0', scope: 'project', enabled: false, projectPath: here },
+    { id: 'b@mk', scope: 'local', enabled: true, projectPath: path.resolve('/w/outro') },
+    { id: 'sync@synced', version: 'unknown', scope: 'synced', enabled: true },
+    { id: 'cc@builtin', version: 'unknown', scope: 'user', enabled: true, displayName: 'Privacy', summary: 'Resumo' },
+    { id: 'novo@mk', scope: 'escopo-futuro', enabled: true },
+    { id: '--all@mk', scope: 'user', enabled: true }, null,
+  ]), here);
+  assert.deepEqual(listed.map((p) => [p.id, p.name, p.state, p.version]), [
+    ['user:a@mk', 'a', 'active', '1.0.0'], ['project:a@mk', 'a', 'disabled', '1.0.0'], ['claudeai:sync@synced', 'sync', 'active', ''],
+    ['builtin:cc@builtin', 'Privacy', 'active', ''], ['managed:novo@mk', 'novo', 'active', ''],
+  ]);
+  assert.equal(listed[0].note, 'Erro ao carregar: Hook load failed');
+  assert.throws(() => plugins.parsePlugins('erro'), /lista de plugins/);
+  assert.deepEqual(plugins.parseAvailable(JSON.stringify({ installed: [], available: [{ pluginId: 'b@mk', name: 'b', marketplaceName: 'mk' }, { pluginId: '-x@mk' }] })).map((p) => p.pluginId), ['b@mk']);
+  assert.equal(plugins.failureMessage('{"outcome":"failed","message":"motivo"}'), 'motivo');
+  assert.equal(plugins.failureMessage(''), undefined);
+});
+
+test('o claude vem da extensão oficial e, sem ela, só um executável do PATH serve', async (t) => {
+  const root = tempRoot(t), name = process.platform === 'win32' ? 'claude.exe' : 'claude';
+  const bundled = path.join(root, 'ext', 'resources', 'native-binary', name), onPath = path.join(root, 'bin', name);
+  write(path.join(root, 'bin', 'claude.cmd'), '');
+  assert.equal(await plugins.findClaude(path.join(root, 'ext'), { PATH: path.join(root, 'bin') }), undefined);
+  write(onPath, ''); fs.chmodSync(onPath, 0o755);
+  assert.equal((await plugins.findClaude(undefined, { PATH: path.dirname(onPath) })).toLowerCase(), onPath.toLowerCase());
+  write(bundled, '');
+  assert.equal(await plugins.findClaude(path.join(root, 'ext'), { PATH: path.dirname(onPath) }), bundled);
+});
+
+test('pela view, plugins são ativados, instalados e desinstalados pelo claude, no escopo e na pasta certos', async (t) => {
+  const roots = catalogRoots(t), installPath = path.join(roots.base, 'cache', 'a'), calls = [];
+  write(path.join(installPath, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'a', description: 'Plugin A' }));
+  const entries = (cwd) => [
+    { id: 'a@mk', version: '1.0.0', scope: 'user', enabled: cwd !== roots.project, installPath },
+    { id: 'b@mk', version: '2.0.0', scope: 'project', enabled: true, installPath, projectPath: roots.project },
+    { id: 's@synced', scope: 'synced', enabled: true, installPath }, { id: 'cc@builtin', scope: 'user', enabled: false },
+  ];
+  let answer, failure;
+  const fake = { ...plugins, findClaude: async () => path.join(roots.base, 'bin', 'claude'), runPluginCommand: async (_claude, args, cwd) => {
+    if (args[0] !== 'list') { calls.push([args.join(' '), cwd]); if (failure) { throw new Error(failure); } return '{}'; }
+    return JSON.stringify(args.includes('--available') ? { available: [{ pluginId: 'novo@mk', name: 'novo', marketplaceName: 'mk' }] } : entries(cwd));
+  } };
+  const c = controllerFixture(t, { ...roots, plugins: fake, answers: { warning: () => answer, pick: (items) => items[0] } });
+  await c.catalogs.handle('plugins.refresh');
+  const listed = c.last('plugins');
+  assert.deepEqual(listed.items.map((i) => [i.id, i.state, i.description, i.canToggle, i.canDelete, i.canOpen]), [
+    ['project:b@mk', 'active', 'Plugin A', true, true, true], ['user:a@mk', 'active', 'Plugin A', true, true, true],
+    ['claudeai:s@synced', 'active', 'Plugin A', false, false, true], ['builtin:cc@builtin', 'disabled', '', true, false, false],
+  ]);
+  assert.equal(listed.items[1].note, 'Desativado pelas configurações do projeto em: projeto.');
+  assert.equal(JSON.stringify(c.posted).includes(JSON.stringify(roots.base).slice(1, -1)), false, 'nenhum caminho absoluto chega à página');
+
+  const shared = path.join(roots.base, 'bin');
+  await c.catalogs.handle('plugins.toggle', 'user:a@mk');
+  await c.catalogs.handle('plugins.toggle', 'builtin:cc@builtin');
+  await c.catalogs.handle('plugins.toggle', 'claudeai:s@synced');
+  await c.catalogs.handle('plugins.toggle', 'user:inventado@mk');
+  await c.catalogs.handle('plugins.delete', 'builtin:cc@builtin');
+  await c.catalogs.handle('plugins.delete', 'project:b@mk');
+  answer = 'Desinstalar';
+  await c.catalogs.handle('plugins.delete', 'project:b@mk');
+  await c.catalogs.handle('plugins.create', undefined, 'local');
+  await c.catalogs.handle('plugins.create', undefined, 'managed');
+  await c.catalogs.handle('plugins.open', 'user:a@mk');
+  assert.deepEqual(calls, [
+    ['disable a@mk --scope user --json', shared], ['enable cc@builtin --scope user --json', shared],
+    ['uninstall b@mk --keep-data --scope project --json', roots.project], ['install novo@mk --scope local --json', roots.project],
+  ]);
+  assert.deepEqual(c.warnings, ['Desinstalar o plugin "b"?', 'Desinstalar o plugin "b"?']);
+  assert.equal(c.opened[0][0], path.join(installPath, '.claude-plugin', 'plugin.json'));
+  assert.deepEqual(c.errors, []);
+  failure = 'motivo do claude';
+  await c.catalogs.handle('plugins.toggle', 'user:a@mk');
+  assert.deepEqual(c.errors, ['Plugins: motivo do claude']);
 });

@@ -9,15 +9,34 @@
 	let filter = saved.filter || '';
 	let lastState = null;
 	let skillsState = null;
-	// Abas além de Conversas: Skills tem desenho próprio (skills.js); as outras usam catalog.js.
+	let orchestraState = null;
+	let settingsState = null;
+	/** Um acento está sendo composto numa caixa de texto: o desenho da aba do orquestrador espera. */
+	let composing = false;
+	let pendingRender = false;
+	// Rascunhos da aba do orquestrador: a view é recriada quando some, e o texto digitado não pode ir junto.
+	let orchestraMemo = saved.orchestra && typeof saved.orchestra === 'object' ? saved.orchestra : {};
+	const orchestraStore = {
+		get: (key) => orchestraMemo[key],
+		set: (key, value) => {
+			const next = Object.assign({}, orchestraMemo);
+			if (value === undefined || value === '') { delete next[key]; } else { next[key] = value; }
+			orchestraMemo = next;
+			save();
+		},
+	};
+	// Abas além de Conversas: Skills, Orquestrador e Configurações têm desenho próprio; as outras usam catalog.js.
 	const TABS = [
 		['chats', 'comment', t('Conversas')],
 		['skills', 'sparkle', t('Skills')],
+		['plugins', 'extensions', t('Plugins')],
 		['rules', 'law', t('Regras')],
 		['agents', 'hubot', t('Agentes')],
 		['mcp', 'plug', t('MCP')],
 		['permissions', 'shield', t('Permissões')],
 		['hooks', 'zap', t('Hooks')],
+		['orchestra', 'rocket', t('Orquestrador')],
+		['settings', 'settings-gear', t('Configurações')],
 	];
 	const catalogStates = {};
 	let tab = TABS.some(([id]) => id === saved.tab) ? saved.tab : 'chats';
@@ -31,6 +50,15 @@
 		} else if (data.type === 'skills') {
 			skillsState = data;
 			if (tab === 'skills') { renderPanelTab(); }
+		} else if (data.type === 'orchestra') {
+			orchestraState = data;
+			// Só o log mudou: troca no lugar. Com um acento sendo composto, o desenho espera o fim da composição.
+			if (tab === 'orchestra' && !window.patchOrchestra(root, data)) {
+				if (composing) { pendingRender = true; } else { renderPanelTab(); }
+			}
+		} else if (data.type === 'settings') {
+			settingsState = data;
+			if (tab === 'settings') { renderPanelTab(); }
 		} else if (data.type === 'catalog') {
 			catalogStates[data.kind] = data;
 			if (tab === data.kind) { renderPanelTab(); }
@@ -39,6 +67,13 @@
 			setTab(data.tab, true);
 		}
 	});
+	// Acento composto (tecla morta, IME): redesenhar no meio apaga o que está sendo composto.
+	root.addEventListener('compositionstart', () => { composing = true; });
+	root.addEventListener('compositionend', () => {
+		composing = false;
+		if (pendingRender) { pendingRender = false; if (tab === 'orchestra') { renderPanelTab(); } }
+	});
+
 	vscode.postMessage({ command: 'ready' });
 	// Alinha o painel de Mudanças (visível só na aba de conversas) com a aba restaurada.
 	send('showPanel', { key: tab });
@@ -86,7 +121,7 @@
 	}
 
 	function save() {
-		vscode.setState({ filter, tab });
+		vscode.setState({ filter, tab, orchestra: orchestraMemo });
 	}
 
 	// ---- Helpers ---------------------------------------------------------------------
@@ -156,9 +191,17 @@
 
 	function renderPanelTab() {
 		const focus = captureFocus();
+		// A aba do orquestrador redesenha a cada linha de log, e a de configurações a cada opção: a rolagem não pode voltar ao topo.
+		const scroll = window.scrollY;
 		root.replaceChildren(renderTabs());
 		if (tab === 'skills') {
 			window.renderSkills(root, skillsState, send);
+		} else if (tab === 'orchestra') {
+			window.renderOrchestra(root, orchestraState, send, orchestraStore);
+			window.scrollTo(0, scroll);
+		} else if (tab === 'settings') {
+			window.renderSettings(root, settingsState, send);
+			window.scrollTo(0, scroll);
 		} else {
 			window.renderCatalog(root, tab, catalogStates[tab] || null, send);
 		}

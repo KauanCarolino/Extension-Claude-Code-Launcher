@@ -393,11 +393,10 @@ body.vscode-high-contrast-light .btn-primary {
 	}
 }
 
-/* ---- Barra de abas do painel (Conversas, Skills, Regras, Agentes, MCP) ---------- */
+/* ---- Barra de abas do painel (Conversas, Skills, Plugins, Regras, Agentes, MCP) ---------- */
 
 .tabbar {
 	display: flex;
-	gap: var(--space-1);
 	margin: calc(var(--space-2) * -1) calc(var(--space-2) * -1) var(--space-3);
 	padding: 0 var(--space-2);
 	border-bottom: 1px solid var(--border-subtle);
@@ -408,8 +407,8 @@ body.vscode-high-contrast-light .btn-primary {
 	display: inline-flex;
 	align-items: center;
 	gap: 6px;
-	/* Sete abas precisam caber na barra lateral estreita: as inativas são só o ícone. */
-	padding: 8px 6px 7px;
+	/* Dez abas precisam caber na barra lateral estreita: as inativas são só o ícone. */
+	padding: 8px 4px 7px;
 	border: 0;
 	border-bottom: 2px solid transparent;
 	background: transparent;
@@ -420,7 +419,7 @@ body.vscode-high-contrast-light .btn-primary {
 	flex: none;
 }
 
-/* Com cinco abas na lateral estreita, só o nome da aba ativa encolhe. */
+/* Com tantas abas na lateral estreita, só o nome da aba ativa encolhe. */
 .tabbar-tab.active {
 	flex: 0 1 auto;
 	min-width: 0;

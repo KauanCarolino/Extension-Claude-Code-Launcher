@@ -298,12 +298,13 @@ test('controller disposal at editor boundaries distinguishes cancellation before
   });
 });
 
-test('accepting everything records the good files together and explains the one it cannot decide', async t => {
+test('accepting everything records the good files together and accepts a file too large to snapshot without touching it', async t => {
   const f = fixture(t), items = ['a', 'b', 'c'].map(id => captured(f, id, id + '.txt'));
   items[1].before = { exists: true, text: null, large: true };
   const store = await seed(f, items);
+  await assert.rejects(f.controller.executeReviewDecision(items[1].file, { action: 'reject' }), error => error.result.reason === 'unknownSnapshot');
   const results = await f.controller.accept(items.map(item => [item]));
-  assert.deepEqual(results.map(result => [path.basename(result.file), result.outcome === 'complete']), [['a.txt', true], ['c.txt', true], ['b.txt', false]]);
-  assert.equal(results[2].reason, 'unknownSnapshot');
-  assert.equal(store.get().statuses.a, 'accepted'); assert.equal(store.get().statuses.c, 'accepted'); assert.equal(store.get().statuses.b, undefined);
+  assert.deepEqual(results.map(result => [path.basename(result.file), result.outcome === 'complete']), [['a.txt', true], ['c.txt', true], ['b.txt', true]]);
+  assert.equal(results[2].content, 'unchanged'); assert.equal(fs.readFileSync(items[1].file, 'utf8'), 'after');
+  assert.equal(store.get().statuses.a, 'accepted'); assert.equal(store.get().statuses.c, 'accepted'); assert.equal(store.get().statuses.b, 'accepted');
 });

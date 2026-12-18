@@ -9,7 +9,8 @@ const { ReviewStore } = require('../out/review-store.js');
 const { ingestEntries, activeReview, planReviewDecision, commitReviewDecision } = require('../out/review.js');
 const { groupsOf, diffLines, groupSignature } = require('../out/diff.js');
 async function fixture(t) {
-	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'launcher-review-store-'));
+	// No macOS o tmpdir passa por link simbólico (/var -> /private/var), que writeOwnedFile recusa.
+	const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'launcher-review-store-')));
 	t.after(() => fs.rmSync(root, { recursive: true, force: true }));
 	return root;
 }
@@ -234,14 +235,61 @@ test('blob collection removes only old copies that no canonical, previous or bac
 	assert.equal(activeReview(reopened.get(), e.file).expected.text, 'fourth expected');
 });
 
+test('owned writes: swap atomically, refuse concurrent or doubtful content, and leave no temporary behind', async t => {
+	const { writeOwnedFile } = require('../out/owned-file.js');
+	const root = await fixture(t), store = await ReviewStore.open(root); t.after(() => store.close());
+	const file = path.join(root, 'owned.json'), none = () => false, temps = () => fs.readdirSync(root).filter(name => name.endsWith('.tmp'));
+	// Ausente com expected undefined: cria; substitui conteúdo conferido e não deixa temporário.
+	await writeOwnedFile(store, file, 'one', undefined, { cancelled: none });
+	await writeOwnedFile(store, file, 'two', 'one', { cancelled: none });
+	assert.equal(fs.readFileSync(file, 'utf8'), 'two'); assert.deepEqual(temps(), []);
+	// Conteúdo diferente do esperado: recusa e não toca no arquivo.
+	await assert.rejects(writeOwnedFile(store, file, 'three', 'stale', { cancelled: none }), /stateChanged/);
+	assert.equal(fs.readFileSync(file, 'utf8'), 'two');
+	// Mudança concorrente depois da última leitura, antes da troca: recusa, mantém o conteúdo concorrente, sem temporário.
+	let calls = 0;
+	await assert.rejects(writeOwnedFile(store, file, 'four', 'two', { cancelled: none, assertPermits: async () => { if (++calls === 1) { return; } fs.writeFileSync(file, 'concurrent'); } }), /stateChanged/);
+	assert.equal(fs.readFileSync(file, 'utf8'), 'concurrent'); assert.deepEqual(temps(), []);
+	// Ausente de leitura duvidosa (é um diretório): nunca sobrescreve.
+	const dir = path.join(root, 'is-a-dir'); fs.mkdirSync(dir);
+	await assert.rejects(writeOwnedFile(store, dir, 'x', undefined, { cancelled: none }), /stateChanged/);
+	assert.equal(fs.statSync(dir).isDirectory(), true); assert.deepEqual(temps(), []);
+	// Cancelado antes do efeito: nada é gravado.
+	await assert.rejects(writeOwnedFile(store, file, 'five', 'concurrent', { cancelled: () => true }), /cancelledBeforeEffect|unsafeOrReadOnlyStorage/);
+	assert.equal(fs.readFileSync(file, 'utf8'), 'concurrent');
+});
+
 test('blob collection is cancelled, deleting nothing, when a reference source cannot be read', async t => {
-	if (process.platform === 'win32') { t.skip('symlink creation needs privileges on Windows'); return; }
 	const root = await fixture(t), store = await ReviewStore.open(root); t.after(() => store.close());
 	await store.update(s => ingestEntries(s, [entry(root, 'a', 'before', 'after')]));
 	const blobs = path.join(store.directory, 'review-blobs/v1'), orphan = path.join(blobs, 'f'.repeat(64) + '.txt');
 	fs.writeFileSync(orphan, 'orphan'); const time = new Date(Date.now() - 3600000); fs.utimesSync(orphan, time, time);
 	const backups = path.join(store.directory, 'review-migration-backups'); fs.mkdirSync(backups, { recursive: true });
-	fs.symlinkSync(root, path.join(backups, 'linked'));
+	// A junction needs no privilege on Windows, and Node reads it as a link.
+	fs.symlinkSync(root, path.join(backups, 'linked'), process.platform === 'win32' ? 'junction' : 'dir');
 	await assert.rejects(store.collectUnreferencedBlobs(), /unsupportedStore/);
 	assert.equal(fs.existsSync(orphan), true);
+});
+
+test('corrupt canonical state is refused, and a lost canonical file never falls back to legacy status', async t => {
+	const root = await fixture(t), store = await ReviewStore.open(root);
+	await store.update(s => { s.statuses.a = 'accepted'; }); await store.update(s => { s.statuses.b = 'accepted'; }); await store.close();
+	const canonical = path.join(store.directory, 'review-state.v1.json'), original = fs.readFileSync(canonical, 'utf8');
+	fs.writeFileSync(canonical, 'null');
+	await assert.rejects(ReviewStore.open(root), /invalidReviewState/);
+	fs.writeFileSync(canonical, '{not json');
+	await assert.rejects(ReviewStore.open(root), /invalidReviewState/);
+	fs.writeFileSync(canonical, original); fs.unlinkSync(canonical);
+	await assert.rejects(ReviewStore.open(root), /invalidReviewState/);
+	assert.equal(fs.existsSync(canonical), false);
+});
+
+test('a snapshot copy whose name matches but whose bytes differ is refused on write, never overwritten', async t => {
+	const root = await fixture(t), store = await ReviewStore.open(root); t.after(() => store.close());
+	const e = entry(root, 'a', 'before', 'after'); await store.update(s => ingestEntries(s, [e]));
+	const raw = JSON.parse(fs.readFileSync(path.join(store.directory, 'review-state.v1.json'), 'utf8'));
+	const blob = path.join(store.directory, 'review-blobs/v1', raw.reviews[e.file][0].base.contentRef.digest + '.txt');
+	fs.writeFileSync(blob, 'tampered');
+	await assert.rejects(store.update(s => { s.statuses.x = 'accepted'; }), /invalidSnapshot/);
+	assert.equal(fs.readFileSync(blob, 'utf8'), 'tampered'); assert.equal(store.get().statuses.x, undefined);
 });

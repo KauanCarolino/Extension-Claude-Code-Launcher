@@ -20,7 +20,7 @@ test('review projection retains partial decisions and explains barriers without 
   assert.equal(human.phase, 'blocked'); assert.match(human.blockedReason, /mudou/); assert.equal(human.canAcceptCurrent, true);
   assert.equal(f.current().phase, 'pending', 'presentation must not mutate the canonical model');
   const unavailable = projectReview({ ...f.current(), phase: 'blocked', blockReason: 'unknownSnapshot', base: { kind: 'unavailable', reason: 'PRIVATE' } });
-  assert.equal(unavailable.pendingParts, null); assert.equal(unavailable.canAcceptCurrent, false);
+  assert.equal(unavailable.pendingParts, null); assert.equal(unavailable.canAcceptCurrent, true);
   assert.equal(JSON.stringify(unavailable).includes('PRIVATE'), false); assert.equal(projectReview(undefined).pendingParts, null);
 });
 test('item messages distinguish saved content, buffer-only application, unknown effect and recovered prior work', () => {
@@ -52,6 +52,8 @@ test('unknown reasons stay redacted and blocked guards retain explicit cancellat
   const unknown = blockedReviewResult('/fixture', ['id'], 'accept', new Error('PRIVATE-error'));
   assert.equal(unknown.reason, 'operationFailed'); assert.equal(formatReviewItemResult(unknown).includes('PRIVATE'), false);
   assert.equal(blockedReviewResult('/fixture', [], 'reject', 'cancelledBeforeEffect').cancellation, 'beforeEffect');
+  const afterEffect = blockedReviewResult('/fixture', [], 'reject', 'cancelledAfterEffect');
+  assert.equal(afterEffect.cancellation, 'afterEffect'); assert.match(formatReviewItemResult({ ...afterEffect, content: 'persisted' }), /cancelada após a aplicação/);
   assert.equal(blockedReviewResult('/fixture', [], 'reject', { code: 'anotherWriter' }).nextAction, 'recoverWriter');
 });
 test('interrupted purge has a redacted explicit recovery action without suggesting a decision retry or manual marker removal', () => {

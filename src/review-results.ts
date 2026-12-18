@@ -43,7 +43,7 @@ const ownerReasons = new Set<ReviewResultReason>(['readOnlyOwner', 'anotherWrite
 export function blockedReviewResult(file: string, ids: readonly string[], action: ReviewAction, error: unknown): ReviewItemResult {
 	const reason = reviewResultReason(error);
 	return { file, ids: [...ids], operationId: null, action, outcome: 'blocked', content: 'unchanged', decision: 'notPersisted',
-		conflict: conflictReasons.has(reason), cancellation: reason === 'cancelledBeforeEffect' ? 'beforeEffect' : 'none', reason,
+		conflict: conflictReasons.has(reason), cancellation: reason === 'cancelledBeforeEffect' ? 'beforeEffect' : reason === 'cancelledAfterEffect' ? 'afterEffect' : 'none', reason,
 		nextAction: reason === 'purgeNeedsRecovery' ? 'reconcile' : ownerReasons.has(reason) ? 'recoverWriter' : ['unknownSnapshot', 'externalChange', 'staleRevision', 'dirtyDocument', 'ambiguousContext',
 			'unsupportedNotebook', 'unsupportedResource', 'unsupportedEncoding', 'resourceOutsideScope'].includes(reason) ? 'compare' : 'retry' };
 }
@@ -147,5 +147,5 @@ export function projectReview(review: SharedReview | undefined, observed?: Revie
 	}
 	return { revision: review.revision, phase, blockedReason: phase === 'blocked' ? t(reasonText[reviewResultReason({ code: reason })] || m('A revisão está bloqueada; confira o contexto e os dados de recuperação.')) : null,
 		acceptedParts: review.accepted, rejectedParts: review.rejected, pendingParts,
-		canAcceptCurrent: phase === 'blocked' && reason === 'externalChange' && review.base.kind !== 'unavailable' && review.expected.kind !== 'unavailable' && observed?.kind !== 'unavailable' };
+		canAcceptCurrent: phase === 'blocked' && reason === 'unknownSnapshot' || phase === 'blocked' && reason === 'externalChange' && review.base.kind !== 'unavailable' && review.expected.kind !== 'unavailable' && observed?.kind !== 'unavailable' };
 }

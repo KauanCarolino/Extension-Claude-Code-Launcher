@@ -191,7 +191,8 @@ export class ReviewStore {
 	}
 	private empty(statuses: Record<string, ReviewResolution>): ReviewState {
 		const legacy = this.readOptional(this.file('status.json'));
-		const parsed = legacy === null ? statuses : JSON.parse(legacy);
+		let parsed;
+		try { parsed = legacy === null ? statuses : JSON.parse(legacy); } catch { throw new ReviewError('invalidLegacyStatus'); }
 		if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) { throw new ReviewError('invalidLegacyStatus'); }
 		const admitted: Record<string, ReviewResolution> = {};
 		for (const [id, status] of Object.entries(parsed)) {
@@ -204,8 +205,14 @@ export class ReviewStore {
 	}
 	private readState(legacyStatus: Record<string, ReviewResolution> = {}): void {
 		const text = this.readOptional(this.file('review-state.v1.json'));
-		if (text === null) { this.state = this.empty(legacyStatus); return; }
-		const raw = JSON.parse(text);
+		if (text === null) {
+			// A previous generation exists only after a canonical state was written: its absence means loss, and importing legacy status would drop decisions.
+			if (this.readOptional(this.file('review-state.v1.json.prev')) !== null) { throw new ReviewError('invalidReviewState'); }
+			this.state = this.empty(legacyStatus); return;
+		}
+		let raw;
+		try { raw = JSON.parse(text); } catch { throw new ReviewError('invalidReviewState'); }
+		if (!raw || typeof raw !== 'object' || Array.isArray(raw)) { throw new ReviewError('invalidReviewState'); }
 		if (raw.schemaVersion !== 1) { throw new ReviewError('unsupportedSchema'); }
 		if (!Number.isSafeInteger(raw.generation) || raw.generation < 0 || raw.contextId !== this.root || !raw.reviews || !raw.statuses || !raw.operations || !Array.isArray(raw.undo) || !raw.legacyProjection) { throw new ReviewError('invalidReviewState'); }
 		this.decodedBlobs.clear(); this.materializedBytes = 0;
@@ -299,7 +306,11 @@ export class ReviewStore {
 			// for byte. Later updates only confirm that the verified file is still the same.
 			if (this.trustedBlob(digest) !== obj.text) {
 				try { const fd = fs.openSync(file, 'wx', 0o600); try { fs.writeFileSync(fd, obj.text, 'utf8'); fs.fsyncSync(fd); } finally { fs.closeSync(fd); } }
-				catch (error) { if ((error as { code?: string }).code !== 'EEXIST' || this.readOptional(file) !== obj.text) { throw error; } }
+				catch (error) {
+					if ((error as { code?: string }).code !== 'EEXIST') { throw error; }
+					// A copy with the same name but other bytes is corruption; it is refused, never overwritten.
+					if (this.readOptional(file) !== obj.text) { throw new ReviewError('invalidSnapshot'); }
+				}
 				this.rememberBlob(digest, obj.text);
 			}
 			return { kind: 'text', contentRef: { algorithm: 'sha256', digest }, byteLength: size, encoding: 'utf8', bom: obj.text.startsWith('\uFEFF'), eol: identity.eol, finalNewline: obj.text.endsWith('\n') };
@@ -315,6 +326,8 @@ export class ReviewStore {
 			const fd = fs.openSync(temp, 'wx', 0o600);
 			try { fs.writeFileSync(fd, text, 'utf8'); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
 			fs.renameSync(temp, file);
+			// Without syncing the directory, a power loss can roll the rename back and the previous state reappears.
+			if (process.platform !== 'win32') { const dir = fs.openSync(path.dirname(file), 'r'); try { fs.fsyncSync(dir); } finally { fs.closeSync(dir); } }
 		} finally { if (fs.existsSync(temp)) { fs.unlinkSync(temp); } }
 	}
 	private backupLegacy(): void {

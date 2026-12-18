@@ -153,11 +153,16 @@ test('recent, live, mismatched and unknown leases keep blocking and are never re
     'a link in the lease directory': f => { const file = path.join(f.active, exitedPid() + '-0123456789abcdef.json'); fs.symlinkSync(f.guard + '.target', file); return file; },
   };
   for (const [name, arrange] of Object.entries(cases)) await t.test(name, async sub => {
-    if (name.includes('link') && process.platform === 'win32') { sub.skip('symlink creation needs privileges on Windows'); return; }
     const f = await fixture(sub); f.active = path.join(f.store.directory, 'active'); fs.mkdirSync(f.active);
     const pending = path.join(f.store.directory, 'pending'); fs.mkdirSync(pending);
     const post = path.join(pending, 'c'.repeat(32) + '.post'); fs.writeFileSync(post, '{}'); age(post, old);
-    const file = arrange(f); let calls = 0;
+    let file;
+    try { file = arrange(f); } catch (error) {
+      // A file link (a junction only points at folders) needs Developer Mode or an admin account on Windows.
+      if (error.code === 'EPERM' && process.platform === 'win32') { sub.skip('this Windows account cannot create symbolic links'); return; }
+      throw error;
+    }
+    let calls = 0;
     await assert.rejects(maintenance.withCaptureMaintenance(f.store, async () => { calls++; }, 0), { code: 'captureInProgress' });
     assert.equal(calls, 0); assert.equal(fs.lstatSync(file).isSymbolicLink() || fs.existsSync(file), true);
     // A marker is orphaned only when no lease at all remains.

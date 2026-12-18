@@ -46,11 +46,11 @@ test('disk and current-settings permits compose conservatively without merging p
 	assert.equal(revalidate(permit, permittedSettings).allowed, true);
 });
 
-test('Windows roots use literal resource case and glob metacharacters keep capture semantics', () => {
+test('exclusions ignore letter case like the capture hook, and glob metacharacters keep capture semantics', () => {
 	const windows = context({ canonicalRoot: String.raw`D:\Fixture\workspace`, canonicalFile: String.raw`d:\Fixture\workspace\Secrets\file.txt` },
 		{ excludedPatterns: ['Secrets/*.txt'] });
 	assert.equal(evaluate(windows).reason, 'excludedByPolicy');
-	assert.equal(evaluate({ ...windows, canonicalFile: String.raw`d:\Fixture\workspace\secrets\file.txt` }).allowed, true);
+	assert.equal(evaluate({ ...windows, canonicalFile: String.raw`d:\Fixture\workspace\secrets\file.txt` }).reason, 'excludedByPolicy');
 	assert.equal(evaluate({ ...windows, canonicalFile: String.raw`E:\Fixture\workspace\Secrets\file.txt` }).reason, 'resourceOutsideScope');
 	const literal = context({ canonicalFile: '/workspace/src/a[1]+(x).txt' }, { excludedPatterns: ['src/a[1]+(x).txt'] });
 	assert.equal(evaluate(literal).reason, 'excludedByPolicy');

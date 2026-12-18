@@ -2,7 +2,7 @@
   "name": "launcher-for-claude-code",
   "displayName": "Launcher for Claude Code",
   "description": "%extension.description%",
-  "version": "1.3.1",
+  "version": "1.5.0",
   "publisher": "KauanDeveloper",
   "license": "MIT",
   "icon": "media/icon.png",
@@ -215,6 +215,12 @@
         "icon": "$(sparkle)"
       },
       {
+        "command": "claude-code-launcher.showPlugins",
+        "title": "%command.showPlugins%",
+        "category": "Launcher for Claude Code",
+        "icon": "$(extensions)"
+      },
+      {
         "command": "claude-code-launcher.showChats",
         "title": "%command.showChats%",
         "category": "Launcher for Claude Code",
@@ -249,6 +255,18 @@
         "title": "%command.showHooks%",
         "category": "Launcher for Claude Code",
         "icon": "$(zap)"
+      },
+      {
+        "command": "claude-code-launcher.showOrchestra",
+        "title": "%command.showOrchestra%",
+        "category": "Launcher for Claude Code",
+        "icon": "$(rocket)"
+      },
+      {
+        "command": "claude-code-launcher.showSettings",
+        "title": "%command.showSettings%",
+        "category": "Launcher for Claude Code",
+        "icon": "$(settings-gear)"
       },
       {
         "command": "claude-code-launcher.openWalkthrough",
@@ -470,6 +488,17 @@
           "default": true,
           "description": "%config.showStatusBarItem%"
         },
+        "claudeCodeLauncher.orchestrator.cliPath": {
+          "type": "string",
+          "scope": "machine",
+          "default": "",
+          "description": "%config.orchestrator.cliPath%"
+        },
+        "claudeCodeLauncher.orchestrator.autoResume": {
+          "type": "boolean",
+          "default": true,
+          "description": "%config.orchestrator.autoResume%"
+        },
         "claudeCodeLauncher.hookExecutionMode": {
           "type": "string",
           "scope": "machine",
@@ -503,7 +532,7 @@
             "**/*.pfx",
             "**/id_rsa",
             "**/id_ed25519",
-            "**/credentials.json"
+            "**/*credential*"
           ],
           "description": "%config.historyExcludedPatterns%"
         },
@@ -611,11 +640,12 @@
     "watch": "node scripts/build.cjs --watch",
     "test": "npm run compile && node --test \"test/*.test.js\"",
     "vscode:prepublish": "npm run compile",
-    "package": "vsce package",
+    "package": "node scripts/package-vsix.cjs",
     "verify:package": "node scripts/verify-package.cjs",
     "test:package": "node --test test/package/*.test.cjs",
     "test:host": "node scripts/test-host.cjs",
-    "test:host:contracts": "node scripts/test-host-contracts.cjs"
+    "test:host:contracts": "node scripts/test-host-contracts.cjs",
+    "test:orchestrator": "npm --prefix orchestrator test"
   },
   "devDependencies": {
     "@types/node": "20.16.15",

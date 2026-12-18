@@ -34,6 +34,33 @@ Para conferir num ambiente remoto real, siga a lista em [REFERENCIA.md](REFERENC
 A compatibilidade de hooks é verificada separadamente. O modo automático exige que o schema da extensão oficial selecionada declare `command` com `args` separados. Não se presume uma versão mínima do Claude a partir dessa capacidade. Consulte o [contrato oficial dos hooks](https://code.claude.com/docs/en/hooks#command-hook-fields).
 
 
+## Orquestrador
+
+A CLI `orquestra` tem uma suíte própria (`npm run test:orchestrator`, 218 testes), descrita arquivo por arquivo no [README do orquestrador](../orchestrator/README.md#tests). Ela percorre o fluxo inteiro (plano, passos, commits, teste, reparos, push e PR para um repositório bare numa pasta temporária) com binários falsos de `claude`, `codex` e `gh`, e cobre os caminhos que param um job: cota em um ou nos dois modelos, arquivo bloqueado, arquivos fora do passo, commit feito pelo worker, planner que edita, teste que trava, lock abandonado e árvore suja. Cobre também a conversa sobre o plano (perguntas, novo plano, passo pulado), o dobro de turnos depois do teto, um modelo por caminho, o teste na base, o checkout trocado no meio de um passo, a cópia do que é descartado, o lock do repositório, um branch apagado, a base do PR, o reparo dentro do plano, cota só em chamada que falhou, arquivos deixados pelo teste ou pela checagem, arquivos de contexto, a passagem das edições não commitadas na troca por cota, a hora em que a cota volta, a revisão cruzada e a worktree por tarefa. O `npm test` soma o lado da aba e um teste de contrato: o `dist/orchestrator/cli.js` empacotado faz um job inteiro, inclusive uma pausa por cota reconhecida pelos textos embutidos no bundle, e o código da aba lê cada estado que ele grava. O teste do pacote confere que o VSIX leva a CLI e que ela roda sem `node_modules`. No modo `--vsix`, o teste de host roda a CLI instalada no próprio Electron do editor ao longo de um job inteiro.
+
+O que isso não comprova:
+
+- **Modelos de verdade.** Nenhum teste chama o Claude ou o Codex. Os adapters são testados contra binários falsos que seguem as flags e a saída do Claude Code 2.x e do `codex exec --json`; quem recusa uma CLI com flags mudadas é a checagem de início (versão e uma sondagem com uma flag falsa).
+- **Mensagens de cota reais.** Os textos de cota vêm do binário do Claude Code 2.1.331 e do código-fonte do Codex, não de uma execução capturada (`orchestrator/fixtures/quota/README.md`).
+- **Windows.** Localmente, o Windows é simulado: `process.platform` vira `win32`, e o `cmd.exe` e o `taskkill` são trocados por scripts que gravam os argumentos recebidos. Isso confere a linha de comando exata, não como o `cmd.exe` de verdade a lê. Os de verdade só rodam no CI do Windows.
+- **A pergunta interativa** (`[y/N]`) é testada num terminal de verdade só no Linux, pelo `script`.
+- **O stream de um CLI de verdade.** As linhas de andamento e o teto de turnos vêm dos eventos `stream-json` do `claude` falso e do JSONL do `codex` falso, no formato dos reais. Um CLI de verdade que renomeie um evento perderia as linhas de andamento, não o resultado.
+- **O controlador da aba** ([`src/orchestra-view.ts`](../src/orchestra-view.ts)) não tem teste automatizado além de abrir o comando da aba no teste de host; as regras dele (busca da CLI, argumentos, leitura dos jobs, botões por estado, validação das mensagens) são testadas em `test/orchestra.test.js`. A página (`media/orchestra.js`) roda num DOM mínimo em `test/orchestra-page.test.js`, que confere quando um pedido ou uma resposta sai da caixa; layout e foco num navegador de verdade não são testados.
+
+Execução local em 2026-11-28, Linux x64, runner com Node 23.6.0, com um VSIX gerado da árvore de trabalho antes do release:
+
+| Cenário | Editor | Resultado |
+| --- | --- | --- |
+| `test:orchestrator` (94 testes), `npm test` (419 testes), `test:package` | — | aprovado |
+| `test:host --vsix --download-version 1.94.0` (16 verificações, 2 delas do orquestrador) | VS Code 1.94.0, Node do host 20.16.0 | aprovado, com o `TMPDIR` no home porque o `/tmp` não tinha lixeira |
+
+Execução local do VSIX 1.4.0 (SHA-256 `2e0486c127736eaa6384825a18ad48e107c5244c623524c6cc11db2a6b97c556`) em 2026-12-02 e 2026-12-03, Linux x64, runner com Node 23.6.0:
+
+| Cenário | Editor | Resultado |
+| --- | --- | --- |
+| `test:orchestrator` (172 testes), `npm test` (428 testes), `test:package`, `verify:package` | — | aprovado |
+| `test:host --vsix --download-version 1.94.0` (16 verificações, 2 delas do orquestrador) | VS Code 1.94.0, Node do host 20.16.0 | aprovado, com o `TMPDIR` no home e a tela real (sem `xvfb-run`) |
+
 ## Registro da 1.0.0
 
 Execuções locais com o VSIX 1.0.0 (SHA-256 `2801856e2ab1cec8565d8ebe7beb7d788a1b2dba2cbf7b70961be4cd8ae4bbc8`), em 2026-11-20, Linux x64, Node do runner 23.6.0:

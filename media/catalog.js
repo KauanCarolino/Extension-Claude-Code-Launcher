@@ -1,8 +1,21 @@
-// Abas de regras, agentes e MCP, desenhadas dentro da view do launcher, no mesmo formato da aba de skills.
+// Abas de plugins, regras, agentes, MCP, permissões e hooks, desenhadas dentro da view do launcher, no mesmo formato da aba de skills.
 // Tudo é montado com textContent: nada vindo dos arquivos vira HTML.
 (function () {
 	const { t, plural } = window.launcherL10n;
 	const KINDS = {
+		plugins: {
+			count: (n) => plural(n, '{0} plugin', '{0} plugins'), search: t('Buscar plugins…'), all: t('Todos'), add: t('+ Instalar'),
+			disabled: t('desativado'), empty: t('Nenhum plugin instalado.'),
+			scopes: { local: t('Local'), project: t('Projeto'), user: t('Usuário'), managed: t('Organização'), claudeai: 'claude.ai', builtin: t('Embutidos') },
+			hints: {
+				local: t('.claude/settings.local.json: só você, neste projeto.'),
+				project: t('.claude/settings.json: compartilhado pelo repositório.'),
+				user: t('settings.json do usuário: todos os seus projetos.'),
+				claudeai: t('Sincronizados da sua conta; somente leitura.'),
+				builtin: t('Vêm com o Claude Code.'),
+			},
+			creatable: ['local', 'project', 'user'], open: t('Abrir o README ou o manifesto do plugin'),
+		},
 		rules: {
 			count: (n) => plural(n, '{0} regra', '{0} regras'), search: t('Buscar regras…'), all: t('Todas'), add: t('+ Nova'),
 			disabled: t('desativada'), empty: t('Nenhum CLAUDE.md ou regra encontrado.'),
@@ -159,10 +172,15 @@
 			const r = el('div', 'sk-skill' + (item.state === 'disabled' || item.shadowed ? ' disabled' : ''));
 			if (item.note) { r.title = item.note; }
 			const head = el('div', 'sk-head');
-			const name = el('button', 'sk-name', item.name); name.type = 'button';
-			name.title = conf.open + (item.file && item.file !== item.name ? ' (' + item.file + ')' : '');
-			name.disabled = item.state === 'broken' && kind !== 'mcp';
-			name.addEventListener('click', () => send(kind + '.open', { id: item.id }));
+			// Sem arquivo para abrir, o nome é só texto: um botão desabilitado pareceria um item desativado.
+			const opens = item.canOpen !== false;
+			const name = el(opens ? 'button' : 'span', 'sk-name', item.name);
+			if (opens) {
+				name.type = 'button';
+				name.title = conf.open + (item.file && item.file !== item.name ? ' (' + item.file + ')' : '');
+				name.disabled = item.state === 'broken' && kind !== 'mcp';
+				name.addEventListener('click', () => send(kind + '.open', { id: item.id }));
+			}
 			head.appendChild(name);
 			const badge = stateBadge(kind, item);
 			if (badge) { head.appendChild(badge); }
@@ -189,16 +207,16 @@
 				r.appendChild(meta);
 			}
 			if (item.target) { r.appendChild(el('p', 'sk-meta', item.target)); }
-			if ((kind === 'mcp' && item.state !== 'active' || kind === 'permissions' || kind === 'hooks') && item.note) { r.appendChild(el('p', 'sk-desc', item.note)); }
+			if ((kind === 'mcp' && item.state !== 'active' || kind === 'permissions' || kind === 'hooks' || kind === 'plugins') && item.note) { r.appendChild(el('p', 'sk-desc', item.note)); }
 			const actions = el('div', 'sk-actions');
-			actions.appendChild(iconBtn('folder-opened', t('Mostrar no sistema'), () => send(kind + '.reveal', { id: item.id })));
+			if (opens) { actions.appendChild(iconBtn('folder-opened', t('Mostrar no sistema'), () => send(kind + '.reveal', { id: item.id }))); }
 			if (item.canToggle) {
 				const on = item.state === 'active';
 				const label = kind === 'mcp' ? (on ? t('Recusar neste projeto') : t('Aprovar neste projeto')) : (on ? t('Desativar') : t('Ativar'));
 				actions.appendChild(iconBtn(on ? 'circle-slash' : 'check', label, () => send(kind + '.toggle', { id: item.id })));
 			}
 			if (item.canDelete) {
-				actions.appendChild(iconBtn('trash', kind === 'mcp' ? t('Remover do .mcp.json') : kind === 'permissions' ? t('Remover regra') : t('Excluir'), () => send(kind + '.delete', { id: item.id })));
+				actions.appendChild(iconBtn('trash', kind === 'mcp' ? t('Remover do .mcp.json') : kind === 'permissions' ? t('Remover regra') : kind === 'plugins' ? t('Desinstalar') : t('Excluir'), () => send(kind + '.delete', { id: item.id })));
 			}
 			r.appendChild(actions);
 			return r;

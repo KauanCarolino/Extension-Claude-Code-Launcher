@@ -154,6 +154,16 @@ function serializeLines(logical: string, exemplar: string): string {
 	return hasCrLf ? logical.replace(/\r\n/g, '\n').replace(/\n/g, '\r\n') : logical.replace(/\r\n/g, '\n');
 }
 
+/** Aceitar o arquivo inteiro não toca nele, então dispensa o conteúdo que não foi guardado (arquivo grande demais). */
+export function planAcceptWithoutSnapshot(review: SharedReview, request: ReviewDecisionRequest): ReviewDecisionPlan | undefined {
+	if (request.action !== 'accept' || request.index !== undefined || review.phase !== 'blocked' || review.blockReason !== 'unknownSnapshot') { return undefined; }
+	if (request.revision !== undefined && request.revision !== review.revision) { throw new ReviewError('staleRevision'); }
+	const next = copyReview(review);
+	delete next.blockReason; next.phase = 'complete'; next.accepted += 1; next.revision += 1;
+	next.resolution = next.rejected > 0 ? 'mixed' : 'accepted';
+	return { file: review.file, ids: [...review.ids], sourceRevision: review.revision, expected: review.expected, target: review.expected, next };
+}
+
 export function planReviewDecision(review: SharedReview, observed: ReviewContent, request: ReviewDecisionRequest): ReviewDecisionPlan {
 	if (review.base.kind === 'unavailable' || review.expected.kind === 'unavailable' || observed.kind === 'unavailable') { throw new ReviewError('unknownSnapshot'); }
 	const acceptCurrent = request.action === 'accept' && request.index === undefined
