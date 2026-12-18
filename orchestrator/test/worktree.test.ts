@@ -22,7 +22,7 @@ const writer = (seen: string[] = []) => new FakeProvider({
 		return p.kind === 'plan' ? { output: planJson([step('1', ['a.txt'])]) } : { files: { 'a.txt': 'A' } };
 	},
 });
-
+ 
 /** Caminhos que o git conhece como worktree deste repositório. */
 const worktrees = (cwd: string) => git(cwd, 'worktree', 'list', '--porcelain').split('\n').filter((l) => l.startsWith('worktree ')).length;
 
