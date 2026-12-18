@@ -96,6 +96,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # Criar a tag pela página de releases já cria a release: mantém as notas e troca só o VSIX.
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" "${{ needs.package.outputs.vsix }}" --clobber
+            exit 0
+          fi
           version="${GITHUB_REF_NAME#v}"
           awk -v v="$version" '$0 ~ "^## " v " " {on=1; next} /^## / && on {exit} on' CHANGELOG.md > release-notes.md
           gh release create "$GITHUB_REF_NAME" "${{ needs.package.outputs.vsix }}" --title "$GITHUB_REF_NAME" --notes-file release-notes.md
