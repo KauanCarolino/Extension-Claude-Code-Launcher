@@ -9,7 +9,8 @@ const { ReviewStore } = require('../out/review-store.js');
 const { ingestEntries, activeReview, planReviewDecision, commitReviewDecision } = require('../out/review.js');
 const { groupsOf, diffLines, groupSignature } = require('../out/diff.js');
 async function fixture(t) {
-	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'launcher-review-store-'));
+	// No macOS o tmpdir passa por link simbólico (/var -> /private/var), que writeOwnedFile recusa.
+	const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'launcher-review-store-')));
 	t.after(() => fs.rmSync(root, { recursive: true, force: true }));
 	return root;
 }
