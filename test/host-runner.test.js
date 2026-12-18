@@ -70,7 +70,16 @@ test('official provision receives exact target and external cache; failures neve
     return executable;
   }), executable);
   assert.equal(attempts, 1);
-  await assert.rejects(provisionEditor(options, directory, async () => { throw new Error('offline fixture'); }), /offline fixture/);
+  attempts = 0;
+  await assert.rejects(provisionEditor(options, directory, async () => { attempts += 1; throw new Error('offline fixture'); }, 0), /offline fixture/);
+  assert.equal(attempts, 3);
+  attempts = 0;
+  assert.equal(await provisionEditor(options, directory, async () => {
+    attempts += 1;
+    if (attempts === 1) throw Object.assign(new AggregateError([]), { code: 'ETIMEDOUT' });
+    return executable;
+  }, 0), executable);
+  assert.equal(attempts, 2);
 });
 
 test('CLI JS layouts remain explicit on all OSes without spawning Windows command shells', () => {

@@ -88,11 +88,21 @@ function hostEnvironment(temporary, workspace, reportPath, base = process.env, h
   return env;
 }
 
-async function provisionEditor(options, temporary, download) {
+async function provisionEditor(options, temporary, download, retryDelay = 5000) {
   if (options['download-version']) {
     const provision = download || require('@vscode/test-electron').downloadAndUnzipVSCode;
     // An exact pin prevents an offline/"stable" fallback from silently changing the target.
-    return provision({ version: options['download-version'], cachePath: path.join(temporary, 'editor'), timeout: 30000 });
+    // test-electron retries the archive download, but not the version lookup that precedes it.
+    for (let attempt = 1; ; attempt += 1) {
+      try { return await provision({ version: options['download-version'], cachePath: path.join(temporary, 'editor'), timeout: 30000 }); }
+      catch (error) {
+        // Node's connection AggregateError has an empty message; only its code says what happened.
+        const reason = error.message || error.code || String(error);
+        if (attempt === 3) throw new Error('Editor download failed after 3 attempts: ' + reason, { cause: error });
+        console.error('Editor download attempt ' + attempt + ' failed: ' + reason);
+        await new Promise(resolve => setTimeout(resolve, retryDelay * attempt));
+      }
+    }
   }
   if (options.executable) return path.resolve(options.executable);
   if (process.platform !== 'darwin') throw new Error('Informe --executable ou --download-version.');
