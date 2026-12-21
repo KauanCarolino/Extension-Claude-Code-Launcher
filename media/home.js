@@ -218,10 +218,12 @@
 		if (state.coverageMessage) {
 			root.append(renderHint('warning', state.coverageMessage, 'notice'));
 		}
-		if (!state.installed) {
-			root.append(renderNotInstalled());
-		} else {
-			root.append(renderNew());
+		root.append(state.installed ? renderNew() : renderNotInstalled());
+		if (state.codexInstalled) {
+			root.append(renderNewCodex());
+		}
+		// Quem só usa o Codex também vê as conversas dele.
+		if (state.installed || state.codexInstalled) {
 			renderConversations(state);
 		}
 
@@ -294,11 +296,25 @@
 		return node;
 	}
 
+	function renderNewCodex() {
+		const node = button({
+			className: 'new-chat',
+			icon: 'add',
+			label: t('Nova conversa no Codex'),
+			command: 'newCodex',
+			title: t('Abre uma conversa nova do Codex numa aba'),
+			focusKey: 'newCodex',
+		});
+		node.append(el('span', 'new-chat-hint', t('em aba')));
+		return node;
+	}
+
 	function renderConversations(state) {
 		const tabs = state.openTabs || [];
 		const openLabels = new Set(tabs.map((tab) => tab.label));
 		// Uma conversa aberta já aparece no grupo "Abertas": não repete na lista de recentes.
-		const recent = state.hasFolder ? state.sessions.filter((session) => !session.open && !openLabels.has(session.title)) : [];
+		// As abas listadas são do Claude: uma conversa do Codex com o mesmo título continua na lista.
+		const recent = state.hasFolder ? state.sessions.filter((session) => !session.open && (session.provider === 'codex' || !openLabels.has(session.title))) : [];
 
 		if (tabs.length + recent.length > 6 || filter) {
 			root.append(renderSearch());
@@ -391,6 +407,9 @@
 			focusKey: 'session:' + session.id,
 		});
 		main.append(el('span', 'row-title', session.title));
+		if (session.provider === 'codex') {
+			main.append(el('span', 'chip provider', 'Codex'));
+		}
 		main.append(el('span', 'row-time', shortTime(session.updated)));
 		item.append(main);
 		return item;

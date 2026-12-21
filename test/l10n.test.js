@@ -31,7 +31,7 @@ test('o manifesto usa só chaves que existem nas duas traduções, e o guia tem 
 			if (key.endsWith('.media')) { assert.ok(fs.existsSync(path.join(ROOT, value)), value); }
 		}
 	}
-	assert.equal(portuguese['command.showChanges'], 'Mostrar mudanças do Claude');
+	assert.equal(portuguese['command.showChanges'], 'Mostrar mudanças da IA');
 });
 
 test('a interface fica em português por padrão e passa a inglês com o dicionário', () => {

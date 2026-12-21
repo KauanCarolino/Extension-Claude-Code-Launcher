@@ -1,4 +1,4 @@
-// Datas do painel "Mudanças do Claude": rótulos relativos ("há 5 min"), curtos e exatos.
+// Datas do painel "Mudanças da IA": rótulos relativos ("há 5 min"), curtos e exatos.
 // Carregado depois de l10n.js e antes de changes.js.
 (function () {
 	const { t, locale } = window.launcherL10n;

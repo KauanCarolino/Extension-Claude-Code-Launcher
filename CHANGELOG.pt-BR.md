@@ -2,6 +2,24 @@
 
 O projeto segue [Versionamento Semântico](https://semver.org/lang/pt-BR/) a partir da 1.0.0. [English version](https://github.com/KauanCarolino/Extension-Claude-Code-Launcher/blob/main/CHANGELOG.md).
 
+## 1.6.0 — 2026-12-21
+
+### Adicionado
+
+- **Conversas do Codex na aba Conversas.** As conversas que você teve com o Codex nas pastas abertas aparecem na mesma lista, com a etiqueta **Codex**, e o clique as abre na extensão do Codex (`openai.chatgpt`). Elas são lidas de `~/.codex/sessions/` (ou `CODEX_HOME`), com o nome do índice do próprio Codex; execuções do orquestrador e subagentes ficam de fora.
+- **Mudanças do Codex na revisão.** Com o Codex na máquina, **Ativar registro de mudanças** também instala a captura do turno em `.codex/hooks.json`, e os arquivos que o Codex muda aparecem na revisão como mudanças por comando. O Codex pede para aprovar os hooks uma vez no `/hooks` e só os roda em pastas confiáveis.
+- **Nova conversa no Codex.** Com a extensão do Codex instalada, a aba Conversas ganha um botão que abre um agente novo do Codex numa aba.
+- **Codex nas abas Skills, Regras e MCP.** As skills de `.agents/skills/`, `~/.agents/skills/` e `~/.codex/skills/`, os `AGENTS.md` do projeto e de `~/.codex/` e os servidores MCP do `config.toml` do Codex aparecem em grupos **Codex** próprios. Skills e `AGENTS.md` podem ser ativados, desativados e mandados para a lixeira como os outros; os servidores MCP são somente leitura.
+
+### Mudado
+
+- **Os textos da revisão não citam só o Claude.** Comandos, configurações e mensagens do painel sobre mudanças passam a dizer "IA", porque as mudanças podem vir do Claude ou do Codex.
+- **Nome novo: Launcher for Claude Code & Codex.** Só o nome exibido mudou: o ID da extensão, as suas configurações e os atalhos dos comandos continuam iguais, e as atualizações chegam como antes.
+
+### Interno
+
+- O workflow de release reaproveita uma release do GitHub que já exista para a tag e só troca o VSIX dela, e os testes de host repetem o download do editor. Os testes de host apontam o `CODEX_HOME` para uma pasta temporária, então nunca leem as sessões reais do Codex.
+
 ## 1.5.0 — 2026-12-14
 
 ### Adicionado

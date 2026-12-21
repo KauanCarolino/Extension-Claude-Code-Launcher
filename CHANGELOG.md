@@ -2,6 +2,24 @@
 
 The project follows [Semantic Versioning](https://semver.org/) from 1.0.0 on. [Versão em português](https://github.com/KauanCarolino/Extension-Claude-Code-Launcher/blob/main/CHANGELOG.pt-BR.md).
 
+## 1.6.0 — 2026-12-21
+
+### Added
+
+- **Codex conversations in the Conversations tab.** Conversations you had with Codex in the open folders show up in the same list, with a **Codex** tag, and a click opens them in the Codex extension (`openai.chatgpt`). They are read from `~/.codex/sessions/` (or `CODEX_HOME`), with the name from Codex's own index; orchestrator runs and subagents stay out.
+- **Codex changes in the review.** With Codex on the machine, **Turn On Change Log** also installs the turn capture in `.codex/hooks.json`, so files Codex changes show up in the review like command changes. Codex asks you to approve the hooks once in `/hooks`, and only runs them in trusted folders.
+- **New Codex conversation.** With the Codex extension installed, the Conversations tab gets a button that opens a new Codex agent in a tab.
+- **Codex in the Skills, Rules and MCP tabs.** Skills from `.agents/skills/`, `~/.agents/skills/` and `~/.codex/skills/`, the `AGENTS.md` files of the project and of `~/.codex/`, and the MCP servers of Codex's `config.toml` appear in their own **Codex** groups. Skills and `AGENTS.md` can be turned on and off and sent to the trash like the others; MCP servers are read-only.
+
+### Changed
+
+- **Review texts no longer name only Claude.** Commands, settings and panel messages about changes now say "AI", because the changes may come from Claude or Codex.
+- **New name: Launcher for Claude Code & Codex.** Only the displayed name changed: the extension ID, your settings and the command shortcuts stay the same, and updates keep arriving as before.
+
+### Internal
+
+- The release workflow reuses a GitHub release that already exists for the tag and only replaces its VSIX, and the host tests retry the editor download. The host tests point `CODEX_HOME` at a temporary folder, so they never read the real Codex sessions.
+
 ## 1.5.0 — 2026-12-14
 
 ### Added

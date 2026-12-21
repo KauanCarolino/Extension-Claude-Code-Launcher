@@ -1,4 +1,4 @@
-# Launcher for Claude Code reference
+# Launcher for Claude Code & Codex reference
 
 Full description of the behavior, the local data and the validation. For a quick overview, see the [README](../README.md). [Versão em português](REFERENCIA.md).
 
@@ -43,14 +43,14 @@ The scope of the tests, what they do not prove and the hook verification are in 
 
 1. In **Extensions**, open the `…` menu and select **Install from VSIX**.
 2. Select the `launcher-for-claude-code-<version>.vsix` file.
-3. Open the project folder and run a command from the **Launcher for Claude Code** category.
+3. Open the project folder and run a command from the **Launcher for Claude Code & Codex** category.
 4. To record new changes, run **Turn On Change Log** and start a new Claude conversation.
 
 Updating the package does not publish the extension or send the history to an external service. The local data may contain code and parts of conversations; the storage policy is described in [Hooks and local data](#hooks-and-local-data).
 
 ## Getting started and language
 
-The **Get started with Launcher for Claude Code** walkthrough (command **Open the Walkthrough**, or the `…` menu of the launcher view) goes through five steps: install Claude Code, open the project folder, turn on the change log, start a new conversation and review. Each step is checked off when the action happens. The editor opens the walkthrough by itself on the first installation, unless `workbench.welcomePage.walkthroughs.openOnInstall` is off.
+The **Get started with Launcher for Claude Code & Codex** walkthrough (command **Open the Walkthrough**, or the `…` menu of the launcher view) goes through five steps: install Claude Code, open the project folder, turn on the change log, start a new conversation and review. Each step is checked off when the action happens. The editor opens the walkthrough by itself on the first installation, unless `workbench.welcomePage.walkthroughs.openOnInstall` is off.
 
 When the change log is on but no hook event has been observed, the **Changes** panel replaces the empty state with **Change log on: start a new conversation**, with a **New conversation** button: conversations opened before turning it on do not load the hook.
 
@@ -60,9 +60,10 @@ The interface follows the editor's language: Portuguese when the editor is in Po
 
 The chat bubble icon in the editor title and the **Claude** item in the status bar open the official sidebar. The **New Conversation in Tab** and **Open Chat in New Tab** commands use Claude's conversation editor. `claudeCodeLauncher.showStatusBarItem` hides the status bar item.
 
-The **Launcher for Claude Code** container, in the activity bar, holds the view of the same name, which has a tab bar at the top: **Conversations**, **Skills** (see [Skills management](#skills-management)), **Plugins** (see [Plugins](#plugins)), **Rules**, **Agents**, **MCP** (see [Rules, agents and MCP](#rules-agents-and-mcp)), **Permissions** and **Hooks** (see [Permissions and hooks](#permissions-and-hooks)), **Orchestrator** and, last, **Settings** (see [Launcher settings](#launcher-settings)). The active tab shows its name; the others, only the icon. The **Conversations** tab shows:
+The **Launcher for Claude Code & Codex** container, in the activity bar, holds the view of the same name, which has a tab bar at the top: **Conversations**, **Skills** (see [Skills management](#skills-management)), **Plugins** (see [Plugins](#plugins)), **Rules**, **Agents**, **MCP** (see [Rules, agents and MCP](#rules-agents-and-mcp)), **Permissions** and **Hooks** (see [Permissions and hooks](#permissions-and-hooks)), **Orchestrator** and, last, **Settings** (see [Launcher settings](#launcher-settings)). The active tab shows its name; the others, only the icon. The **Conversations** tab shows:
 
 - **New conversation**, which starts a new conversation in the official sidebar (in a tab where the editor would show that sidebar inside the Explorer, as in Cursor);
+- **New Codex conversation**, shown when OpenAI's Codex extension (`openai.chatgpt`) is installed, which opens a new Codex agent in a tab (`chatgpt.newCodexPanel`). With only Codex installed, the button and the list still appear, below the Claude Code install offer;
 - a list of conversations, one row per item, with the time on the right:
   - **Open**: conversations open in a tab, with a filled dot on the active tab and a hollow one on the others. Clicking moves the focus to the tab; the **×** button, shown on hover, closes it;
   - **Today**, **Yesterday**, **This week**, **This month** and **Older**: up to 15 recent conversations from the workspace's local folders, excluding those already open. Clicking resumes the conversation in a tab;
@@ -70,7 +71,7 @@ The **Launcher for Claude Code** container, in the activity bar, holds the view 
 
 The view title offers the **New conversation** and **Refresh conversations** actions. The view keeps the selected tab, and the **Show Conversations and Changes**, **Show Skills**, **Show Rules**, **Show Agents** and **Show MCP Servers** commands also switch between them. The list can be used with the keyboard: `Tab` moves the focus to it and the up and down arrows go through the rows.
 
-Titles come from `~/.claude/projects/` or from `CLAUDE_CONFIG_DIR`, when set. Reading is asynchronous, uses a bounded cache and says when the list is partial. Results for a view that has already closed are discarded.
+Titles come from `~/.claude/projects/` or from `CLAUDE_CONFIG_DIR`, when set. The list also brings the Codex conversations started in the same folders, with a **Codex** tag: they come from `~/.codex/sessions/` (or `CODEX_HOME`), named by `session_index.jsonl` or, without a name there, by the first message. A click opens them in the Codex extension (`openai.chatgpt`) through the `/local/<id>` address. Orchestrator runs (`codex exec`) and subagents are left out, and only the start of the 256 most recently changed Codex files is read. Reading is asynchronous, uses a bounded cache and says when the list is partial. Results for a view that has already closed are discarded.
 
 The launcher says when the official extension is missing, when activation takes longer than expected, when the command is not available and when the opening of the tab is not confirmed. Authentication errors reported by Claude point the user to sign in. The launcher has no public API to query the sign-in state, and an open tab does not prove that a new conversation started. When needed, the opening address uses the protocol of the editor in use, including `cursor://`.
 
@@ -87,6 +88,8 @@ The **Skills** tab lists Claude Code skills, with search and these filters:
 | **Project** | `.claude/skills/` of each local workspace folder |
 | **Global** | `~/.claude/skills/`, or `$CLAUDE_CONFIG_DIR/skills/` when the variable is set |
 | **claude.ai** | Synced skills; read-only |
+| **Codex: project** | `.agents/skills/` of each local workspace folder |
+| **Codex: global** | `~/.agents/skills/` and `~/.codex/skills/` (or `$CODEX_HOME/skills/`); folders starting with a dot, such as Codex's `.system`, are left out |
 
 While any tab other than **Conversations** is active, the **Changes** view stays hidden, and it shows again when **Conversations** is selected.
 
@@ -135,6 +138,8 @@ The tab lists the instructions Claude Code loads in conversations:
 | **Project** | `CLAUDE.md`, `.claude/CLAUDE.md` and `CLAUDE.local.md` of each local workspace folder, and `.claude/rules/**/*.md` |
 | **Global** | `~/.claude/CLAUDE.md` and `~/.claude/rules/**/*.md`, or the same paths in `$CLAUDE_CONFIG_DIR` |
 | **Organization** | Managed `CLAUDE.md` (`/etc/claude-code/`, `/Library/Application Support/ClaudeCode/` or `C:\Program Files\ClaudeCode\`); read-only, shown only when it exists |
+| **Codex: project** | `AGENTS.override.md` and `AGENTS.md` at the root of each local workspace folder, which Codex reads |
+| **Codex: global** | `AGENTS.override.md` and `AGENTS.md` in `~/.codex/` or `$CODEX_HOME` |
 
 Each row shows the file's first heading or first line. A rule with `paths` in the frontmatter shows the globs under **Applies to**; without `paths`, the rule always applies. `CLAUDE.md` files in subfolders, which Claude Code loads on demand, are not listed.
 
@@ -158,8 +163,12 @@ The tab lists MCP servers by scope, in Claude Code's priority order:
 | **Project** | the folder's `.mcp.json` | Approval, creation and removal |
 | **User** | `~/.claude.json`, in `mcpServers` | Nothing |
 | **Organization** | `managed-mcp.json` in the managed folder | Nothing |
+| **Codex: project** | `[mcp_servers.<name>]` tables of the folder's `.codex/config.toml`, which Codex reads only in trusted folders | Nothing |
+| **Codex: global** | `[mcp_servers.<name>]` tables of `~/.codex/config.toml` or `$CODEX_HOME/config.toml` | Nothing |
 
 With `CLAUDE_CONFIG_DIR` set, the file read is `$CLAUDE_CONFIG_DIR/.claude.json`. Each row shows the transport (`stdio`, `http` or `sse`) and the command or URL. Arguments that look like secrets, credentials and URL query strings are hidden, and environment variables and headers are not shown. A server with the same name in a higher-priority scope makes the other one **overridden**, and entries that cannot work, such as a `url` without `"type": "http"`, appear **with an error** and the reason.
+
+Codex servers are read-only and do not override Claude Code ones, because each program reads its own list. A server with `enabled = false` appears **disabled**; one with `url` is `http`. Clicking the name opens `config.toml` at the server's table; change them through the file or the `codex mcp` command. Servers written as inline tables (`mcp_servers.x = { ... }`) are not listed.
 
 The state comes from Claude Code's configuration:
 
@@ -293,6 +302,8 @@ The hook runs nothing from the project (not even `git`): it only reads files. It
 ## Hooks and local data
 
 Turning on the change log configures the launcher's own handlers in `.claude/settings.local.json` (`PreToolUse` and `PostToolUse` for edits and, with command capture, `UserPromptSubmit` and `Stop`) and copies the script to `.claude/launcher-changes/`. The hook command uses a separate executable and arguments. Mixed groups keep third-party handlers; invalid JSON or a concurrent change block the configuration update.
+
+With Codex on the machine (`~/.codex` or `CODEX_HOME`) and command capture on, turning on the log also writes `UserPromptSubmit` and `Stop` to `.codex/hooks.json`, with the same script, as the line `node "<script>" turn-start` (Codex only accepts a shell line; a path with quotes, `$`, a backtick or `%` blocks the write). Codex edits through `apply_patch`, with no file path in its input, so its changes come in through turn capture, as **Changed by a command**, without request or explanation. Codex only runs these hooks in trusted folders and after they are approved in its `/hooks`; the approval covers the exact command text, which does not change between updates. A Codex session may start in a subfolder: the script finds the root from where it was installed. Repair, when the extension starts, only keeps in step the Codex handlers that turning on the log installed: it never creates `.codex/hooks.json`. Turning the log off removes these handlers and keeps third-party ones; an invalid `.codex/hooks.json` is left as it is and only produces a warning, without undoing the Claude registration. Unlike `settings.local.json`, `.codex/hooks.json` is not ignored by git: do not commit it, because the script path belongs to this machine.
 
 `auto` mode requires a capability proven in the schema. `exec` mode is an explicit choice, meant for a harness whose compatibility with that format has been verified. `disabled` mode turns off the managed hooks. There is no automatic fallback through a shell. The hook only observes the edit: a capture failure neither authorizes nor prevents Claude's original operation.
 
@@ -447,7 +458,7 @@ The models run with the login of the person at the editor: `ANTHROPIC_API_KEY`, 
 
 ## Operational commands
 
-All commands are in the **Launcher for Claude Code** category of the palette, in addition to the actions in the views.
+All commands are in the **Launcher for Claude Code & Codex** category of the palette, in addition to the actions in the views.
 
 | Command | Purpose |
 | --- | --- |
@@ -455,18 +466,18 @@ All commands are in the **Launcher for Claude Code** category of the palette, in
 | New Conversation in Tab | Request a new conversation |
 | Install Claude Code | Install the official extension, through an explicit action |
 | Show Conversations and Changes / Skills / Plugins / Rules / Agents / MCP Servers / Permissions / Hooks / Orchestrator / Settings | Switch the tabs of the launcher view |
-| Show Claude's Changes | Open the larger panel |
+| Show AI Changes | Open the larger panel |
 | Refresh Changes | Read the history and review state again |
 | Turn On / Turn Off Change Log | Manage the launcher's own hooks |
 | Clear Reviewed History | Clear the eligible history, keeping recovery |
 | Delete All Local Review Data | Coordinated full cleanup, with confirmation |
 | Release Review to Another Window | End the local ownership of the review |
 | Recover Locked Review | Take over a released review or recover from an owner proven to have ended |
-| Accept / Reject All Pending Changes by Claude | Review the admitted batch |
+| Accept / Reject All Pending AI Changes | Review the admitted batch |
 | Undo Last Reject | Recover the last batch, keeping the items that cannot be restored |
 | Toggle Change Markers in Code | Change the inline presentation |
-| Next / Previous Change by Claude | Navigate through the hunks |
-| Accept / Reject Claude's Hunk at Cursor | Decide the hunk under the cursor, with the lens's signature |
+| Next / Previous AI Change | Navigate through the hunks |
+| Accept / Reject the AI's Hunk at Cursor | Decide the hunk under the cursor, with the lens's signature |
 | Copy Changes Summary (Markdown) | Copy the visible changes, by request, for a PR description |
 | Open the Walkthrough | Open the getting started guide |
 

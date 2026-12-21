@@ -40,7 +40,7 @@ function fixture(options = {}) {
     version: options.version ?? '1.147.0',
     Uri, TabInputWebview, RelativePattern: class {},
     StatusBarAlignment: { Right: 2 }, ConfigurationTarget: { Global: 1, Workspace: 2 },
-    extensions: { getExtension: () => extension, onDidChange: event },
+    extensions: { getExtension: id => id === 'openai.chatgpt' ? (options.codexMissing ? undefined : {}) : extension, onDidChange: event },
     env: { uriScheme: options.scheme || 'vscode', async openExternal(uri) {
       calls.push(['uri', uri.toString()]);
       if (options.uriResult !== false && options.createTab !== false) addTab();
@@ -95,6 +95,8 @@ function fixture(options = {}) {
       if (id === './settings-view') return { SettingsController: class { dispose() {} } };
       if (id === './sessions') return { sessionsDir: () => '/fixture/sessions',
         listSessionsAsync: options.listSessions || (async () => ({ sessions: [], partial: false })) };
+      if (id === './codex-sessions') return { CODEX_SESSION_PREFIX: 'codex:', localCodexHome: () => '/fixture/codex',
+        codexSessionsDir: home => home + '/sessions', listCodexSessionsAsync: options.listCodexSessions || (async () => ({ sessions: [], partial: false })) };
       return id.startsWith('.') ? require(path.resolve(path.dirname(source), id)) : require(id);
     },
   }, { filename: source });
@@ -213,6 +215,56 @@ test('home validates untrusted messages before calling official commands', async
   assert.equal(f.calls.length, 0);
   await view.receive({ command: 'openSession', id: 'fixture-session' });
   assert.deepEqual(f.calls[0], ['claude-vscode.editor.open', 'fixture-session']);
+});
+
+const CODEX_ID = '01a20000-0000-7000-8000-000000000001';
+
+test('a Codex conversation opens through the Codex extension address, never the Claude command', async t => {
+  const f = fixture({ scheme: 'cursor' }); t.after(() => f.dispose()); const view = f.createView();
+  await view.receive({ command: 'openSession', id: 'codex:' + CODEX_ID });
+  assert.deepEqual(f.calls, [['uri', 'cursor://openai.chatgpt/local/' + CODEX_ID]]); assert.equal(f.errors.length, 0);
+});
+
+test('a Codex id that is not a thread id is ignored; a refused address is reported', async t => {
+  const f = fixture(); t.after(() => f.dispose()); const view = f.createView();
+  for (const id of ['codex:', 'codex:../x', 'codex:' + CODEX_ID + '?q=1', 'codex:' + CODEX_ID.replace('1', '/')]) await view.receive({ command: 'openSession', id });
+  assert.deepEqual(f.calls, []);
+  const denied = fixture({ uriResult: false }); t.after(() => denied.dispose());
+  await denied.createView().receive({ command: 'openSession', id: 'codex:' + CODEX_ID });
+  assert.match(denied.errors[0], /Codex/);
+});
+
+test('without the Codex extension, opening a Codex conversation only offers the store', async t => {
+  const f = fixture({ codexMissing: true }); t.after(() => f.dispose());
+  await f.createView().receive({ command: 'openSession', id: 'codex:' + CODEX_ID });
+  assert.deepEqual(f.calls, []); assert.match(f.messages[0], /extensão do Codex/);
+});
+
+test('the home tells whether Codex is installed and its button opens a new Codex agent', async t => {
+  const f = fixture({ folder: true }); t.after(() => f.dispose());
+  const view = f.createView(); await new Promise(resolve => setImmediate(resolve));
+  assert.equal(view.published[0].codexInstalled, true);
+  await view.receive({ command: 'newCodex' });
+  assert.deepEqual(f.calls.map(call => call[0]), ['chatgpt.newCodexPanel']);
+  assert.equal(f.errors.length, 0);
+  const missing = fixture({ folder: true, codexMissing: true }); t.after(() => missing.dispose());
+  const missingView = missing.createView(); await new Promise(resolve => setImmediate(resolve));
+  assert.equal(missingView.published[0].codexInstalled, false);
+});
+
+test('the view merges Claude and Codex conversations by date and a Codex failure only marks the list partial', async t => {
+  const claude = { id: 'c1', title: 'claude chat', aliases: [], updated: 2 };
+  const codex = { id: 'codex:' + CODEX_ID, title: 'codex chat', aliases: [], updated: 3, provider: 'codex' };
+  const f = fixture({ folder: true, listSessions: async () => ({ sessions: [claude], partial: false }),
+    listCodexSessions: async () => ({ sessions: [codex], partial: false }) }); t.after(() => f.dispose());
+  const view = f.createView(); await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(view.published[0].sessions.map(s => [s.id, s.provider]), [['codex:' + CODEX_ID, 'codex'], ['c1', undefined]]);
+  assert.equal(view.published[0].coverageMessage, null);
+  const broken = fixture({ folder: true, listSessions: async () => ({ sessions: [claude], partial: false }),
+    listCodexSessions: async () => { throw new Error('codex read failed'); } }); t.after(() => broken.dispose());
+  const brokenView = broken.createView(); await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(brokenView.published[0].sessions.map(s => s.id), ['c1']);
+  assert.match(brokenView.published[0].coverageMessage, /não foi possível ler/);
 });
 
 test('disposed views release listeners and cannot receive late session results', async t => {

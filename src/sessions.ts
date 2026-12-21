@@ -23,6 +23,8 @@ export interface SessionInfo {
 	 * gerado assim que ele chega, antes de o transcript gravá-lo, e a primeira mensagem antes disso.
 	 */
 	aliases: string[];
+	/** Ausente: conversa do Claude Code. */
+	provider?: 'codex';
 }
 
 interface SessionTitles { title: string; aliases: string[] }

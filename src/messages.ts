@@ -30,8 +30,8 @@ const REASONS: Record<string, string> = {
 	ambiguousRecoveryGuard: m('o registro de recuperação da revisão não pôde ser interpretado'),
 	orphanedRecoveryGuard: m('uma recuperação anterior foi interrompida e deixou o arquivo review-recovery.lock, que precisa ser conferido e removido manualmente com todas as janelas fechadas'),
 	// Captura e manutenção
-	captureInProgress: m('há uma captura do Claude em andamento. Aguarde alguns segundos e tente de novo'),
-	pendingCapture: m('há uma captura do Claude em andamento. Aguarde alguns segundos e tente de novo'),
+	captureInProgress: m('há uma captura da IA em andamento. Aguarde alguns segundos e tente de novo'),
+	pendingCapture: m('há uma captura da IA em andamento. Aguarde alguns segundos e tente de novo'),
 	captureMaintenanceLocked: m('outra manutenção está em andamento ou foi interrompida. Se persistir, use "Recuperar revisão bloqueada"'),
 	captureMaintenanceStillAlive: m('a manutenção pertence a um processo que ainda está em execução'),
 	captureMaintenanceOwnerLost: m('a guarda de manutenção foi substituída por outro processo'),

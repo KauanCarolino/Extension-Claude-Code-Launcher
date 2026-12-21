@@ -1,4 +1,4 @@
-// Painel "Mudanças do Claude". Monta tudo com textContent: nenhum texto vindo
+// Painel "Mudanças da IA". Monta tudo com textContent: nenhum texto vindo
 // dos arquivos ou do Claude é interpretado como HTML.
 (function () {
 	const { t, plural } = window.launcherL10n;
@@ -139,7 +139,7 @@
 		renderNotices(state);
 
 		if (!state.hasFolder) {
-			root.append(emptyState('folder-opened', t('Nenhuma pasta aberta'), t('Abra uma pasta de projeto para registrar as mudanças do Claude.')));
+			root.append(emptyState('folder-opened', t('Nenhuma pasta aberta'), t('Abra uma pasta de projeto para registrar as mudanças da IA.')));
 		} else {
 			renderContent(state);
 		}
@@ -311,7 +311,7 @@
 		} else if (state.entries.length > 0 && !state.coverageMessage && !readOnly) {
 			const done = el('p', 'all-reviewed');
 			done.append(icon('pass'), el('span', null, t('Nada para revisar')));
-			done.title = t('Todas as mudanças do Claude já foram aceitas ou recusadas');
+			done.title = t('Todas as mudanças da IA já foram aceitas ou recusadas');
 			root.append(done);
 		}
 
@@ -320,8 +320,8 @@
 				root.append(renderFirstCapture());
 			} else if (state.enabled) {
 				root.append(state.chat && state.chat.scoped
-					? emptyState('inbox', t('Esta conversa ainda não mudou arquivos'), t('Quando o Claude editar um arquivo nesta conversa, ele aparece aqui. Use "Ver todas" para ver as de outras conversas.'))
-					: emptyState('inbox', t('Nenhuma mudança ainda'), t('Peça ao Claude para editar um arquivo e ela aparece aqui, com o motivo e o diff.')));
+					? emptyState('inbox', t('Esta conversa ainda não mudou arquivos'), t('Quando a IA editar um arquivo nesta conversa, ele aparece aqui. Use "Ver todas" para ver as de outras conversas.'))
+					: emptyState('inbox', t('Nenhuma mudança ainda'), t('Peça ao Claude ou ao Codex para editar um arquivo e a mudança aparece aqui, com o diff.')));
 			}
 			return;
 		}
@@ -482,7 +482,7 @@
 			? state.captureHealth.some((health) => health.configuration === 'configured') : state.enabled;
 		const lead = el('div', 'toolbar-lead');
 		if (state.wide) {
-			lead.append(el('h1', 'page-title', t('Mudanças do Claude')));
+			lead.append(el('h1', 'page-title', t('Mudanças da IA')));
 		}
 		if (state.hasFolder) {
 			const status = el('span', 'status ' + (configured ? 'on' : 'off'));
@@ -503,7 +503,7 @@
 				icon: 'discard',
 				label: t('Desfazer recusa'),
 				command: 'undoReject',
-				title: t('Traz de volta as mudanças do Claude que você acabou de recusar'),
+				title: t('Traz de volta as mudanças da IA que você acabou de recusar'),
 				focusKey: 'undo',
 			}));
 		}
@@ -559,9 +559,9 @@
 		const box = el('div', 'intro');
 		const head = el('div', 'intro-head');
 		head.append(icon('history'));
-		head.append(el('span', 'intro-title', t('Registre o que o Claude muda')));
+		head.append(el('span', 'intro-title', t('Registre o que a IA muda')));
 		box.append(head);
-		box.append(el('p', null, t('Cada arquivo que o Claude editar fica guardado aqui: o que saiu, o que entrou e o motivo que ele deu. Você aceita ou recusa cada mudança.')));
+		box.append(el('p', null, t('Cada arquivo que o Claude ou o Codex editar fica guardado aqui: o que saiu, o que entrou e, no Claude, o motivo que ele deu. Você aceita ou recusa cada mudança.')));
 		box.append(el('p', 'muted small', t('Isso adiciona um hook em .claude/settings.local.json deste projeto e vale para conversas iniciadas depois de ativar.')));
 		box.append(el('p', 'muted small', t('Versões de arquivos e pedidos ficam salvos neste projeto. Confira as exclusões de privacidade nas configurações antes de ativar.')));
 		const actions = el('div', 'intro-actions');
@@ -596,7 +596,7 @@
 			label: state.wide ? t('Aceitar todos') : null,
 			ariaLabel: t('Aceitar todos'),
 			command: 'acceptAll',
-			title: t('Mantém tudo como o Claude deixou e tira os arquivos desta lista'),
+			title: t('Mantém tudo como a IA deixou e tira os arquivos desta lista'),
 			focusKey: 'acceptAll',
 		}));
 		headActions.append(button({
@@ -605,7 +605,7 @@
 			label: state.wide ? t('Recusar todos') : null,
 			ariaLabel: t('Recusar todos'),
 			command: 'rejectAll',
-			title: t('Volta cada arquivo para como era antes do Claude editar'),
+			title: t('Volta cada arquivo para como era antes da edição da IA'),
 			focusKey: 'rejectAll',
 		}));
 		head.append(headActions);
@@ -663,7 +663,7 @@
 				command: 'rejectFile',
 				extra: identity,
 				disabled: blocked,
-				title: blocked ? file.blockedReason : t('Recusar: volta este arquivo para como era antes do Claude'),
+				title: blocked ? file.blockedReason : t('Recusar: volta este arquivo para como era antes da IA'),
 				ariaLabel: t('Recusar {0}', file.file),
 				focusKey: 'reject:' + file.key,
 			}));
@@ -728,7 +728,7 @@
 				label: compact ? null : t('Aceitar pedido'),
 				command: 'acceptRequest',
 				extra: { request: entry.requestId },
-				title: t('Aceitar pedido: mantém o que o Claude mudou para atender este pedido'),
+				title: t('Aceitar pedido: mantém o que a IA mudou para atender este pedido'),
 				ariaLabel: t('Aceitar pedido'),
 				focusKey: 'request-accept:' + entry.requestId,
 			}));

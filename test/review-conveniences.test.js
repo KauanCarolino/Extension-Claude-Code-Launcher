@@ -15,7 +15,7 @@ test('o resumo agrupa por pedido, soma edições do mesmo arquivo e cita a expli
 		item('c.ts', { requestId: null, request: null, dir: '' }),
 	]);
 	assert.equal(text, [
-		'## Mudanças do Claude', '',
+		'## Mudanças da IA', '',
 		'### Pedido: Corrija o login', '',
 		'- `src/a.ts` — Editou (2 edições) · +3 −3 · aceita',
 		"- `src/b'x.ts` — Mudou por comando · +1 · recusada", '',
@@ -40,7 +40,7 @@ test('aceitar um pedido mantém só os arquivos cujas mudanças vieram todas del
 	let copied;
 	f.vscode.env = { clipboard: { writeText: async (text) => { copied = text; } } };
 	await f.controller.handleMessage({ command: 'copySummary' }, { postMessage: async () => undefined }, false);
-	assert.match(copied, /^## Mudanças do Claude\n/);
+	assert.match(copied, /^## Mudanças da IA\n/);
 	assert.match(copied, /### Pedido: Pedido um[\s\S]*`one\.txt`[\s\S]*aceita/);
 	assert.match(f.messages.at(-1), /Resumo de 3 arquivos copiado/);
 });

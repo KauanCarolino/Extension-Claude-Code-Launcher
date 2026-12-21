@@ -30,6 +30,11 @@ export interface HookOptions {
 	executable?: string;
 	/** Instala também os handlers do turno (UserPromptSubmit/Stop). Sem isso, eles são removidos. */
 	turnCapture?: boolean;
+	/**
+	 * `.codex/hooks.json`: só os handlers do turno (o Codex edita por `apply_patch`, sem caminho de arquivo na
+	 * entrada) e `command` como uma linha de shell, o único formato que o Codex aceita.
+	 */
+	harness?: 'codex';
 }
 export interface HookPlan {
 	kind: 'ready' | 'blocked';
@@ -117,8 +122,11 @@ export function planHooks(options: HookOptions): HookPlan {
 		kind: 'blocked', originalFingerprint: configFingerprint(originalText), originalText,
 		changed: false, active: false,
 	};
+	const codex = options.harness === 'codex';
 	if (!validPath(options.scriptPath) || (options.executable !== undefined
-		&& (!options.executable || /[\u0000-\u001f\u007f]/.test(options.executable)))) {
+		&& (!options.executable || /[\u0000-\u001f\u007f]/.test(options.executable)))
+		// A linha vai para um shell (cmd, PowerShell ou sh): aspas, $, crase e % mudariam o comando.
+		|| codex && /["$`%]/.test(options.scriptPath)) {
 		return { ...base, code: 'invalidHookPath' };
 	}
 	const parsed = parsedSettings(options.read);
@@ -130,8 +138,9 @@ export function planHooks(options: HookOptions): HookPlan {
 	if (ambiguousOwnership(hooks, options)) {
 		return { ...base, code: 'ambiguousHookOwnership' };
 	}
-	base.active = EDIT_HANDLERS.every((spec) => present(hooks, spec, options));
-	if (options.enable && options.capability.status !== 'confirmed') {
+	base.active = (codex ? TURN_HANDLERS : EDIT_HANDLERS).every((spec) => present(hooks, spec, options));
+	// No Codex a linha de shell é o formato documentado: não depende da capacidade conferida no Claude.
+	if (options.enable && !codex && options.capability.status !== 'confirmed') {
 		return { ...base, code: 'execArgumentsNotConfirmed' };
 	}
 	for (const spec of HANDLERS) {
@@ -151,7 +160,11 @@ export function planHooks(options: HookOptions): HookPlan {
 				next.push({ ...group, hooks: kept });
 			}
 		}
-		if (options.enable && (EDIT_HANDLERS.includes(spec) || options.turnCapture === true)) {
+		if (codex) {
+			if (options.enable && options.turnCapture === true && TURN_HANDLERS.includes(spec)) {
+				next.push({ hooks: [{ type: 'command', command: `node "${options.scriptPath.replace(/\\/g, '/')}" ${phase}`, timeout: 10 }] });
+			}
+		} else if (options.enable && (EDIT_HANDLERS.includes(spec) || options.turnCapture === true)) {
 			next.push({ ...(spec.matcher === undefined ? {} : { matcher: spec.matcher }), hooks: [{
 				type: 'command', command: options.executable ?? 'node',
 				args: [options.scriptPath, phase], timeout: 10,
@@ -171,7 +184,7 @@ export function planHooks(options: HookOptions): HookPlan {
 	}
 	const changed = JSON.stringify(settings) !== JSON.stringify(next);
 	return {
-		...base, kind: 'ready', changed, active: options.enable,
+		...base, kind: 'ready', changed, active: options.enable && (!codex || options.turnCapture === true),
 		nextText: changed ? `${JSON.stringify(next, null, 2)}\n` : originalText,
 	};
 }

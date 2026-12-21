@@ -1,6 +1,6 @@
 # Verificação e compatibilidade
 
-Detalhes de verificação do Launcher for Claude Code, separados do README para mantê-lo objetivo. O comportamento completo está na [referência](REFERENCIA.md). [English version](VERIFICATION.md).
+Detalhes de verificação do Launcher for Claude Code & Codex, separados do README para mantê-lo objetivo. O comportamento completo está na [referência](REFERENCIA.md). [English version](VERIFICATION.md).
 
 ## Escopo da verificação
 

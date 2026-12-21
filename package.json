@@ -1,8 +1,8 @@
 {
   "name": "launcher-for-claude-code",
-  "displayName": "Launcher for Claude Code",
+  "displayName": "Launcher for Claude Code & Codex",
   "description": "%extension.description%",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "publisher": "KauanDeveloper",
   "license": "MIT",
   "icon": "media/icon.png",
@@ -60,234 +60,234 @@
       {
         "command": "claude-code-launcher.openSidebar",
         "title": "%command.openSidebar%",
-        "category": "Launcher for Claude Code",
+        "category": "Launcher for Claude Code & Codex",
         "icon": "$(layout-sidebar-right)"
       },
       {
         "command": "claude-code-launcher.openTab",
         "title": "%command.openTab%",
-        "category": "Launcher for Claude Code",
+        "category": "Launcher for Claude Code & Codex",
         "icon": "$(open-preview)"
       },
       {
         "command": "claude-code-launcher.install",
         "title": "%command.install%",
-        "category": "Launcher for Claude Code"
+        "category": "Launcher for Claude Code & Codex"
       },
       {
         "command": "claude-code-launcher.showChanges",
         "title": "%command.showChanges%",
-        "category": "Launcher for Claude Code",
+        "category": "Launcher for Claude Code & Codex",
         "icon": "$(screen-full)"
       },
       {
         "command": "claude-code-launcher.enableChangeLog",
         "title": "%command.enableChangeLog%",
-        "category": "Launcher for Claude Code",
+        "category": "Launcher for Claude Code & Codex",
         "icon": "$(record)"
       },
       {
         "command": "claude-code-launcher.disableChangeLog",
         "title": "%command.disableChangeLog%",
-        "category": "Launcher for Claude Code",
+        "category": "Launcher for Claude Code & Codex",
         "icon": "$(debug-pause)"
       },
       {
         "command": "claude-code-launcher.clearChanges",
         "title": "%command.clearChanges%",
-        "category": "Launcher for Claude Code",
+        "category": "Launcher for Claude Code & Codex",
         "icon": "$(trash)"
       },
       {
         "command": "claude-code-launcher.clearAllReviewData",
         "title": "%command.clearAllReviewData%",
-        "category": "Launcher for Claude Code",
+        "category": "Launcher for Claude Code & Codex",
         "icon": "$(clear-all)"
       },
       {
         "command": "claude-code-launcher.releaseReviewWriter",
         "title": "%command.releaseReviewWriter%",
-        "category": "Launcher for Claude Code",
+        "category": "Launcher for Claude Code & Codex",
         "icon": "$(unlock)"
       },
       {
         "command": "claude-code-launcher.recoverReviewWriter",
         "title": "%command.recoverReviewWriter%",
-        "category": "Launcher for Claude Code",
+        "category": "Launcher for Claude Code & Codex",
         "icon": "$(lock)"
       },
       {
         "command": "claude-code-launcher.toggleInlineChanges",
         "title": "%command.toggleInlineChanges%",
-        "category": "Launcher for Claude Code"
+        "category": "Launcher for Claude Code & Codex"
       },
       {
         "command": "claude-code-launcher.hideInlineChanges",
         "title": "%command.hideInlineChanges%",
-        "category": "Launcher for Claude Code"
+        "category": "Launcher for Claude Code & Codex"
       },
       {
         "command": "claude-code-launcher.showInlineChanges",
         "title": "%command.showInlineChanges%",
-        "category": "Launcher for Claude Code"
+        "category": "Launcher for Claude Code & Codex"
       },
       {
         "command": "claude-code-launcher.compareInline",
         "title": "%command.compareInline%",
-        "category": "Launcher for Claude Code"
+        "category": "Launcher for Claude Code & Codex"
       },
       {
         "command": "claude-code-launcher.newTab",
         "title": "%command.newTab%",
-        "category": "Launcher for Claude Code",
+        "category": "Launcher for Claude Code & Codex",
         "icon": "$(add)"
       },
       {
         "command": "claude-code-launcher.acceptAllChanges",
         "title": "%command.acceptAllChanges%",
-        "category": "Launcher for Claude Code"
+        "category": "Launcher for Claude Code & Codex"
       },
       {
         "command": "claude-code-launcher.rejectAllChanges",
         "title": "%command.rejectAllChanges%",
-        "category": "Launcher for Claude Code"
+        "category": "Launcher for Claude Code & Codex"
       },
       {
         "command": "claude-code-launcher.acceptEverything",
         "title": "%command.acceptEverything%",
-        "category": "Launcher for Claude Code",
+        "category": "Launcher for Claude Code & Codex",
         "icon": "$(check-all)"
       },
       {
         "command": "claude-code-launcher.rejectEverything",
         "title": "%command.rejectEverything%",
-        "category": "Launcher for Claude Code",
+        "category": "Launcher for Claude Code & Codex",
         "icon": "$(close-all)"
       },
       {
         "command": "claude-code-launcher.undoReject",
         "title": "%command.undoReject%",
-        "category": "Launcher for Claude Code",
+        "category": "Launcher for Claude Code & Codex",
         "icon": "$(discard)"
       },
       {
         "command": "claude-code-launcher.nextChange",
         "title": "%command.nextChange%",
-        "category": "Launcher for Claude Code"
+        "category": "Launcher for Claude Code & Codex"
       },
       {
         "command": "claude-code-launcher.previousChange",
         "title": "%command.previousChange%",
-        "category": "Launcher for Claude Code"
+        "category": "Launcher for Claude Code & Codex"
       },
       {
         "command": "claude-code-launcher.acceptChange",
         "title": "%command.acceptChange%",
-        "category": "Launcher for Claude Code"
+        "category": "Launcher for Claude Code & Codex"
       },
       {
         "command": "claude-code-launcher.rejectChange",
         "title": "%command.rejectChange%",
-        "category": "Launcher for Claude Code"
+        "category": "Launcher for Claude Code & Codex"
       },
       {
         "command": "claude-code-launcher.refreshChanges",
         "title": "%command.refreshChanges%",
-        "category": "Launcher for Claude Code",
+        "category": "Launcher for Claude Code & Codex",
         "icon": "$(refresh)"
       },
       {
         "command": "claude-code-launcher.refreshSessions",
         "title": "%command.refreshSessions%",
-        "category": "Launcher for Claude Code",
+        "category": "Launcher for Claude Code & Codex",
         "icon": "$(refresh)"
       },
       {
         "command": "claude-code-launcher.skills.refresh",
         "title": "%command.skills.refresh%",
-        "category": "Launcher for Claude Code",
+        "category": "Launcher for Claude Code & Codex",
         "icon": "$(refresh)"
       },
       {
         "command": "claude-code-launcher.showSkills",
         "title": "%command.showSkills%",
-        "category": "Launcher for Claude Code",
+        "category": "Launcher for Claude Code & Codex",
         "icon": "$(sparkle)"
       },
       {
         "command": "claude-code-launcher.showPlugins",
         "title": "%command.showPlugins%",
-        "category": "Launcher for Claude Code",
+        "category": "Launcher for Claude Code & Codex",
         "icon": "$(extensions)"
       },
       {
         "command": "claude-code-launcher.showChats",
         "title": "%command.showChats%",
-        "category": "Launcher for Claude Code",
+        "category": "Launcher for Claude Code & Codex",
         "icon": "$(comment-discussion)"
       },
       {
         "command": "claude-code-launcher.showRules",
         "title": "%command.showRules%",
-        "category": "Launcher for Claude Code",
+        "category": "Launcher for Claude Code & Codex",
         "icon": "$(law)"
       },
       {
         "command": "claude-code-launcher.showAgents",
         "title": "%command.showAgents%",
-        "category": "Launcher for Claude Code",
+        "category": "Launcher for Claude Code & Codex",
         "icon": "$(hubot)"
       },
       {
         "command": "claude-code-launcher.showMcp",
         "title": "%command.showMcp%",
-        "category": "Launcher for Claude Code",
+        "category": "Launcher for Claude Code & Codex",
         "icon": "$(plug)"
       },
       {
         "command": "claude-code-launcher.showPermissions",
         "title": "%command.showPermissions%",
-        "category": "Launcher for Claude Code",
+        "category": "Launcher for Claude Code & Codex",
         "icon": "$(shield)"
       },
       {
         "command": "claude-code-launcher.showHooks",
         "title": "%command.showHooks%",
-        "category": "Launcher for Claude Code",
+        "category": "Launcher for Claude Code & Codex",
         "icon": "$(zap)"
       },
       {
         "command": "claude-code-launcher.showOrchestra",
         "title": "%command.showOrchestra%",
-        "category": "Launcher for Claude Code",
+        "category": "Launcher for Claude Code & Codex",
         "icon": "$(rocket)"
       },
       {
         "command": "claude-code-launcher.showSettings",
         "title": "%command.showSettings%",
-        "category": "Launcher for Claude Code",
+        "category": "Launcher for Claude Code & Codex",
         "icon": "$(settings-gear)"
       },
       {
         "command": "claude-code-launcher.openWalkthrough",
         "title": "%command.openWalkthrough%",
-        "category": "Launcher for Claude Code",
+        "category": "Launcher for Claude Code & Codex",
         "icon": "$(book)"
       },
       {
         "command": "claude-code-launcher.acceptChangeAtCursor",
         "title": "%command.acceptChangeAtCursor%",
-        "category": "Launcher for Claude Code"
+        "category": "Launcher for Claude Code & Codex"
       },
       {
         "command": "claude-code-launcher.rejectChangeAtCursor",
         "title": "%command.rejectChangeAtCursor%",
-        "category": "Launcher for Claude Code"
+        "category": "Launcher for Claude Code & Codex"
       },
       {
         "command": "claude-code-launcher.copyChangesSummary",
         "title": "%command.copyChangesSummary%",
-        "category": "Launcher for Claude Code",
+        "category": "Launcher for Claude Code & Codex",
         "icon": "$(copy)"
       }
     ],
@@ -445,7 +445,7 @@
       "activitybar": [
         {
           "id": "claude-code-launcher",
-          "title": "Launcher for Claude Code",
+          "title": "Launcher for Claude Code & Codex",
           "icon": "media/icon.svg"
         }
       ]
@@ -455,7 +455,7 @@
         {
           "type": "webview",
           "id": "claude-code-launcher.home",
-          "name": "Launcher for Claude Code"
+          "name": "Launcher for Claude Code & Codex"
         },
         {
           "type": "webview",
@@ -466,7 +466,7 @@
       ]
     },
     "configuration": {
-      "title": "Launcher for Claude Code",
+      "title": "Launcher for Claude Code & Codex",
       "properties": {
         "claudeCodeLauncher.inlineChanges": {
           "type": "boolean",

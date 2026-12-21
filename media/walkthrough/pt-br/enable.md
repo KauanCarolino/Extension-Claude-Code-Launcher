@@ -4,7 +4,7 @@ Ao ativar, o launcher adiciona hooks em `.claude/settings.local.json` deste proj
 
 - O hook só observa: ele não aprova nem bloqueia nenhuma ferramenta.
 - Ele roda com o comando `node`, que precisa estar no `PATH`.
-- Arquivos como `.env` e chaves privadas não são copiados. Confira as exclusões em **Configurações › Launcher for Claude Code**.
+- Arquivos como `.env` e chaves privadas não são copiados. Confira as exclusões em **Configurações › Launcher for Claude Code & Codex**.
 - Tudo fica no seu disco; nada é enviado a serviço externo.
 
 O que comandos de terminal, ferramentas MCP e geradores mudam também entra na revisão: o hook anota o projeto quando você envia o pedido e compara ao fim da resposta. Essas mudanças aparecem como **Mudou por comando**. Para desligar, use a configuração `claudeCodeLauncher.captureCommandChanges`.

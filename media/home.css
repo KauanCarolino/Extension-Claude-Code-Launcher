@@ -93,6 +93,11 @@ body {
 	white-space: nowrap;
 }
 
+.chip.provider {
+	background: var(--vscode-badge-background);
+	color: var(--vscode-badge-foreground);
+}
+
 .row-time {
 	flex: none;
 	color: var(--muted);

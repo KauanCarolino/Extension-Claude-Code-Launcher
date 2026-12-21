@@ -1,20 +1,20 @@
-# Launcher for Claude Code
+# Launcher for Claude Code & Codex
 
 [Read in English](https://github.com/KauanCarolino/Extension-Claude-Code-Launcher/blob/main/README.md)
 
 Abre o chat oficial do Claude Code no VS Code e no Cursor e mostra, arquivo por arquivo, o que o Claude mudou, para você aceitar ou recusar cada mudança.
 
-Extensão independente: não é feita nem mantida pela Anthropic. "Claude" e "Claude Code" são marcas da Anthropic.
+Extensão independente: não é feita nem mantida pela Anthropic nem pela OpenAI. "Claude" e "Claude Code" são marcas da Anthropic; "Codex" é marca da OpenAI.
 
 ![Painel Mudanças em português, com o pedido, os arquivos para revisar e o diff](https://raw.githubusercontent.com/KauanCarolino/Extension-Claude-Code-Launcher/main/docs/images/changes-panel.pt-br.png)
 
 ## O que ela faz
 
-- **Abre o chat** na barra lateral ou em abas do editor, pelo ícone no título do editor ou pelo item **Claude** na barra de status. No Cursor, onde a barra lateral do Claude Code fica dentro do Explorer, esses atalhos mostram o chat em aba. A view do launcher lista as conversas do projeto para você retomar qualquer uma.
+- **Abre o chat** na barra lateral ou em abas do editor, pelo ícone no título do editor ou pelo item **Claude** na barra de status. No Cursor, onde a barra lateral do Claude Code fica dentro do Explorer, esses atalhos mostram o chat em aba. A view do launcher lista as conversas do projeto para você retomar qualquer uma. As conversas do Codex nas mesmas pastas também aparecem ali, com a etiqueta **Codex**, e abrem na extensão do Codex, que também ganha um botão **Nova conversa no Codex**.
 - **Revisa as mudanças do Claude.** Cada arquivo que o Claude edita aparece em **Mudanças**, agrupado pelo seu pedido, com o diff e o que ele disse antes de editar. Aceite ou recuse o arquivo inteiro, um trecho ou o pedido inteiro, no painel ou direto no editor, e desfaça uma recusa.
-- **Captura o que os comandos mudaram.** Formatadores, `npm install`, geradores de código e ferramentas MCP mudam arquivos sem passar pelas ferramentas de edição do Claude. Ao fim de cada resposta, o launcher compara o projeto com o estado do momento em que você enviou o pedido e lista essas mudanças como **Mudou por comando**, prontas para revisar e recusar.
+- **Captura o que os comandos mudaram.** Formatadores, `npm install`, geradores de código e ferramentas MCP mudam arquivos sem passar pelas ferramentas de edição do Claude. Ao fim de cada resposta, o launcher compara o projeto com o estado do momento em que você enviou o pedido e lista essas mudanças como **Mudou por comando**, prontas para revisar e recusar. Com o Codex na máquina, o registro instala a mesma captura para ele, e os arquivos que o Codex muda aparecem do mesmo jeito depois que você aprova os hooks no `/hooks` do Codex.
 - **Copia um resumo para o PR.** Um clique põe na área de transferência um resumo em markdown das mudanças, agrupado por pedido.
-- **Gerencia skills, plugins, regras, agentes, servidores MCP, permissões e hooks** em abas próprias, inclusive em workspaces com várias pastas.
+- **Gerencia skills, plugins, regras, agentes, servidores MCP, permissões e hooks** em abas próprias, inclusive em workspaces com várias pastas. As abas Skills, Regras e MCP também mostram as skills, os `AGENTS.md` e os servidores MCP do Codex.
 - **Orquestrador (experimental).** A aba **Orquestrador** recebe um pedido e o entrega à CLI `orquestra`, que vem com a extensão. A CLI planeja, mostra o plano, executa cada passo no Claude Code ou no Codex com o seu próprio login de assinatura, faz um commit por passo num branch `orquestra/…`, roda o teste do projeto e, se você pedir, abre o PR. Nada é editado antes de você confirmar o plano: se o pedido é vago, o planner pergunta primeiro, e você pode pedir mudanças no plano ou tirar passos. Quando a tarefa termina ou para, uma notificação avisa e o card diz o que fazer. A extensão em si nunca roda `git` nem `gh`. [Como funciona](https://github.com/KauanCarolino/Extension-Claude-Code-Launcher/blob/main/orchestrator/README.md).
 
 O chat, o login, os modelos e as permissões continuam com a extensão oficial **Claude Code** (`anthropic.claude-code`).
@@ -25,7 +25,7 @@ O chat, o login, os modelos e as permissões continuam com a extensão oficial *
 
 ## Começando
 
-O passo a passo (**Launcher for Claude Code: Abrir o passo a passo**) abre na instalação e percorre estas etapas:
+O passo a passo (**Launcher for Claude Code & Codex: Abrir o passo a passo**) abre na instalação e percorre estas etapas:
 
 1. Instalar a extensão oficial do Claude Code. O launcher oferece o botão **Instalar**.
 2. Abrir a pasta do projeto.
@@ -41,7 +41,7 @@ O passo a passo (**Launcher for Claude Code: Abrir o passo a passo**) abre na in
 ## Privacidade e dados locais
 
 - Tudo fica no seu disco. Nada é enviado a serviço externo.
-- O registro adiciona hooks ao `.claude/settings.local.json` do projeto e guarda as cópias em `.claude/launcher-changes/`, que ganha um `.gitignore` próprio. O hook só observa: ele nunca aprova nem bloqueia uma ferramenta, e nunca executa nada do seu projeto.
+- O registro adiciona hooks ao `.claude/settings.local.json` do projeto e guarda as cópias em `.claude/launcher-changes/`, que ganha um `.gitignore` próprio. O hook só observa: ele nunca aprova nem bloqueia uma ferramenta, e nunca executa nada do seu projeto. Com o Codex na máquina, ele também grava os hooks do turno em `.codex/hooks.json`, que o git não ignora: não o envie, porque o caminho do script é da sua máquina.
 - Para capturar o que os comandos mudaram, o hook anota o estado do projeto quando você envia o pedido e guarda cópias dos arquivos de texto, dentro de metade do orçamento de armazenamento e até 2.000 arquivos. `.git`, `node_modules`, `.claude` e o que os `.gitignore` do projeto listam (em qualquer pasta, com negações `!`) ficam de fora. Para desligar: `claudeCodeLauncher.captureCommandChanges`.
 - Arquivos `.env`, chaves privadas, certificados e arquivos de credenciais nunca são copiados (`claudeCodeLauncher.historyExcludedPatterns`). O histórico revisado é limpo depois de 30 dias.
 - Mudanças feitas fora do Claude (por você ou por outros programas) não são capturadas enquanto ele está parado. Durante uma resposta, são: o hook compara o projeto antes e depois e não sabe quem salvou um arquivo, então elas aparecem como **Mudou por comando**. Confira essas antes de recusar.
