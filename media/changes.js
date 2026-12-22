@@ -559,7 +559,7 @@
 		const box = el('div', 'intro');
 		const head = el('div', 'intro-head');
 		head.append(icon('history'));
-		head.append(el('span', 'intro-title', t('Registre o que a IA muda')));
+		head.append(el('span', 'intro-title', t('Acompanhe o que a IA altera')));
 		box.append(head);
 		box.append(el('p', null, t('Cada arquivo que o Claude ou o Codex editar fica guardado aqui: o que saiu, o que entrou e, no Claude, o motivo que ele deu. Você aceita ou recusa cada mudança.')));
 		box.append(el('p', 'muted small', t('Isso adiciona um hook em .claude/settings.local.json deste projeto e vale para conversas iniciadas depois de ativar.')));

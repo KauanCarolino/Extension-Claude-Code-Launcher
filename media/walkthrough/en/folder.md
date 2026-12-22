@@ -1,7 +1,7 @@
-# A project folder
+# Organized by project
 
-Claude Code indexes conversations by the folder they were started in, and the review keeps its data inside that folder, in `.claude/launcher-changes/`.
+Conversations are tied to the folder they were started in, and the review data lives inside it, in `.claude/launcher-changes/`.
 
-That folder gets its own `.gitignore`: nothing in it goes into the repository.
+That directory has its own `.gitignore`: nothing in it is sent to the repository.
 
-Multi-root workspaces work: each folder has its own change log, skills, rules and MCP servers.
+In multi-root workspaces, each folder keeps its own change log, as well as its own skills, rules and MCP servers.

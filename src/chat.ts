@@ -7,6 +7,7 @@ import { CHAT_MODES, ClaudeAgent, CodexAgent, findCodex, type ChatAgent, type Ch
 import { CODEX_SESSION_PREFIX, listCodexSessionsAsync, localCodexHome } from './codex-sessions';
 import { MAX_PASTE_BYTES, validateMessage, type HistoryMessage } from './history';
 import { htmlLanguage, t, webviewDictionaryScript } from './i18n';
+import type { LoginController } from './login';
 import { findClaude } from './plugins';
 import { listSessionsAsync } from './sessions';
 
@@ -196,6 +197,13 @@ class Conversation {
 		this.host.postState();
 	}
 
+	/** O processo aberto antes do login não o enxerga: outro assume, e a conversa segue. */
+	signedIn(visible: boolean): void {
+		if (this.busy) { return; }
+		this.stopAgent();
+		if (visible) { void this.ensureAgent(); }
+	}
+
 	/** Outra conversa na mesma aba. */
 	private reset(): void {
 		this.queue = []; this.dropPasted();
@@ -243,7 +251,7 @@ class Conversation {
 			return agent;
 		} catch (error) {
 			agent?.dispose();
-			if (current()) { this.starting = undefined; this.fail(error); this.host.postState(); }
+			if (current()) { this.starting = undefined; this.fail(error); this.host.postState(); this.host.checkLogin(); }
 			return undefined;
 		}
 	}
@@ -329,7 +337,7 @@ class Conversation {
 			case 'done': case 'exit':
 				this.close(() => true);
 				// Sem cota ou sem login, a fila inteira se perderia em erros: ela espera a pessoa liberar.
-				if (event.error) { this.push({ kind: 'error', text: event.error }); this.holdQueue(); }
+				if (event.error) { this.push({ kind: 'error', text: event.error }); this.holdQueue(); this.host.checkLogin(); }
 				// O processo caiu: a próxima mensagem abre outro e retoma a mesma conversa.
 				if (event.type === 'exit') { this.stopAgent(); }
 				this.busy = false;
@@ -364,13 +372,16 @@ export class ChatController implements vscode.WebviewViewProvider, vscode.Dispos
 	private active: Conversation;
 	openFile: string | undefined;
 	private readonly subscriptions: vscode.Disposable[] = [];
+	private signedOut: ProviderId[] = [];
 
-	constructor(private readonly context: vscode.ExtensionContext, private readonly preferred: () => ProviderId) {
+	constructor(private readonly context: vscode.ExtensionContext, private readonly preferred: () => ProviderId,
+		private readonly logins: Pick<LoginController, 'signedOut' | 'onDidChange' | 'refresh' | 'signIn'>) {
 		this.active = this.create();
 		this.tabs = [this.active];
 		this.trackEditor(vscode.window.activeTextEditor);
 		for (const id of [ChatController.viewId, ChatController.sidebarViewId]) { this.subscriptions.push(vscode.window.registerWebviewViewProvider(id, this)); }
 		void this.placeView();
+		this.subscriptions.push(logins.onDidChange(() => this.loginChanged()));
 		this.subscriptions.push(vscode.window.onDidChangeActiveTextEditor((editor) => this.trackEditor(editor)),
 			vscode.workspace.onDidChangeWorkspaceFolders(() => { this.tabs.forEach((tab) => tab.folderChanged()); this.postState(); }),
 			vscode.extensions.onDidChange(() => this.tabs.filter((tab) => tab.missing).forEach((tab) => void tab.ensureAgent())));
@@ -386,6 +397,14 @@ export class ChatController implements vscode.WebviewViewProvider, vscode.Dispos
 	private async placeView(): Promise<void> {
 		const accepted = (await vscode.commands.getCommands(true)).includes('workbench.view.extension.claude-code-launcher-chat');
 		await vscode.commands.executeCommand('setContext', 'claudeCodeLauncher.chatInSidebar', !accepted);
+	}
+
+	checkLogin(): void { void this.logins.refresh(); }
+	private loginChanged(): void {
+		const entered = this.signedOut.filter((id) => !this.logins.signedOut.includes(id));
+		this.signedOut = [...this.logins.signedOut];
+		this.tabs.filter((tab) => entered.includes(tab.provider)).forEach((tab) => tab.signedIn(tab === this.active));
+		this.postState();
 	}
 
 	saved(): Saved { return this.context.globalState.get<Saved>(SAVED_KEY, {}); }
@@ -424,7 +443,7 @@ export class ChatController implements vscode.WebviewViewProvider, vscode.Dispos
 	postState(): void {
 		if (!this.view) { return; }
 		this.post({ type: 'state', ...this.active.state(), tab: this.active.id, tabs: this.tabs.map((tab) => tab.summary()),
-			openFile: this.openFile && path.basename(this.openFile), hasFolder: !!this.folder() });
+			openFile: this.openFile && path.basename(this.openFile), hasFolder: !!this.folder(), signedOut: this.signedOut });
 		const waiting = this.tabs.reduce((sum, tab) => sum + tab.waiting, 0);
 		this.view.badge = waiting ? { value: waiting, tooltip: t('O chat espera a sua permissão') } : undefined;
 	}
@@ -432,7 +451,8 @@ export class ChatController implements vscode.WebviewViewProvider, vscode.Dispos
 	private async handle(tab: Conversation, message: HistoryMessage): Promise<void> {
 		const { command, key } = message;
 		switch (command) {
-			case 'ready': this.select(this.active); await this.active.ensureAgent(); return;
+			case 'ready': this.select(this.active); this.checkLogin(); await this.active.ensureAgent(); return;
+			case 'login': if (key === 'claude' || key === 'codex') { await this.logins.signIn(key); } return;
 			case 'new': await this.open(this.create()); return;
 			case 'selectTab': { const next = this.tabs.find((item) => item.id === key); if (next) { this.select(next); } return; }
 			case 'closeTab': { const closing = this.tabs.find((item) => item.id === key); if (closing) { await this.closeTab(closing); } return; }

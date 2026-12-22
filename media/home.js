@@ -219,6 +219,9 @@
 			root.append(renderHint('warning', state.coverageMessage, 'notice'));
 		}
 		if (state.installed || state.codexInstalled) {
+			for (const id of state.signedOut || []) {
+				root.append(button({ className: 'btn-primary btn-wide', icon: 'sign-in', label: t('Fazer login no {0}', id === 'codex' ? 'Codex' : 'Claude Code'), command: 'login', extra: { key: id }, title: t('Entre com a sua conta para começar. O login é concluído no terminal e no navegador.'), focusKey: 'login:' + id }));
+			}
 			if (state.codexInstalled && state.codexFirst) { root.append(renderNewCodex()); }
 			if (state.installed) { root.append(renderNew()); }
 			if (state.codexInstalled && !state.codexFirst) { root.append(renderNewCodex()); }
@@ -276,8 +279,8 @@
 	function renderNotInstalled() {
 		const box = el('div', 'empty-state');
 		box.append(icon('sparkle'));
-		box.append(el('p', 'empty-title', t('Escolha uma extensão de chat')));
-		box.append(el('p', null, t('Instale o Claude Code ou o Codex para abrir suas conversas aqui.')));
+		box.append(el('p', 'empty-title', t('Instale uma extensão de chat')));
+		box.append(el('p', null, t('O launcher trabalha com o Claude Code e o Codex. Instale um deles para iniciar e retomar conversas.')));
 		box.append(button({ className: 'btn-primary', icon: 'cloud-download', label: t('Instalar Claude Code'), command: 'install', focusKey: 'install' }));
 		box.append(button({ className: 'btn-primary', icon: 'extensions', label: t('Ver Codex na loja'), command: 'codexStore', focusKey: 'codexStore' }));
 		return box;
@@ -334,7 +337,7 @@
 			return;
 		}
 		if (state.sessions.length === 0 && tabs.length === 0) {
-			root.append(renderHint('comment-discussion', t('Nenhuma conversa neste projeto ainda. Comece uma nova acima.')));
+			root.append(renderHint('comment-discussion', t('Este projeto ainda não tem conversas. Inicie a primeira nos botões acima.')));
 			return;
 		}
 		if (query && shownTabs.length === 0 && shownRecent.length === 0) {

@@ -11,6 +11,7 @@ import { ManagedPreference, PreferenceManager } from './preferences';
 import { validateMessage } from './history';
 import { SettingsController } from './settings-view';
 import { ChatController } from './chat';
+import { LoginController } from './login';
 import { configureLanguage, htmlLanguage, resolveLanguage, t, webviewDictionaryScript } from './i18n';
 
 import { randomBytes } from 'crypto';
@@ -30,7 +31,7 @@ class LauncherViewProvider implements vscode.WebviewViewProvider, vscode.Disposa
 	private disposed = false;
 	private viewSubscriptions: vscode.Disposable[] = [];
 
-	constructor(private readonly context: vscode.ExtensionContext) {}
+	constructor(private readonly context: vscode.ExtensionContext, private readonly logins: LoginController) {}
 
 	resolveWebviewView(webviewView: vscode.WebviewView): void {
 		if (this.disposed) { return; }
@@ -41,6 +42,7 @@ class LauncherViewProvider implements vscode.WebviewViewProvider, vscode.Disposa
 		webviewView.webview.html = this.html(webviewView.webview, media);
 		this.viewSubscriptions.push(webviewView.onDidChangeVisibility(() => {
 			if (webviewView.visible) {
+				void this.logins.refresh();
 				void this.postState();
 			}
 		}), webviewView.onDidDispose(() => {
@@ -55,6 +57,12 @@ class LauncherViewProvider implements vscode.WebviewViewProvider, vscode.Disposa
 			if (!message || this.disposed || this.view !== webviewView) { return; }
 			try {
 				switch (message.command) {
+					case 'ready':
+						void this.logins.refresh();
+						break;
+					case 'login':
+						if (message.key === 'claude' || message.key === 'codex') { await this.logins.signIn(message.key); }
+						break;
 					case 'openSidebar':
 						await openDefaultChat('sidebar');
 						break;
@@ -162,6 +170,7 @@ class LauncherViewProvider implements vscode.WebviewViewProvider, vscode.Disposa
 			hasFolder: folders.length > 0,
 			openTabs,
 			sessions,
+			signedOut: this.logins.signedOut,
 		});
 	}
 
@@ -339,14 +348,16 @@ export function activate(context: vscode.ExtensionContext): void {
 		write: async (section, key, value, target) => { await vscode.workspace.getConfiguration(section).update(key, value,
 			target === 'global' ? vscode.ConfigurationTarget.Global : vscode.ConfigurationTarget.Workspace); },
 	}, scope);
-	provider = new LauncherViewProvider(context);
+	const logins = new LoginController();
+	provider = new LauncherViewProvider(context, logins);
+	context.subscriptions.push(logins, logins.onDidChange(() => provider?.refresh(0)));
 	changes = registerChanges(context);
 	registerInline(context, changes);
 	scheduleActiveChat(1000);
 	skills = registerSkills(context, (message) => { void provider?.postRaw(message); });
 	orchestra = new OrchestraController(context, (message) => { void provider?.postRaw(message); }, () => provider?.isVisible() ?? false);
 	settings = new SettingsController(context.extension, (message) => { void provider?.postRaw(message); });
-	const chat = new ChatController(context, () => prefersCodex() ? 'codex' : 'claude');
+	const chat = new ChatController(context, () => prefersCodex() ? 'codex' : 'claude', logins);
 	context.subscriptions.push(orchestra, settings, chat);
 	catalogs = registerCatalogs(context, (message) => { void provider?.postRaw(message); }, (panel) => {
 		if (!orchestra) { return; }
@@ -364,6 +375,8 @@ export function activate(context: vscode.ExtensionContext): void {
 		vscode.commands.registerCommand('claude-code-launcher.install', () => installClaude()),
 		vscode.commands.registerCommand('claude-code-launcher.openWalkthrough', () => vscode.commands.executeCommand('workbench.action.openWalkthrough', `${context.extension.id}#gettingStarted`, false)),
 		vscode.commands.registerCommand('claude-code-launcher.codexStore', showCodexStore),
+		vscode.commands.registerCommand('claude-code-launcher.loginClaude', () => logins.signIn('claude')),
+		vscode.commands.registerCommand('claude-code-launcher.loginCodex', () => logins.signIn('codex')),
 		vscode.commands.registerCommand('claude-code-launcher.newCodex', () => openCodex('tab')),
 		vscode.commands.registerCommand('claude-code-launcher.newTab', () => openDefaultChat('tab')),
 		vscode.commands.registerCommand('claude-code-launcher.refreshSessions', () => provider?.refresh(0)),

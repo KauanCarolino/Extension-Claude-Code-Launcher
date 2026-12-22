@@ -29,10 +29,11 @@ Cada extensão oficial cuida do seu chat, login, modelos e permissões.
 O passo a passo (**Launcher for Claude Code & Codex: Abrir o passo a passo**) abre na instalação e percorre estas etapas:
 
 1. Instalar e abrir a extensão oficial do Claude Code ou do Codex.
-2. Abrir a pasta do projeto.
-3. Executar **Ativar registro de mudanças**. O hook roda com `node`, então o Node.js precisa estar no `PATH`.
-4. No Codex, aprovar os hooks em `/hooks`. Começar uma conversa nova e pedir uma edição.
-5. Revisar a mudança em **Mudanças** ou no editor.
+2. Fazer login na conta do agente que você vai usar.
+3. Abrir a pasta do projeto.
+4. Executar **Ativar registro de mudanças**. O hook roda com `node`, então o Node.js precisa estar no `PATH`.
+5. No Codex, aprovar os hooks em `/hooks`. Começar uma conversa nova e pedir uma edição.
+6. Revisar a mudança em **Mudanças** ou no editor.
 
 | Atalho | Windows e Linux | macOS |
 | --- | --- | --- |

@@ -178,14 +178,38 @@ function controller({ saved = {}, folder = '/p', bin = '/bin/x', failStart = fal
   const stubs = { vscode, './chat-agents': { ...agents, ClaudeAgent: Fake, CodexAgent: Fake, findCodex: async () => bin }, './plugins': { findClaude: async () => bin },
     './sessions': { listSessionsAsync: async () => ({ sessions: state.sessions }) },
     './codex-sessions': { CODEX_SESSION_PREFIX: 'codex:', localCodexHome: () => '/codex', listCodexSessionsAsync: async () => ({ sessions: state.codexSessions }) } };
+  const logins = { signedOut: [], asked: [], onDidChange: (fn) => { logins.fire = fn; return disposable(); }, refresh: async () => {}, signIn: async (id) => { logins.asked.push(id); } };
   const module = { exports: {} }, filename = path.join(OUT, 'chat.js');
   vm.runInNewContext(fs.readFileSync(filename, 'utf8'), { module, exports: module.exports, Error, require: (id) => stubs[id] ?? require(id.startsWith('.') ? path.join(OUT, id) : id) }, { filename });
-  const chat = new module.exports.ChatController({ extensionUri: '/ext', globalState: { get: () => state.saved, update: async (_key, value) => { state.saved = value; } } }, () => 'claude');
+  const chat = new module.exports.ChatController({ extensionUri: '/ext', globalState: { get: () => state.saved, update: async (_key, value) => { state.saved = value; } } }, () => 'claude', logins);
   let receive;
   chat.resolveWebviewView({ onDidDispose: disposable, webview: { cspSource: 'csp', asWebviewUri: String, postMessage: async (message) => { posted.push(JSON.parse(JSON.stringify(message))); }, onDidReceiveMessage: (fn) => { receive = fn; } } });
-  return { contexts, chat, created, state, receive: (message) => receive(message), last: () => posted.filter((message) => message.type === 'state').at(-1),
+  return { logins, contexts, chat, created, state, receive: (message) => receive(message), last: () => posted.filter((message) => message.type === 'state').at(-1),
     posted, items: () => JSON.parse(JSON.stringify(chat.active.items)) };
 }
+
+test('sem login, a view oferece o botão; depois dele o agente é reaberto', async () => {
+  const f = controller();
+  await f.receive({ command: 'ready' });
+  f.logins.signedOut = ['claude', 'codex'];
+  f.logins.fire();
+  assert.deepEqual(f.last().signedOut, ['claude', 'codex']);
+  await f.receive({ command: 'login', key: 'codex' });
+  await f.receive({ command: 'login', key: 'outro' });
+  assert.deepEqual(f.logins.asked, ['codex']);
+  f.logins.signedOut = ['codex'];
+  f.logins.fire();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual([f.created.length, f.created[0].disposed, f.last().signedOut], [2, true, ['codex']]);
+});
+
+test('só a resposta explícita da CLI pede login', () => {
+  assert.equal(agents.saysSignedOut('claude', '{"loggedIn": false}'), true);
+  assert.equal(agents.saysSignedOut('codex', 'Not logged in'), true);
+  for (const [provider, output] of [['claude', '{"loggedIn": true}'], ['claude', 'erro'], ['claude', ''], ['codex', 'Logged in using ChatGPT'], ['codex', '']]) {
+    assert.equal(agents.saysSignedOut(provider, output), false, output);
+  }
+});
 
 test('a escolha é guardada por agente, cabe no modelo e vai com a mensagem', async () => {
   const f = controller();

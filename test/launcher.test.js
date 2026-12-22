@@ -93,6 +93,7 @@ function fixture(options = {}) {
       if (id === './catalog-view') return { registerCatalogs() {} };
       if (id === './orchestra-view') return { OrchestraController: class { dispose() {} } };
       if (id === './settings-view') return { SettingsController: class { dispose() {} } };
+      if (id === './login') return { LoginController: class { signedOut = []; onDidChange = event; async refresh() {} dispose() {} } };
       if (id === './chat') return { ChatController: class { dispose() {} } };
       if (id === './sessions') return { sessionsDir: () => '/fixture/sessions',
         listSessionsAsync: options.listSessions || (async () => ({ sessions: [], partial: false })) };

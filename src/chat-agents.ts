@@ -3,7 +3,7 @@
  * (`claude -p` em stream-json, o protocolo do Agent SDK) e o Codex (`codex app-server`, o da extensão da OpenAI).
  * Uma mensagem JSON por linha nos dois sentidos. Aqui cada protocolo vira os mesmos eventos. Sem dependência do VS Code.
  */
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { isFile } from './catalog';
@@ -73,6 +73,20 @@ function cleanEnv(): NodeJS.ProcessEnv {
 	const env = { ...process.env };
 	for (const key of ['CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_CODE_SSE_PORT', 'CODEX_SANDBOX', 'CODEX_SANDBOX_NETWORK_DISABLED', 'CODEX_THREAD_ID']) { delete env[key]; }
 	return env;
+}
+
+/** Só a resposta explícita da CLI conta: falha, demora ou saída desconhecida não pedem login a quem já o fez. */
+export function saysSignedOut(provider: ProviderId, output: string): boolean {
+	if (provider === 'codex') { return /^not logged in/im.test(output); }
+	try { return object(JSON.parse(output)).loggedIn === false; } catch { return false; }
+}
+
+/** Pergunta à própria CLI, sem chamar modelo. */
+export function signedOut(provider: ProviderId, bin: string): Promise<boolean> {
+	const args = provider === 'claude' ? ['auth', 'status', '--json'] : ['login', 'status'];
+	return new Promise((resolve) => {
+		execFile(bin, args, { env: cleanEnv(), timeout: 15_000, windowsHide: true }, (_error, stdout, stderr) => resolve(saysSignedOut(provider, `${stdout}\n${stderr}`.trim()))).stdin?.end();
+	});
 }
 
 abstract class JsonLinesAgent {

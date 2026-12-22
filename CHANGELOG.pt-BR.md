@@ -7,6 +7,7 @@ O projeto segue [Versionamento Semântico](https://semver.org/lang/pt-BR/) a par
 ### Adicionado
 
 - **Chat do Launcher.** Uma view de chat na barra lateral secundária, ao lado do Claude Code e do Codex, para conversar com o Claude Code ou o Codex na mesma caixa de mensagem: agente, modelo, intensidade, modo de permissão, comandos com `/` e anexos, inclusive imagens e arquivos colados. As conversas ficam em abas, e o Claude Code e o Codex podem se revezar na mesma: quem entra recebe o que já foi dito e feito; cada resposta mostra o agente, o modelo e a intensidade que a escreveram; mensagens enviadas durante uma resposta entram numa fila que dá para reordenar, pausar e cancelar; e os botões do topo abrem o histórico, as configurações e uma conversa nova. Usa o programa e o login das extensões oficiais.
+- **Login pelo launcher.** Sem login no Claude Code ou no Codex, o Chat do Launcher, a aba Conversas e o guia de primeiros passos mostram o botão **Fazer login**, que abre o login oficial num terminal.
 - **Conversas do Codex na aba Conversas.** As conversas que você teve com o Codex nas pastas abertas aparecem na mesma lista, com a etiqueta **Codex**, e o clique as abre na extensão do Codex (`openai.chatgpt`). Elas são lidas de `~/.codex/sessions/` (ou `CODEX_HOME`), com o nome do índice do próprio Codex; execuções do orquestrador e subagentes ficam de fora.
 - **Mudanças do Codex na revisão.** Com o Codex na máquina, **Ativar registro de mudanças** também instala a captura do turno em `.codex/hooks.json`, e os arquivos que o Codex muda aparecem na revisão como mudanças por comando. O Codex pede para aprovar os hooks uma vez no `/hooks` e só os roda em pastas confiáveis.
 - **Nova conversa no Codex.** Com a extensão do Codex instalada, a aba Conversas ganha um botão que abre um agente novo do Codex numa aba.
@@ -14,6 +15,7 @@ O projeto segue [Versionamento Semântico](https://semver.org/lang/pt-BR/) a par
 
 ### Mudado
 
+- **Textos de boas-vindas revisados.** O guia de primeiros passos, a descrição da extensão e as telas iniciais foram reescritos, com linguagem mais clara e menções ao Codex onde faltavam.
 - **Os textos da revisão não citam só o Claude.** Comandos, configurações e mensagens do painel sobre mudanças passam a dizer "IA", porque as mudanças podem vir do Claude ou do Codex.
 - **Nome novo: Launcher for Claude Code & Codex.** Só o nome exibido mudou: o ID da extensão, as suas configurações e os atalhos dos comandos continuam iguais, e as atualizações chegam como antes.
 

@@ -373,23 +373,30 @@
 				const working = el('p', 'working muted');
 				working.append(icon('loading codicon-modifier-spin'), el('span', null, t('Trabalhando…')));
 				log.append(working);
-			} else if (state.missing) {
+			} else if (state.missing || state.signedOut.includes(state.provider)) {
 				const notice = el('div', 'working');
-				notice.append(...installNotice());
+				notice.append(...(state.missing ? installNotice() : [loginButton(state.provider)]));
 				log.append(notice);
 			}
 			return;
 		}
 		const box = el('div', 'empty');
 		box.append(el('p', 'title', providerName()), providerSwitch());
-		if (!state.hasFolder) { box.append(el('p', 'muted', t('Abra uma pasta para conversar sobre o projeto.'))); } else if (state.missing) { box.append(...installNotice()); }
+		if (!state.hasFolder) { box.append(el('p', 'muted', t('Abra a pasta de um projeto para iniciar uma conversa.'))); } else if (state.missing) { box.append(...installNotice()); }
+		if (state.signedOut.length) { box.append(el('p', 'muted', t('Entre com a sua conta para começar. O login é concluído no terminal e no navegador.')), ...state.signedOut.map(loginButton)); }
 		log.append(box);
 	}
 	function installNotice() {
 		const install = el('button', 'btn-primary', t('Ver na loja'));
 		install.type = 'button';
 		install.addEventListener('click', () => send('install'));
-		return [el('p', 'muted', t('Este chat usa a extensão oficial do {0}, que não está instalada.', providerName())), install];
+		return [el('p', 'muted', t('Para usar este chat, instale a extensão oficial do {0}.', providerName())), install];
+	}
+	function loginButton(id) {
+		const node = el('button', 'btn-primary', t('Fazer login no {0}', providerName(id)));
+		node.type = 'button';
+		node.addEventListener('click', () => send('login', { key: id }));
+		return node;
 	}
 	/** Marca onde a conversa passou de um agente para o outro. */
 	function renderAt(index) {

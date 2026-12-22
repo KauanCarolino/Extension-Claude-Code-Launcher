@@ -502,12 +502,12 @@ const CATALOG_ACTIONS = ['refresh', 'open', 'reveal', 'toggle', 'delete', 'creat
 export const ORCHESTRA_COMMANDS = ['refresh', 'folder', 'plan', 'replan', 'confirm', 'resume', 'discard', 'skip', 'switch', 'pr', 'drop',
 	'archive', 'stop', 'openPr', 'details', 'log', 'chat', 'createProject', 'saveProject', 'settings',
 	'attach', 'detach', 'openWorktree', 'diff'].map((action) => `orchestra.${action}`);
-const HOME_COMMANDS = new Set(['ready', 'install', 'newTab', 'newSidebar', 'newCodex', 'codexStore', 'openSidebar', 'refresh', 'openSession', 'focusTab', 'closeTab', 'showPanel',
+const HOME_COMMANDS = new Set(['ready', 'login', 'install', 'newTab', 'newSidebar', 'newCodex', 'codexStore', 'openSidebar', 'refresh', 'openSession', 'focusTab', 'closeTab', 'showPanel',
 	...['skills', 'plugins', 'rules', 'agents', 'mcp', 'permissions', 'hooks'].flatMap((kind) => CATALOG_ACTIONS.map((action) => `${kind}.${action}`)),
 	'settings.refresh', 'settings.set', 'settings.open', 'settings.clearCache', ...ORCHESTRA_COMMANDS]);
 /** Pedido digitado na aba do orquestrador: aceita quebra de linha e tab, nenhum outro controle. */
 const MAX_TEXT = 8000;
-const CHAT_COMMANDS = new Set(['ready', 'send', 'stop', 'new', 'provider', 'model', 'effort', 'mode', 'attach', 'paste', 'detach', 'closeFile', 'answer', 'install',
+const CHAT_COMMANDS = new Set(['ready', 'send', 'stop', 'new', 'provider', 'model', 'effort', 'mode', 'attach', 'paste', 'detach', 'closeFile', 'answer', 'install', 'login',
 	'selectTab', 'closeTab', 'history', 'settings', 'queueToggle', 'queueCancel', 'queueUp']);
 /** Na view Chat a pessoa cola logs e arquivos inteiros. */
 const MAX_CHAT_TEXT = 400_000;

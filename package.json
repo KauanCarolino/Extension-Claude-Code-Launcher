@@ -68,6 +68,16 @@
         "category": "Launcher for Claude Code & Codex"
       },
       {
+        "command": "claude-code-launcher.loginClaude",
+        "title": "%command.loginClaude%",
+        "category": "Launcher for Claude Code & Codex"
+      },
+      {
+        "command": "claude-code-launcher.loginCodex",
+        "title": "%command.loginCodex%",
+        "category": "Launcher for Claude Code & Codex"
+      },
+      {
         "command": "claude-code-launcher.openSidebar",
         "title": "%command.openSidebar%",
         "category": "Launcher for Claude Code & Codex",
@@ -628,6 +638,18 @@
             "completionEvents": [
               "onExtensionInstalled:anthropic.claude-code",
               "onExtensionInstalled:openai.chatgpt"
+            ]
+          },
+          {
+            "id": "signIn",
+            "title": "%walkthrough.signIn.title%",
+            "description": "%walkthrough.signIn.description%",
+            "media": {
+              "markdown": "%walkthrough.signIn.media%"
+            },
+            "completionEvents": [
+              "onCommand:claude-code-launcher.loginClaude",
+              "onCommand:claude-code-launcher.loginCodex"
             ]
           },
           {

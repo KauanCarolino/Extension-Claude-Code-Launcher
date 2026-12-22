@@ -29,10 +29,11 @@ Each official extension handles its own chat, sign-in, models and permissions.
 The walkthrough (**Launcher for Claude Code & Codex: Open the Walkthrough**) opens on install and takes you through these steps:
 
 1. Install and open the official Claude Code or Codex extension.
-2. Open the project folder.
-3. Run **Turn On Change Log**. The hook runs with `node`, so Node.js must be on your `PATH`.
-4. In Codex, approve the hooks in `/hooks`. Start a new conversation and request an edit.
-5. Review the change in **Changes** or in the editor.
+2. Sign in to the account of the agent you are going to use.
+3. Open the project folder.
+4. Run **Turn On Change Log**. The hook runs with `node`, so Node.js must be on your `PATH`.
+5. In Codex, approve the hooks in `/hooks`. Start a new conversation and request an edit.
+6. Review the change in **Changes** or in the editor.
 
 | Shortcut | Windows and Linux | macOS |
 | --- | --- | --- |
