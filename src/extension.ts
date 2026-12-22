@@ -10,6 +10,7 @@ import { matchChatSessions, sessionsForTabLabel } from './logic';
 import { ManagedPreference, PreferenceManager } from './preferences';
 import { validateMessage } from './history';
 import { SettingsController } from './settings-view';
+import { ChatController } from './chat';
 import { configureLanguage, htmlLanguage, resolveLanguage, t, webviewDictionaryScript } from './i18n';
 
 import { randomBytes } from 'crypto';
@@ -55,16 +56,19 @@ class LauncherViewProvider implements vscode.WebviewViewProvider, vscode.Disposa
 			try {
 				switch (message.command) {
 					case 'openSidebar':
-						await openClaude('sidebar');
+						await openDefaultChat('sidebar');
 						break;
 					case 'newTab':
-						await openClaude('tab');
+						await openDefaultChat('tab');
 						break;
 					case 'newSidebar':
 						await openClaude('sidebar', undefined, true);
 						break;
+					case 'codexStore':
+						await showCodexStore();
+						break;
 					case 'newCodex':
-						await newCodexConversation();
+						await openCodex('tab');
 						break;
 					case 'openSession':
 						await openSession(message.id);
@@ -153,7 +157,8 @@ class LauncherViewProvider implements vscode.WebviewViewProvider, vscode.Disposa
 				: listings.some((listing) => listing.partial) ? t('Lista parcial: o orçamento de leitura foi atingido. As conversas mais antigas podem não aparecer.') : null,
 			type: 'state',
 			installed: isClaudeInstalled(),
-			codexInstalled: vscode.extensions.getExtension(CODEX_EXTENSION_ID) !== undefined,
+			codexInstalled: isCodexInstalled(),
+			codexFirst: prefersCodex(),
 			hasFolder: folders.length > 0,
 			openTabs,
 			sessions,
@@ -244,11 +249,39 @@ async function openSession(id: string | undefined): Promise<void> {
 
 const CODEX_EXTENSION_ID = 'openai.chatgpt';
 
-async function newCodexConversation(): Promise<void> {
+function isCodexInstalled(): boolean {
+	return Boolean(vscode.extensions.getExtension(CODEX_EXTENSION_ID));
+}
+
+function prefersCodex(): boolean {
+	const choice = vscode.workspace.getConfiguration('claudeCodeLauncher').get<string>('defaultChat', 'auto');
+	return choice === 'codex' || (choice === 'auto' && !isClaudeInstalled() && isCodexInstalled());
+}
+
+function openDefaultChat(target: OpenTarget): Promise<void> {
+	return prefersCodex() ? openCodex(target) : openClaude(target);
+}
+
+function showCodexStore(): Thenable<unknown> {
+	return vscode.commands.executeCommand('workbench.extensions.search', '@id:' + CODEX_EXTENSION_ID);
+}
+
+async function ensureCodex(): Promise<boolean> {
+	if (isCodexInstalled()) { return true; }
+	const store = t('Ver na loja');
+	if (await vscode.window.showInformationMessage(t('Para abrir conversas do Codex, instale a extensão do Codex da OpenAI.'), store) === store) {
+		await showCodexStore();
+	}
+	return false;
+}
+
+async function openCodex(target: OpenTarget): Promise<void> {
 	try {
-		await bounded(vscode.commands.executeCommand('chatgpt.newCodexPanel'), 10000, 'commandTimeout');
+		if (!await ensureCodex()) { return; }
+		const command = target === 'sidebar' ? 'chatgpt.openSidebar' : 'chatgpt.newCodexPanel';
+		await bounded(vscode.commands.executeCommand(command), 10000, 'commandTimeout');
 	} catch (error) {
-		void vscode.window.showErrorMessage(t('Não foi possível abrir uma conversa nova no Codex: {0}', error instanceof Error ? error.message : String(error)));
+		void vscode.window.showErrorMessage(t('Não foi possível abrir a conversa do Codex: {0}', error instanceof Error ? error.message : String(error)));
 	}
 }
 
@@ -256,13 +289,7 @@ async function newCodexConversation(): Promise<void> {
 async function openCodexSession(threadId: string): Promise<void> {
 	try {
 		if (!/^[0-9a-f-]{36}$/i.test(threadId)) { return; }
-		if (!vscode.extensions.getExtension(CODEX_EXTENSION_ID)) {
-			const store = t('Ver na loja');
-			if (await vscode.window.showInformationMessage(t('Para abrir conversas do Codex, instale a extensão do Codex da OpenAI.'), store) === store) {
-				await vscode.commands.executeCommand('workbench.extensions.search', CODEX_EXTENSION_ID);
-			}
-			return;
-		}
+		if (!await ensureCodex()) { return; }
 		const scheme = vscode.env.uriScheme;
 		if (!/^[a-z][a-z0-9+.-]*$/i.test(scheme)) { throw new LaunchError('unsupportedUri'); }
 		const opened = await bounded(vscode.env.openExternal(vscode.Uri.parse(`${scheme}://${CODEX_EXTENSION_ID}/local/${threadId}`)), 10000, 'commandTimeout');
@@ -319,7 +346,8 @@ export function activate(context: vscode.ExtensionContext): void {
 	skills = registerSkills(context, (message) => { void provider?.postRaw(message); });
 	orchestra = new OrchestraController(context, (message) => { void provider?.postRaw(message); }, () => provider?.isVisible() ?? false);
 	settings = new SettingsController(context.extension, (message) => { void provider?.postRaw(message); });
-	context.subscriptions.push(orchestra, settings);
+	const chat = new ChatController(context, () => prefersCodex() ? 'codex' : 'claude');
+	context.subscriptions.push(orchestra, settings, chat);
 	catalogs = registerCatalogs(context, (message) => { void provider?.postRaw(message); }, (panel) => {
 		if (!orchestra) { return; }
 		const wasActive = orchestra.active;
@@ -331,12 +359,13 @@ export function activate(context: vscode.ExtensionContext): void {
 	context.subscriptions.push(
 		provider,
 		vscode.window.registerWebviewViewProvider(LauncherViewProvider.viewId, provider),
-		vscode.commands.registerCommand('claude-code-launcher.openSidebar', () => openClaude('sidebar')),
-		vscode.commands.registerCommand('claude-code-launcher.openTab', () => openClaude('tab')),
+		vscode.commands.registerCommand('claude-code-launcher.openSidebar', () => openDefaultChat('sidebar')),
+		vscode.commands.registerCommand('claude-code-launcher.openTab', () => openDefaultChat('tab')),
 		vscode.commands.registerCommand('claude-code-launcher.install', () => installClaude()),
 		vscode.commands.registerCommand('claude-code-launcher.openWalkthrough', () => vscode.commands.executeCommand('workbench.action.openWalkthrough', `${context.extension.id}#gettingStarted`, false)),
-		vscode.extensions.onDidChange(() => provider?.refresh()),
-		vscode.commands.registerCommand('claude-code-launcher.newTab', () => openClaude('tab')),
+		vscode.commands.registerCommand('claude-code-launcher.codexStore', showCodexStore),
+		vscode.commands.registerCommand('claude-code-launcher.newCodex', () => openCodex('tab')),
+		vscode.commands.registerCommand('claude-code-launcher.newTab', () => openDefaultChat('tab')),
 		vscode.commands.registerCommand('claude-code-launcher.refreshSessions', () => provider?.refresh(0)),
 		vscode.window.tabGroups.onDidChangeTabGroups(() => { provider?.refresh(); scheduleActiveChat(); }),
 		vscode.window.tabGroups.onDidChangeTabs((event) => {
@@ -370,14 +399,17 @@ export function activate(context: vscode.ExtensionContext): void {
 
 	const statusItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
 	statusItem.name = 'Launcher for Claude Code & Codex';
-	statusItem.text = '$(comment-discussion) Claude';
-	statusItem.tooltip = t('Abrir o chat do Claude Code');
 	statusItem.command = 'claude-code-launcher.openSidebar';
 	const showStatusItem = () => {
+		const codex = prefersCodex();
+		statusItem.text = codex ? '$(comment-discussion) Codex' : '$(comment-discussion) Claude';
+		statusItem.tooltip = codex ? t('Abrir o chat do Codex') : t('Abrir o chat do Claude Code');
 		if (vscode.workspace.getConfiguration('claudeCodeLauncher').get<boolean>('showStatusBarItem', true)) { statusItem.show(); } else { statusItem.hide(); }
 	};
 	showStatusItem();
-	context.subscriptions.push(statusItem, vscode.workspace.onDidChangeConfiguration((event) => {
+	const refreshChat = () => { showStatusItem(); provider?.refresh(); };
+	context.subscriptions.push(statusItem, vscode.extensions.onDidChange(refreshChat), vscode.workspace.onDidChangeConfiguration((event) => {
+		if (event.affectsConfiguration('claudeCodeLauncher.defaultChat')) { refreshChat(); }
 		if (event.affectsConfiguration('claudeCodeLauncher.showStatusBarItem')) { showStatusItem(); }
 	}));
 }

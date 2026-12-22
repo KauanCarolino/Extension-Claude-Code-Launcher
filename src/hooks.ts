@@ -201,7 +201,7 @@ function present(hooks: Record<string, unknown> | undefined, spec: HandlerSpec, 
 		&& (group.hooks as unknown[]).some((handler) => ownHandler(handler, spec.phase, options))) ?? false;
 }
 
-export function inspectHookConfiguration(read: SettingsRead, scriptPath: string, knownScriptPaths: readonly string[] = []): {
+export function inspectHookConfiguration(read: SettingsRead, scriptPath: string, knownScriptPaths: readonly string[] = [], harness?: 'codex'): {
 	valid: boolean; active: boolean; turn: boolean; code?: string;
 } {
 	const parsed = parsedSettings(read);
@@ -214,8 +214,9 @@ export function inspectHookConfiguration(read: SettingsRead, scriptPath: string,
 	if (ambiguousOwnership(hooks, options)) {
 		return { valid: false, active: false, turn: false, code: 'ambiguousHookOwnership' };
 	}
-	const active = EDIT_HANDLERS.every((spec) => present(hooks, spec, options));
-	return { valid: true, active, turn: active && TURN_HANDLERS.every((spec) => present(hooks, spec, options)) };
+	const turn = TURN_HANDLERS.every((spec) => present(hooks, spec, options));
+	const active = harness === 'codex' ? turn : EDIT_HANDLERS.every((spec) => present(hooks, spec, options));
+	return { valid: true, active, turn: active && turn };
 }
 
 export interface HookConfigIO {

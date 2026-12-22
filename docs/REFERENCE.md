@@ -24,7 +24,7 @@ Full description of the behavior, the local data and the validation. For a quick
 ## Requirements and compatibility
 
 - Visual Studio Code **1.94.0 or later**. In Cursor, the editor API must be compatible; the verified targets are in the table below.
-- The official Claude Code extension, needed to open conversations. It is installed only through the explicit **Install** action.
+- The official Claude Code (`anthropic.claude-code`) or Codex (`openai.chatgpt`) extension to open its chat.
 - A trusted workspace and local files, needed for review and capture. The launcher stays disabled in Restricted Mode.
 - Node.js **22 or later** on the `PATH` of the machine where the workspace is (in a remote window, the remote one), both for development and for running the hook. The Node embedded in the Extension Host is independent from the terminal's Node. When the change log is configured and the `node` command is not found on the window's `PATH`, the **Changes** panel shows a warning, which goes away as soon as a capture event is observed.
 - In virtual workspaces, review and the change log are unavailable, because they require folders on the local disk. Opening the chat depends on the official extension's support for that kind of workspace, which has not been verified.
@@ -44,26 +44,37 @@ The scope of the tests, what they do not prove and the hook verification are in 
 1. In **Extensions**, open the `…` menu and select **Install from VSIX**.
 2. Select the `launcher-for-claude-code-<version>.vsix` file.
 3. Open the project folder and run a command from the **Launcher for Claude Code & Codex** category.
-4. To record new changes, run **Turn On Change Log** and start a new Claude conversation.
+4. To record changes, turn on the change log and start a new conversation. In Codex, approve the hooks in `/hooks`.
 
 Updating the package does not publish the extension or send the history to an external service. The local data may contain code and parts of conversations; the storage policy is described in [Hooks and local data](#hooks-and-local-data).
 
 ## Getting started and language
 
-The **Get started with Launcher for Claude Code & Codex** walkthrough (command **Open the Walkthrough**, or the `…` menu of the launcher view) goes through five steps: install Claude Code, open the project folder, turn on the change log, start a new conversation and review. Each step is checked off when the action happens. The editor opens the walkthrough by itself on the first installation, unless `workbench.welcomePage.walkthroughs.openOnInstall` is off.
+The **Get started with Launcher for Claude Code & Codex** walkthrough (command **Open the Walkthrough**, or the `…` menu of the launcher view) goes through five steps: install Claude Code or Codex, open the project folder, turn on the change log, start a new conversation and review. Each step is checked off when the action happens. The editor opens the walkthrough by itself on the first installation, unless `workbench.welcomePage.walkthroughs.openOnInstall` is off.
 
 When the change log is on but no hook event has been observed, the **Changes** panel replaces the empty state with **Change log on: start a new conversation**, with a **New conversation** button: conversations opened before turning it on do not load the hook.
 
 The interface follows the editor's language: Portuguese when the editor is in Portuguese, English otherwise. The `claudeCodeLauncher.language` setting (`auto`, `en` or `pt-br`) pins a language; the change fully applies after reloading the window. Command and setting titles and the walkthrough come from the manifest and always follow the editor's language.
 
+## Launcher Chat
+
+The **Launcher Chat** view sits in the secondary sidebar, next to Claude Code and Codex. Where the editor does not accept extensions in that sidebar (older VS Code and Cursor), it gets its own icon in the activity bar. It keeps one conversation at a time, with Claude Code or Codex, in the workspace's first local folder. Behind it runs the program that ships with the official extension (or the `claude`/`codex` on the `PATH`), with the sign-in already done there: `claude -p` in `stream-json` and `codex app-server`.
+
+- **Agent, model and effort** share one menu. The list of models and levels comes from the agent itself. Switching agents starts a new conversation.
+- **Commands:** the button next to `+`, or `/` in the empty box, lists the agent's commands and skills. In Codex, skills are inserted as `$name`.
+- **Files:** `+` attaches up to 20 per message. PNG, JPEG, GIF and WebP images are sent as images (up to 5 MB in Claude); the others, by path. The file open in the editor is also mentioned by path; the `×` on its chip removes it.
+- **Permission mode:** **Manual**, **Accept edits**, **Plan** and **Auto**. In Codex they become the approval policy and the sandbox: read-only in Plan, writing in the project folder without network in the others. No mode skips permissions. **Allow in this conversation** does not save a rule in the project settings.
+
+Agent, model, effort and mode are remembered and apply from the next message on. The conversation keeps going with the view closed, but does not come back to the view after the window reloads: it stays in the **Conversations** tab and reopens in the official extension. The change log works as in official conversations. The view has no dictation, no rewind and no Claude question form; Claude asks in text instead.
+
 ## Conversations
 
-The chat bubble icon in the editor title and the **Claude** item in the status bar open the official sidebar. The **New Conversation in Tab** and **Open Chat in New Tab** commands use Claude's conversation editor. `claudeCodeLauncher.showStatusBarItem` hides the status bar item.
+Under **Settings → General → Default chat**, choose `codex`, `claude` or `auto`. With `auto`, the launcher uses Claude Code when available and Codex when only Codex is installed. The editor title icon and the status bar open the selected sidebar. New tab commands use the same chat. This choice is independent of the Orchestrator model. Saved conversations reopen in their original extension.
 
 The **Launcher for Claude Code & Codex** container, in the activity bar, holds the view of the same name, which has a tab bar at the top: **Conversations**, **Skills** (see [Skills management](#skills-management)), **Plugins** (see [Plugins](#plugins)), **Rules**, **Agents**, **MCP** (see [Rules, agents and MCP](#rules-agents-and-mcp)), **Permissions** and **Hooks** (see [Permissions and hooks](#permissions-and-hooks)), **Orchestrator** and, last, **Settings** (see [Launcher settings](#launcher-settings)). The active tab shows its name; the others, only the icon. The **Conversations** tab shows:
 
-- **New conversation**, which starts a new conversation in the official sidebar (in a tab where the editor would show that sidebar inside the Explorer, as in Cursor);
-- **New Codex conversation**, shown when OpenAI's Codex extension (`openai.chatgpt`) is installed, which opens a new Codex agent in a tab (`chatgpt.newCodexPanel`). With only Codex installed, the button and the list still appear, below the Claude Code install offer;
+- **New Claude Code conversation**, which starts a new conversation in the official sidebar (in a tab where the editor would show that sidebar inside the Explorer, as in Cursor);
+- **New Codex conversation**, shown when OpenAI's Codex extension (`openai.chatgpt`) is installed, which opens a new Codex agent in a tab (`chatgpt.newCodexPanel`);
 - a list of conversations, one row per item, with the time on the right:
   - **Open**: conversations open in a tab, with a filled dot on the active tab and a hollow one on the others. Clicking moves the focus to the tab; the **×** button, shown on hover, closes it;
   - **Today**, **Yesterday**, **This week**, **This month** and **Older**: up to 15 recent conversations from the workspace's local folders, excluding those already open. Clicking resumes the conversation in a tab;
@@ -303,7 +314,9 @@ The hook runs nothing from the project (not even `git`): it only reads files. It
 
 Turning on the change log configures the launcher's own handlers in `.claude/settings.local.json` (`PreToolUse` and `PostToolUse` for edits and, with command capture, `UserPromptSubmit` and `Stop`) and copies the script to `.claude/launcher-changes/`. The hook command uses a separate executable and arguments. Mixed groups keep third-party handlers; invalid JSON or a concurrent change block the configuration update.
 
-With Codex on the machine (`~/.codex` or `CODEX_HOME`) and command capture on, turning on the log also writes `UserPromptSubmit` and `Stop` to `.codex/hooks.json`, with the same script, as the line `node "<script>" turn-start` (Codex only accepts a shell line; a path with quotes, `$`, a backtick or `%` blocks the write). Codex edits through `apply_patch`, with no file path in its input, so its changes come in through turn capture, as **Changed by a command**, without request or explanation. Codex only runs these hooks in trusted folders and after they are approved in its `/hooks`; the approval covers the exact command text, which does not change between updates. A Codex session may start in a subfolder: the script finds the root from where it was installed. Repair, when the extension starts, only keeps in step the Codex handlers that turning on the log installed: it never creates `.codex/hooks.json`. Turning the log off removes these handlers and keeps third-party ones; an invalid `.codex/hooks.json` is left as it is and only produces a warning, without undoing the Claude registration. Unlike `settings.local.json`, `.codex/hooks.json` is not ignored by git: do not commit it, because the script path belongs to this machine.
+With only the Codex extension installed and `hookExecutionMode` set to `auto`, the change log uses only `.codex/hooks.json` for hooks and keeps history in `.claude/launcher-changes/`.
+
+With the Codex extension or its data folder (`~/.codex` or `CODEX_HOME`) and command capture on, turning on the log also writes `UserPromptSubmit` and `Stop` to `.codex/hooks.json`, with the same script, as the line `node "<script>" turn-start` (Codex only accepts a shell line; a path with quotes, `$`, a backtick or `%` blocks the write). Codex edits through `apply_patch`, with no file path in its input, so its changes come in through turn capture, as **Changed by a command**, without request or explanation. Codex only runs these hooks in trusted folders and after they are approved in its `/hooks`; the approval covers the exact command text, which does not change between updates. A Codex session may start in a subfolder: the script finds the root from where it was installed. Repair, when the extension starts, only keeps in step the Codex handlers that turning on the log installed: it never creates `.codex/hooks.json`. Turning the log off removes these handlers and keeps third-party ones; an invalid `.codex/hooks.json` is left as it is and only produces a warning, without undoing the Claude registration. Unlike `settings.local.json`, `.codex/hooks.json` is not ignored by git: do not commit it, because the script path belongs to this machine.
 
 `auto` mode requires a capability proven in the schema. `exec` mode is an explicit choice, meant for a harness whose compatibility with that format has been verified. `disabled` mode turns off the managed hooks. There is no automatic fallback through a shell. The hook only observes the edit: a capture failure neither authorizes nor prevents Claude's original operation.
 
@@ -338,7 +351,8 @@ The history holds local copies in plain text, without encryption of its own. The
 | --- | --- | --- |
 | `claudeCodeLauncher.inlineChanges` | `true` | Shows the review marks |
 | `claudeCodeLauncher.manageEditorGroups` | `false` | Turns on group and preference management |
-| `claudeCodeLauncher.showStatusBarItem` | `true` | Shows the **Claude** status bar item, which opens the chat |
+| `claudeCodeLauncher.defaultChat` | `auto` | Chat for shortcuts and new tabs |
+| `claudeCodeLauncher.showStatusBarItem` | `true` | Shows the default chat in the status bar |
 | `claudeCodeLauncher.hookExecutionMode` | `auto` | `auto`, `exec` or `disabled`. Machine setting: a project's `settings.json` does not change it |
 | `claudeCodeLauncher.historyExcludedPatterns` | Sensitive file patterns | Exclusions for new copies; accepts `*`, `**` and `?`. Patterns from a project's `settings.json` add to the user's and do not replace them |
 | `claudeCodeLauncher.historyRetentionDays` | `30` | Retention of the reviewed history; `0` turns off cleanup by age |
@@ -430,7 +444,7 @@ The **Orchestrator** tab of the launcher view (**Show Orchestrator**) sends a re
    - **Try with more turns**, when a step ran out of turns (each new attempt gets twice as many, up to 40);
    - **Try with codex** (or claude) and **Skip step**;
    - **Resume** and **Resume, discarding leftovers**, which first drops the half-done edit of an interrupted step;
-   - **Continue in chat**, which copies the job context (the request, the step, where it stopped and the end of the test output) and opens a new Claude Code conversation;
+   - **Continue in chat**, which copies the job context (the request, the step, where it stopped and the end of the test output) and opens a conversation in the default chat;
    - **Archive**, which takes the job off the list without touching its branch.
 
 A red test gets up to two repairs, the second one on the other model. When a model hits its quota, the step goes to the other one; with neither available, the job pauses (**paused: quota**) until you resume it. A step that touches a denied file, edits files outside its list or commits by itself stops the job (**needs you**), and nothing of it is committed. The working tree is the one you edit in: before it discards an attempt, the CLI copies its files to `.orquestra/jobs/<id>.runs/discarded-…/` (except those on the deny list), so a file you saved during the step is not lost. If the checkout moves to another branch in the middle of a step, the job stops and discards nothing. Only one job at a time uses the working tree: two windows, or the terminal and the tab, never plan or run at once in the same repository (the lock is `.git/orquestra.lock`). A job whose branch was deleted after steps were committed on it stops instead of quietly redoing them. A repair changes only the files of the plan, and the `.orquestra/` folder is out of the models' reach, so none of them can swap the test command it is judged by. With Claude, the deny list is also a permission rule: it does not even read a denied file.

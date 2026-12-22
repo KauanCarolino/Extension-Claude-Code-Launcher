@@ -58,7 +58,7 @@ function fixture(t, options = {}) {
 		TextEdit: { replace: (range, newText) => ({ range, newText }), setEndOfLine: newEol => ({ newEol }) },
 		StatusBarAlignment: { Right: 2 }, ThemeColor: class {},
 		commands: { executeCommand: async (...args) => { executedCommands.push(args); return undefined; } },
-		extensions: { getExtension: () => options.extension },
+		extensions: { getExtension: id => id === 'openai.chatgpt' ? options.codexExtension : options.extension },
 		window: {
 			createStatusBarItem: () => ({ show() {}, hide() {}, dispose() {} }),
 			showWarningMessage: async (message, ...args) => { warnings.push(message); return options.confirm === false ? undefined : args.find((arg) => typeof arg === 'string'); },

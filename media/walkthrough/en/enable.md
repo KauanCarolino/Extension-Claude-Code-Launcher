@@ -1,6 +1,8 @@
 # How the change log works
 
-When you turn it on, the launcher adds hooks to this project's `.claude/settings.local.json`. On every edit Claude makes (Edit, Write, MultiEdit, NotebookEdit), the hook keeps the content from before and after.
+For Codex, start the extension before enabling the change log. Approve the hooks from `.codex/hooks.json` in `/hooks` and keep command capture enabled.
+
+For Claude Code, the launcher adds hooks to this project's `.claude/settings.local.json`. On every edit Claude makes (Edit, Write, MultiEdit, NotebookEdit), the hook keeps the content from before and after.
 
 - The hook only observes: it never approves or blocks a tool.
 - It runs with the `node` command, which must be on your `PATH`.

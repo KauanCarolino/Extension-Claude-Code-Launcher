@@ -16,7 +16,7 @@
     "review",
     "changes",
     "accept",
-    "reject"
+    "codex"
   ],
   "repository": {
     "type": "git",
@@ -57,6 +57,16 @@
   },
   "contributes": {
     "commands": [
+      {
+        "command": "claude-code-launcher.newCodex",
+        "title": "%command.newCodex%",
+        "category": "Launcher for Claude Code & Codex"
+      },
+      {
+        "command": "claude-code-launcher.codexStore",
+        "title": "%command.codexStore%",
+        "category": "Launcher for Claude Code & Codex"
+      },
       {
         "command": "claude-code-launcher.openSidebar",
         "title": "%command.openSidebar%",
@@ -447,6 +457,18 @@
           "id": "claude-code-launcher",
           "title": "Launcher for Claude Code & Codex",
           "icon": "media/icon.svg"
+        },
+        {
+          "id": "claude-code-launcher-chat-sidebar",
+          "title": "%view.chat%",
+          "icon": "media/chat.svg"
+        }
+      ],
+      "secondarySidebar": [
+        {
+          "id": "claude-code-launcher-chat",
+          "title": "%view.chat%",
+          "icon": "media/chat.svg"
         }
       ]
     },
@@ -463,11 +485,34 @@
           "name": "%view.changes%",
           "when": "!claudeCodeLauncher.panel || claudeCodeLauncher.panel == 'chats'"
         }
+      ],
+      "claude-code-launcher-chat": [
+        {
+          "type": "webview",
+          "id": "claude-code-launcher.chat",
+          "name": "%view.chat%",
+          "when": "!claudeCodeLauncher.chatInSidebar"
+        }
+      ],
+      "claude-code-launcher-chat-sidebar": [
+        {
+          "type": "webview",
+          "id": "claude-code-launcher.chatSidebar",
+          "name": "%view.chat%",
+          "when": "claudeCodeLauncher.chatInSidebar"
+        }
       ]
     },
     "configuration": {
       "title": "Launcher for Claude Code & Codex",
       "properties": {
+        "claudeCodeLauncher.defaultChat": {
+          "type": "string",
+          "enum": ["auto", "claude", "codex"],
+          "enumDescriptions": ["%config.defaultChat.auto%", "%config.defaultChat.claude%", "%config.defaultChat.codex%"],
+          "default": "auto",
+          "description": "%config.defaultChat%"
+        },
         "claudeCodeLauncher.inlineChanges": {
           "type": "boolean",
           "default": true,
@@ -581,7 +626,8 @@
               "markdown": "%walkthrough.install.media%"
             },
             "completionEvents": [
-              "onExtensionInstalled:anthropic.claude-code"
+              "onExtensionInstalled:anthropic.claude-code",
+              "onExtensionInstalled:openai.chatgpt"
             ]
           },
           {
@@ -614,7 +660,8 @@
               "markdown": "%walkthrough.newChat.media%"
             },
             "completionEvents": [
-              "onCommand:claude-code-launcher.newTab"
+              "onCommand:claude-code-launcher.newTab",
+              "onCommand:claude-code-launcher.newCodex"
             ]
           },
           {

@@ -500,19 +500,22 @@ const CATALOG_ACTIONS = ['refresh', 'open', 'reveal', 'toggle', 'delete', 'creat
 export const ORCHESTRA_COMMANDS = ['refresh', 'folder', 'plan', 'replan', 'confirm', 'resume', 'discard', 'skip', 'switch', 'pr', 'drop',
 	'archive', 'stop', 'openPr', 'details', 'log', 'chat', 'createProject', 'saveProject', 'settings',
 	'attach', 'detach', 'openWorktree', 'diff'].map((action) => `orchestra.${action}`);
-const HOME_COMMANDS = new Set(['ready', 'install', 'newTab', 'newSidebar', 'newCodex', 'openSidebar', 'refresh', 'openSession', 'focusTab', 'closeTab', 'showPanel',
+const HOME_COMMANDS = new Set(['ready', 'install', 'newTab', 'newSidebar', 'newCodex', 'codexStore', 'openSidebar', 'refresh', 'openSession', 'focusTab', 'closeTab', 'showPanel',
 	...['skills', 'plugins', 'rules', 'agents', 'mcp', 'permissions', 'hooks'].flatMap((kind) => CATALOG_ACTIONS.map((action) => `${kind}.${action}`)),
 	'settings.refresh', 'settings.set', 'settings.open', 'settings.clearCache', ...ORCHESTRA_COMMANDS]);
 /** Pedido digitado na aba do orquestrador: aceita quebra de linha e tab, nenhum outro controle. */
 const MAX_TEXT = 8000;
-export function validateMessage(value: unknown, surface: 'changes' | 'home' = 'changes'): HistoryMessage | undefined {
+const CHAT_COMMANDS = new Set(['ready', 'send', 'stop', 'new', 'provider', 'model', 'effort', 'mode', 'attach', 'detach', 'closeFile', 'answer', 'install']);
+/** Na view Chat a pessoa cola logs e arquivos inteiros. */
+const MAX_CHAT_TEXT = 400_000;
+export function validateMessage(value: unknown, surface: 'changes' | 'home' | 'chat' = 'changes'): HistoryMessage | undefined {
 	if (!object(value) || typeof value.command !== 'string'
-		|| !(surface === 'changes' ? CHANGES_COMMANDS : HOME_COMMANDS).has(value.command)) { return undefined; }
+		|| !(surface === 'changes' ? CHANGES_COMMANDS : surface === 'chat' ? CHAT_COMMANDS : HOME_COMMANDS).has(value.command)) { return undefined; }
 	for (const field of ['id', 'key', 'request'] as const) {
 		if (value[field] !== undefined && !limitedString(value[field], field === 'key' ? 8192 : 256)) { return undefined; }
 	}
 	if (value.revision !== undefined && (!Number.isSafeInteger(value.revision) || (value.revision as number) < 0)) { return undefined; }
-	if (value.text !== undefined && (surface !== 'home' || typeof value.text !== 'string' || value.text.length > MAX_TEXT
+	if (value.text !== undefined && (surface === 'changes' || typeof value.text !== 'string' || value.text.length > (surface === 'chat' ? MAX_CHAT_TEXT : MAX_TEXT)
 		|| /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(value.text))) { return undefined; }
 	const required = new Map([
 		['compare', 'id'], ['showInCode', 'id'], ['openFile', 'id'], ['openSession', 'id'],

@@ -6,6 +6,7 @@ O projeto segue [Versionamento Semântico](https://semver.org/lang/pt-BR/) a par
 
 ### Adicionado
 
+- **Chat do Launcher.** Uma view de chat na barra lateral secundária, ao lado do Claude Code e do Codex, para conversar com o Claude Code ou o Codex na mesma caixa de mensagem: agente, modelo, intensidade, modo de permissão, comandos com `/` e anexos. Usa o programa e o login das extensões oficiais.
 - **Conversas do Codex na aba Conversas.** As conversas que você teve com o Codex nas pastas abertas aparecem na mesma lista, com a etiqueta **Codex**, e o clique as abre na extensão do Codex (`openai.chatgpt`). Elas são lidas de `~/.codex/sessions/` (ou `CODEX_HOME`), com o nome do índice do próprio Codex; execuções do orquestrador e subagentes ficam de fora.
 - **Mudanças do Codex na revisão.** Com o Codex na máquina, **Ativar registro de mudanças** também instala a captura do turno em `.codex/hooks.json`, e os arquivos que o Codex muda aparecem na revisão como mudanças por comando. O Codex pede para aprovar os hooks uma vez no `/hooks` e só os roda em pastas confiáveis.
 - **Nova conversa no Codex.** Com a extensão do Codex instalada, a aba Conversas ganha um botão que abre um agente novo do Codex numa aba.
@@ -15,6 +16,10 @@ O projeto segue [Versionamento Semântico](https://semver.org/lang/pt-BR/) a par
 
 - **Os textos da revisão não citam só o Claude.** Comandos, configurações e mensagens do painel sobre mudanças passam a dizer "IA", porque as mudanças podem vir do Claude ou do Codex.
 - **Nome novo: Launcher for Claude Code & Codex.** Só o nome exibido mudou: o ID da extensão, as suas configurações e os atalhos dos comandos continuam iguais, e as atualizações chegam como antes.
+
+### Corrigido
+
+- **Opção nova depois de atualizar.** Quando só as extensões reiniciam, a aba Configurações pede para recarregar a janela em vez de mostrar o erro do editor.
 
 ### Interno
 

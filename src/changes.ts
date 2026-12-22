@@ -184,6 +184,7 @@ export class ChangesController implements
 		const watcher = vscode.workspace.createFileSystemWatcher(
 			'**/.claude/{launcher-changes/log.jsonl,launcher-changes/status.json,launcher-changes/review-state.v1.json,launcher-changes/capture-status.json,settings.local.json}',
 		);
+		const codexWatcher = vscode.workspace.createFileSystemWatcher('**/.codex/hooks.json');
 		const diagnosticWatcher = vscode.workspace.createFileSystemWatcher('**/.claude/launcher-changes/capture-diagnostics/v2/**/*.json');
 		const schedule = () => this.scheduleRefresh();
 		this.disposables.push(
@@ -194,6 +195,7 @@ export class ChangesController implements
 			watcher.onDidCreate(schedule),
 			watcher.onDidChange(schedule),
 			watcher.onDidDelete(schedule),
+			codexWatcher, codexWatcher.onDidCreate(schedule), codexWatcher.onDidChange(schedule), codexWatcher.onDidDelete(schedule),
 			diagnosticWatcher,
 			diagnosticWatcher.onDidCreate(schedule),
 			diagnosticWatcher.onDidChange(schedule),
@@ -523,18 +525,28 @@ export class ChangesController implements
 		const failed: string[] = [];
 		let codexReady = false;
 		// Sem Codex na máquina, não cria `.codex/` no projeto; desligar sempre tira os handlers próprios.
-		const codexInstalled = enable && await existsLocal(localCodexHome()).catch(() => false);
+		const codexExtension = vscode.extensions.getExtension('openai.chatgpt');
+		const codexInstalled = enable && (codexExtension || await existsLocal(localCodexHome()).catch(() => false));
+		const config = vscode.workspace.getConfiguration('claudeCodeLauncher');
+		const codexOnly = enable && codexExtension && !vscode.extensions.getExtension('anthropic.claude-code')
+			&& config.get<string>('hookExecutionMode', 'auto') === 'auto';
+		if (codexOnly && !config.get<boolean>('captureCommandChanges', true)) {
+			void vscode.window.showWarningMessage(t('Para registrar mudanças do Codex, ative a captura por comando nas configurações do launcher.'));
+			return;
+		}
+		const target = codexOnly ? 'codex' : 'claude';
 		for (const folder of folders) {
 			try {
 				if (folder.uri.scheme !== 'file') { throw new ReviewError('unsupportedStore'); }
-				const plan = await this.capture.prepareHookPlan(folder, enable);
+				const plan = await this.capture.prepareHookPlan(folder, enable, target);
 				if (plan.kind !== 'ready') { throw new ReviewError(plan.code || 'hookPlanBlocked'); }
 				await this.ensureStore(folder);
 				await this.capture.readCapturePolicy(folder);
 				await this.capture.writeCapturePolicy(folder, !enable);
 				if (enable) { await this.capture.installHookScript(folder); }
-				await this.capture.writeHooks(folder, enable, plan); this.hookWarnings.delete(folder.uri.toString());
+				await this.capture.writeHooks(folder, enable, plan, target); this.hookWarnings.delete(folder.uri.toString());
 			} catch (error) { failed.push(`${folder.name}: ${explain(error)}.`); continue; }
+			if (codexOnly) { codexReady = true; continue; }
 			if (enable && !codexInstalled) { continue; }
 			// Um `.codex/hooks.json` alheio e inválido não desfaz o registro do Claude: só entra no aviso.
 			try {
@@ -557,19 +569,21 @@ export class ChangesController implements
 			try {
 				const read = await this.capture.readSettings(folder);
 				const own = inspectHookConfiguration(read, this.capture.scriptPath(folder), this.capture.knownHookPaths());
-				if (!own.valid || !own.active) { continue; }
+				const codex = await this.capture.prepareHookPlan(folder, false, 'codex');
+				const hasCodex = codex.kind === 'ready' && codex.changed;
+				if (!own.active && !hasCodex) { continue; }
 				await this.ensureStore(folder);
 				const disabled = vscode.workspace.getConfiguration('claudeCodeLauncher').get<string>('hookExecutionMode', 'auto') === 'disabled';
 				const prior = await this.capture.readCapturePolicy(folder);
-				const plan = await this.capture.prepareHookPlan(folder, !disabled);
+				const target = own.active ? 'claude' : 'codex';
+				const plan = await this.capture.prepareHookPlan(folder, !disabled, target);
 				if (plan.kind !== 'ready') { throw new ReviewError(plan.code || 'hookPlanBlocked'); }
 				await this.capture.writeCapturePolicy(folder, disabled || prior?.paused === true);
 				if (!disabled) { await this.capture.installHookScript(folder); }
-				await this.capture.writeHooks(folder, !disabled, plan); this.hookWarnings.delete(folder.uri.toString());
+				await this.capture.writeHooks(folder, !disabled, plan, target); this.hookWarnings.delete(folder.uri.toString());
 				// O reparo só acompanha hooks do Codex que a ativação instalou (a remoção mudaria o arquivo):
 				// nunca cria `.codex/hooks.json` num projeto que não pediu, nem num que só tem hooks alheios.
-				const codexInstalled = await this.capture.prepareHookPlan(folder, false, 'codex');
-				if (codexInstalled.kind === 'ready' && codexInstalled.changed) { await this.capture.writeHooks(folder, !disabled, undefined, 'codex'); }
+				if (own.active && hasCodex) { await this.capture.writeHooks(folder, !disabled, undefined, 'codex'); }
 			} catch (error) { this.hookWarnings.set(folder.uri.toString(), t('Hooks de {0}: {1}.', folder.name, explain(error))); }
 		}
 	}
@@ -1463,11 +1477,20 @@ export class ChangesController implements
 	}
 
 
+	private async inspectCapture(folder: vscode.WorkspaceFolder) {
+		const claude = inspectHookConfiguration(await this.capture.readSettings(folder), this.capture.scriptPath(folder), this.capture.knownHookPaths());
+		const capability = await this.capture.hookCapability();
+		if (!claude.active && capability.status !== 'unsupported') {
+			const codex = inspectHookConfiguration(await this.capture.readSettings(folder, 'codex'), this.capture.scriptPath(folder), this.capture.knownHookPaths(), 'codex');
+			if (codex.active) { return { inspected: codex, capability: { status: 'confirmed' as const, harness: 'codex' } }; }
+		}
+		return { inspected: claude, capability };
+	}
+
 	private async loadCaptureHealth(folder: vscode.WorkspaceFolder): Promise<void> {
 		const epoch = this.metaEpoch, key = folder.uri.toString();
 		const diagnostic = await readCaptureDiagnostics(nodePath.join(folder.uri.fsPath, ...LOG_DIR), folder.uri.fsPath);
-		const capability = await this.capture.hookCapability();
-		const inspected = inspectHookConfiguration(await this.capture.readSettings(folder), this.capture.scriptPath(folder), this.capture.knownHookPaths());
+		const { inspected, capability } = await this.inspectCapture(folder);
 		const active = inspected.valid && inspected.active && capability.status !== 'unsupported';
 		const script = active ? await this.capture.verifyHookScript(folder) : 'ok';
 		const nodeFound = !active || await this.capture.nodeAvailable();
@@ -1496,9 +1519,9 @@ export class ChangesController implements
 		if (vscode.workspace.getConfiguration('claudeCodeLauncher').get<string>('hookExecutionMode', 'auto') === 'disabled') { return false; }
 		for (const folder of vscode.workspace.workspaceFolders ?? []) {
 			if (folder.uri.scheme !== 'file') { continue; }
-			const read = await this.capture.readSettings(folder);
-			if (inspectHookConfiguration(read, this.capture.scriptPath(folder), this.capture.knownHookPaths()).active) {
-				try { const policy = await this.capture.readCapturePolicy(folder); if (policy?.paused || this.captureWarnings.has(folder.uri.toString())) { continue; } const capability = await this.capture.hookCapability(); if (capability.status !== 'confirmed') { this.hookWarnings.set(folder.uri.toString(), t('Capacidade de hooks não confirmada; revisão do histórico continua disponível.')); continue; } return true; }
+			const { inspected, capability } = await this.inspectCapture(folder);
+			if (inspected.active) {
+				try { const policy = await this.capture.readCapturePolicy(folder); if (policy?.paused || this.captureWarnings.has(folder.uri.toString())) { continue; } if (capability.status !== 'confirmed') { this.hookWarnings.set(folder.uri.toString(), t('Capacidade de hooks não confirmada; revisão do histórico continua disponível.')); continue; } return true; }
 				catch { this.hookWarnings.set(folder.uri.toString(), t('Política de captura incompatível preservada.')); }
 			}
 		}

@@ -2,7 +2,7 @@
 
 [Leia em português](https://github.com/KauanCarolino/Extension-Claude-Code-Launcher/blob/main/README.pt-BR.md)
 
-Opens the official Claude Code chat in VS Code and Cursor and shows, file by file, what Claude changed, so you can accept or reject each change.
+Open Claude Code or Codex in VS Code and Cursor and review changes file by file.
 
 Independent extension: it is not made or maintained by Anthropic or OpenAI. "Claude" and "Claude Code" are trademarks of Anthropic; "Codex" is a trademark of OpenAI.
 
@@ -10,14 +10,15 @@ Independent extension: it is not made or maintained by Anthropic or OpenAI. "Cla
 
 ## What it does
 
-- **Opens the chat** in the sidebar or in editor tabs, from the icon in the editor title or the **Claude** item in the status bar. In Cursor, where the Claude Code sidebar ends up inside the Explorer, these shortcuts show the chat in a tab instead. The launcher view lists the project's conversations so you can resume any of them. Codex conversations from the same folders show up there too, tagged **Codex**, and open in the Codex extension, which also gets a **New Codex conversation** button.
+- **Open chat** from the editor title icon or the status bar. Under **Settings → General → Default chat**, choose `codex`, `claude` or `auto`. With `auto`, the launcher uses Claude Code when available and Codex when only Codex is installed. In **Conversations**, resume project chats or start a new one with either extension.
+- **Chat in the launcher's own sidebar.** The **Launcher Chat** view, in the secondary sidebar next to Claude Code and Codex, brings both agents to the same message box: pick Claude Code or Codex, the model, the effort and the permission mode, use commands with `/` and attach files and images. It uses the program and sign-in of the official extensions.
 - **Reviews Claude's changes.** Every file Claude edits shows up in **Changes**, grouped by your request, with the diff and what Claude said before editing. Accept or reject a whole file, a single hunk or a whole request, in the panel or right in the editor, and undo a reject.
 - **Captures what commands changed.** Formatters, `npm install`, code generators and MCP tools change files without going through Claude's edit tools. At the end of each Claude reply, the launcher compares the project with how it was when you sent the request and lists those changes as **Changed by a command**, ready to review and reject. With Codex on the machine, the change log installs the same capture for Codex, so the files it changes show up the same way once you approve the hooks in Codex's `/hooks`.
 - **Copies a summary for your PR.** One click puts a Markdown summary of the changes, grouped by request, on the clipboard.
 - **Manages skills, plugins, rules, agents, MCP servers, permissions and hooks** in tabs of their own, including in multi-root workspaces. The Skills, Rules and MCP tabs also show Codex's skills, `AGENTS.md` files and MCP servers.
 - **Orchestrator (experimental).** The **Orchestrator** tab takes a request and hands it to the `orquestra` CLI, which comes with the extension. The CLI plans it, shows you the plan, runs each step on Claude Code or Codex with your own subscription login, commits one step at a time on an `orquestra/…` branch, runs the project's test and, if you ask, opens the PR. Nothing is edited before you confirm the plan: when the request is vague, the planner asks first, and you can ask for changes to the plan or remove steps. When the job finishes or stops, a notification tells you and the card says what to do. The extension itself never runs `git` or `gh`. [How it works](https://github.com/KauanCarolino/Extension-Claude-Code-Launcher/blob/main/orchestrator/README.md).
 
-Chat, sign-in, models and permissions stay with the official **Claude Code** extension (`anthropic.claude-code`).
+Each official extension handles its own chat, sign-in, models and permissions.
 
 | Changes in the sidebar | Conversations | Permissions |
 | --- | --- | --- |
@@ -27,10 +28,10 @@ Chat, sign-in, models and permissions stay with the official **Claude Code** ext
 
 The walkthrough (**Launcher for Claude Code & Codex: Open the Walkthrough**) opens on install and takes you through these steps:
 
-1. Install the official Claude Code extension. The launcher offers an **Install** button.
+1. Install and open the official Claude Code or Codex extension.
 2. Open the project folder.
 3. Run **Turn On Change Log**. The hook runs with `node`, so Node.js must be on your `PATH`.
-4. Start a **new** conversation and ask for an edit. Claude loads hooks when a conversation starts, so conversations that were already open record nothing.
+4. In Codex, approve the hooks in `/hooks`. Start a new conversation and request an edit.
 5. Review the change in **Changes** or in the editor.
 
 | Shortcut | Windows and Linux | macOS |
@@ -40,8 +41,8 @@ The walkthrough (**Launcher for Claude Code & Codex: Open the Walkthrough**) ope
 
 ## Privacy and local data
 
-- Everything stays on your disk. Nothing is sent to an external service.
-- The change log adds hooks to the project's `.claude/settings.local.json` and keeps copies in `.claude/launcher-changes/`, which gets its own `.gitignore`. The hook only observes: it never approves or blocks a tool, and it never runs anything from your project. With Codex on the machine, it also writes the turn hooks to `.codex/hooks.json`, which git does not ignore: do not commit it, because the script path belongs to your machine.
+- Everything stays on your disk. The launcher sends nothing to an external service; messages from the Chat view and the Orchestrator go to Anthropic or OpenAI through Claude Code or Codex itself, as in the official chat.
+- For Claude Code, the change log adds hooks to the project's `.claude/settings.local.json` and keeps copies in `.claude/launcher-changes/`, which gets its own `.gitignore`. The hook only observes: it never approves or blocks a tool, and it never runs anything from your project. For Codex, it writes the turn hooks to `.codex/hooks.json`, which git does not ignore: do not commit it, because the script path belongs to your machine.
 - To capture what commands changed, the hook notes the project state when you send a request and keeps copies of text files, within half of the storage budget and up to 2,000 files. `.git`, `node_modules`, `.claude` and what the project's `.gitignore` files list (in any folder, with `!` negations) are skipped. Turn it off with `claudeCodeLauncher.captureCommandChanges`.
 - `.env` files, private keys, certificates and credential files are never copied (`claudeCodeLauncher.historyExcludedPatterns`). Reviewed history is cleaned up after 30 days.
 - Changes made outside Claude (by you or other programs) are not captured while Claude is idle. During a response they are: the hook compares the project before and after and cannot tell who saved a file, so they show up as **Changed by a command**. Check those before rejecting.
@@ -53,7 +54,7 @@ The launcher runs where your workspace is, like the official extension: in WSL, 
 ## Requirements
 
 - VS Code 1.94 or later, or a compatible Cursor.
-- The official Claude Code extension.
+- The official Claude Code (`anthropic.claude-code`) or Codex (`openai.chatgpt`) extension to open its chat.
 - Node.js 22 or later on the `PATH` of the machine where the workspace is, for the change log.
 - A trusted workspace. The launcher stays off in Restricted Mode.
 - For the Orchestrator tab only: `git`, the Claude Code CLI (`claude`) or the Codex CLI (`codex`) signed in with a subscription, and `gh` signed in to open PRs. The tab checks each one before it calls a model.
@@ -69,7 +70,8 @@ The launcher runs where your workspace is, like the official extension: in WSL, 
 | `claudeCodeLauncher.historyRetentionDays` | `30` | Days to keep reviewed history; `0` keeps it |
 | `claudeCodeLauncher.historyMaxStorageMB` | `128` | Storage budget; new captures pause when it is reached |
 | `claudeCodeLauncher.manageEditorGroups` | `false` | Lets the launcher keep file tabs out of the chat's editor group |
-| `claudeCodeLauncher.showStatusBarItem` | `true` | Shows the **Claude** item in the status bar |
+| `claudeCodeLauncher.defaultChat` | `auto` | Chat for shortcuts and new tabs |
+| `claudeCodeLauncher.showStatusBarItem` | `true` | Shows the default chat in the status bar |
 | `claudeCodeLauncher.hookExecutionMode` | `auto` | How the hook is registered; `disabled` turns it off |
 | `claudeCodeLauncher.orchestrator.cliPath` | empty | Another copy of the `orquestra` CLI for the Orchestrator tab. Empty uses the one that comes with the extension. Machine setting: a project cannot change it |
 | `claudeCodeLauncher.orchestrator.autoResume` | `true` | Resumes a job of the Orchestrator tab that paused for quota at the time the limit message gave, while VS Code is open |

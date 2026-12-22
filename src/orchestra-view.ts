@@ -631,14 +631,14 @@ export class OrchestraController implements vscode.Disposable {
 	}
 
 	/**
-	 * Copia o contexto da tarefa e abre uma conversa nova do Claude Code, para a pessoa terminar com ele o
+	 * Copia o contexto da tarefa e abre uma conversa no chat padrão, para a pessoa terminar com ele o
 	 * que o orquestrador não conseguiu. O texto não é enviado sozinho: a pessoa cola e revisa antes.
 	 */
 	private async continueInChat(job: JobView): Promise<void> {
 		await vscode.env.clipboard.writeText(chatContext(job));
 		try {
 			await vscode.commands.executeCommand('claude-code-launcher.newTab');
-		} catch { /* sem a extensão do Claude Code, o texto continua na área de transferência */ }
+		} catch { /* sem a extensão de chat, o texto continua na área de transferência */ }
 		void vscode.window.showInformationMessage(t('O contexto da tarefa foi copiado. Cole na conversa nova (Ctrl+V) e revise antes de enviar.'));
 	}
 

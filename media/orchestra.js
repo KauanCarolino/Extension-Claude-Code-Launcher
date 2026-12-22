@@ -1062,7 +1062,7 @@
 				row.append(btn('btn-secondary btn-sm', 'arrow-swap', t('Tentar com {0}', job.other), () => send('orchestra.switch', { id }), busy));
 			} else if (action === 'chat') {
 				const b = btn('btn-ghost btn-sm', 'comment-discussion', t('Continuar no chat'), () => send('orchestra.chat', { id }));
-				b.title = t('Copia o contexto da tarefa e abre uma conversa nova do Claude Code.');
+				b.title = t('Copia o contexto da tarefa e abre uma conversa no chat padrão.');
 				row.append(b);
 			} else if (action === 'pr') {
 				row.append(btn('btn-secondary btn-sm', 'git-pull-request-create', t('Abrir PR'), () => send('orchestra.pr', { id }), busy));

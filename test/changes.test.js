@@ -769,3 +769,20 @@ test('repair never creates Codex hooks, and only keeps the ones activation insta
 	f.settings.set('claudeCodeLauncher.captureCommandChanges', false); await f.controller.repairHooks();
 	assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')).hooks.Stop, [{ hooks: [{ type: 'command', command: 'echo mine' }] }], 'foreign hooks stay');
 });
+
+test('Codex alone can register, detect, repair and remove turn hooks in auto mode', async t => {
+	const f = fixture(t, { mode: 'auto', codexExtension: {} });
+	const file = path.join(f.root, '.codex', 'hooks.json');
+	await f.controller.setEnabled(true);
+	assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(file, 'utf8')).hooks).sort(), ['Stop', 'UserPromptSubmit']);
+	assert.equal(fs.existsSync(path.join(f.root, '.claude', 'settings.local.json')), false);
+	assert.equal(await f.controller.hooksEnabled(), true);
+	await f.controller.loadCaptureHealth(f.folder);
+	assert.equal(f.controller.captureHealthStates.get(f.folder.uri.toString()).configuration, 'configured');
+	fs.unlinkSync(path.join(f.dir, hooks.HOOK_NAME));
+	await f.controller.repairHooks();
+	assert.ok(fs.existsSync(path.join(f.dir, hooks.HOOK_NAME)));
+	await f.controller.setEnabled(false);
+	assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), {});
+	assert.equal(await f.controller.hooksEnabled(), false);
+});

@@ -18,7 +18,7 @@ function fixture(options = {}) {
   const disposed = [];
   const disposable = () => ({ dispose() { disposed.push(this); } });
   const event = () => disposable();
-  let provider, tick = 0;
+  let status, provider, tick = 0;
   class Uri {
     constructor(value) { this.value = value; this.scheme = 'file'; this.fsPath = value; }
     toString() { return this.value; }
@@ -57,7 +57,7 @@ function fixture(options = {}) {
     },
     window: {
       registerWebviewViewProvider(_id, value) { provider = value; return disposable(); },
-      createStatusBarItem: () => ({ show() {}, ...disposable() }),
+      createStatusBarItem: () => (status = { show() {}, hide() {}, ...disposable() }),
       tabGroups: { all: groups, onDidChangeTabs: event, onDidChangeTabGroups: event },
       showErrorMessage: async message => { errors.push(message); },
       showWarningMessage: async message => { errors.push(message); },
@@ -93,6 +93,7 @@ function fixture(options = {}) {
       if (id === './catalog-view') return { registerCatalogs() {} };
       if (id === './orchestra-view') return { OrchestraController: class { dispose() {} } };
       if (id === './settings-view') return { SettingsController: class { dispose() {} } };
+      if (id === './chat') return { ChatController: class { dispose() {} } };
       if (id === './sessions') return { sessionsDir: () => '/fixture/sessions',
         listSessionsAsync: options.listSessions || (async () => ({ sessions: [], partial: false })) };
       if (id === './codex-sessions') return { CODEX_SESSION_PREFIX: 'codex:', localCodexHome: () => '/fixture/codex',
@@ -118,14 +119,14 @@ function fixture(options = {}) {
     provider.resolveWebviewView(view);
     return { receive: value => receive(value), close: () => disposeView(), published, subscriptions };
   };
-  return { calls, errors, messages, updates, disposed, createView, settings, changeSetting,
+  return { status, calls, errors, messages, updates, disposed, createView, settings, changeSetting,
     command: name => commands.get('claude-code-launcher.' + name)(),
     deactivate: () => module.exports.deactivate(),
     dispose() { module.exports.deactivate(); context.subscriptions.forEach(item => item.dispose()); timers.forEach(clearTimeout); } };
 }
 
 test('launcher does not install a missing dependency without the user choosing installation', async t => {
-  const f = fixture({ missing: true }); t.after(() => f.dispose());
+  const f = fixture({ missing: true, codexMissing: true }); t.after(() => f.dispose());
   await f.command('openTab');
   assert.equal(f.calls.length, 0); assert.equal(f.messages.length, 1); assert.equal(f.updates.length, 0);
 });
@@ -332,4 +333,41 @@ test('deactivate returns the controller disposal so the editor waits for the rev
 test('deactivate without a change controller completes synchronously', t => {
   const f = fixture(); t.after(() => f.dispose());
   assert.equal(f.deactivate(), undefined);
+});
+
+test('Codex alone handles sidebar and tab shortcuts without suggesting Claude', async t => {
+  const f = fixture({ missing: true }); t.after(() => f.dispose());
+  assert.match(f.status.text, /Codex/);
+  await f.command('openSidebar');
+  await f.command('openTab');
+  await f.command('newTab');
+  assert.deepEqual(f.calls, [['chatgpt.openSidebar'], ['chatgpt.newCodexPanel'], ['chatgpt.newCodexPanel']]);
+  assert.deepEqual(f.messages, []);
+});
+
+test('changing the default updates the status and shortcuts while sessions retain their provider', async t => {
+  const f = fixture({ folder: true }); t.after(() => f.dispose());
+  assert.match(f.status.text, /Claude/);
+  f.changeSetting('claudeCodeLauncher', 'defaultChat', 'codex');
+  assert.match(f.status.text, /Codex/);
+  await f.command('openSidebar');
+  const view = f.createView();
+  await view.receive({ command: 'ready' });
+  assert.equal(view.published[0].codexFirst, true);
+  await view.receive({ command: 'openSession', id: CODEX_ID });
+  assert.match(JSON.stringify(f.calls.at(-1)), /anthropic|claude-vscode/);
+  f.changeSetting('claudeCodeLauncher', 'defaultChat', 'claude');
+  assert.match(f.status.text, /Claude/);
+  await f.command('newCodex');
+  assert.deepEqual(f.calls.at(-1), ['chatgpt.newCodexPanel']);
+});
+
+test('explicit Codex preference offers the store when missing and never launches Claude', async t => {
+  const f = fixture({ codexMissing: true, settings: { 'claudeCodeLauncher.defaultChat': { globalValue: 'codex' } } });
+  t.after(() => f.dispose());
+  await f.command('newTab');
+  assert.match(f.messages[0], /Codex/);
+  assert.deepEqual(f.calls, []);
+  await f.command('codexStore');
+  assert.deepEqual(f.calls, [['workbench.extensions.search', '@id:openai.chatgpt']]);
 });

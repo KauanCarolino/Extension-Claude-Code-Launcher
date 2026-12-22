@@ -12,7 +12,7 @@ const { validateMessage } = require(path.join(OUT, 'history.js'));
 
 const EMPTY_CACHE = { UNUSED_DAYS: 7, scanClaudeCache: async () => ({ places: [], unused: [] }), stillUnused: async () => true };
 
-function fixture({ user = {}, project = {}, cache = EMPTY_CACHE, trash = async () => {}, choose = () => undefined, extensionPath = path.resolve(__dirname, '..') } = {}) {
+function fixture({ user = {}, project = {}, cache = EMPTY_CACHE, trash = async () => {}, choose = () => undefined, unregistered, extensionPath = path.resolve(__dirname, '..') } = {}) {
   const posted = [], updates = [], executed = [], errors = [], listeners = [], infos = [], warnings = [];
   const fail = { update: undefined };
   const properties = manifest.contributes.configuration.properties;
@@ -20,14 +20,14 @@ function fixture({ user = {}, project = {}, cache = EMPTY_CACHE, trash = async (
     ConfigurationTarget: { Global: 1 }, ProgressLocation: { Notification: 15 }, Uri: { file: (fsPath) => ({ fsPath }) },
     window: {
       showInformationMessage: async (message) => { infos.push(message); },
-      showWarningMessage: async (message, options, action) => { warnings.push(message); return choose(action); },
+      showWarningMessage: async (message, ...rest) => { warnings.push(message); return choose(rest.at(-1)); },
       withProgress: async (_options, task) => task(),
       showErrorMessage: async (message) => { errors.push(message); } },
     commands: { executeCommand: async (...args) => { executed.push(args); } },
     workspace: {
       onDidChangeConfiguration: (fn) => { listeners.push(fn); return { dispose() {} }; },
       getConfiguration: (section) => ({
-        inspect: (key) => ({ defaultValue: properties[`${section}.${key}`].default, globalValue: user[key], workspaceValue: project[key] }),
+        inspect: (key) => ({ defaultValue: key === unregistered ? undefined : properties[`${section}.${key}`].default, globalValue: user[key], workspaceValue: project[key] }),
         update: async (key, value, target) => { if (fail.update) { throw fail.update; } updates.push([key, value, target]); user[key] = value; },
       }),
     },
@@ -85,6 +85,14 @@ test('só valores válidos de opções conhecidas são gravados, nas configuraç
   await f.controller.handle('settings.set', 'inlineChanges', 'true');
   assert.deepEqual(f.errors, ['Configurações: settings.json inválido']);
   assert.equal(f.item('inlineChanges').value, false, 'a página volta ao valor gravado');
+});
+
+test('uma opção que a janela ainda não registrou não é gravada e oferece recarregar', async () => {
+  const f = fixture({ unregistered: 'defaultChat', choose: (action) => action });
+  await f.controller.handle('settings.set', 'defaultChat', 'codex');
+  await new Promise(setImmediate);
+  assert.deepEqual([f.updates, f.errors, f.warnings.length], [[], [], 1]);
+  assert.deepEqual(f.executed, [['workbench.action.reloadWindow']]);
 });
 
 test('a aba acompanha mudanças feitas fora dela e abre as configurações do editor', async () => {
