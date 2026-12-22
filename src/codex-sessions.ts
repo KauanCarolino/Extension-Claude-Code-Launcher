@@ -5,6 +5,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { Buffer as ByteBuffer } from 'buffer';
 import * as os from 'os';
+import { REQUEST_HEADING } from './chat-agents';
 import { t } from './i18n';
 import { codexHome } from './orchestra';
 import type { SessionListing } from './sessions';
@@ -136,7 +137,7 @@ export function parseMeta(head: string, whole = false): CodexMeta | null {
 	return { id: payload.id, cwd: payload.cwd, title: firstUserText(head), headRead: whole };
 }
 
-/** Primeira mensagem do usuário, sem o contexto que o Codex injeta (`<environment_context>`, `# AGENTS.md instructions`). */
+/** Primeira mensagem do usuário, sem o contexto que o Codex injeta (`<environment_context>`, `# AGENTS.md instructions`) nem o do editor. */
 function firstUserText(text: string): string | null {
 	for (const line of text.split('\n')) {
 		if (!line.includes('"role":"user"')) { continue; }
@@ -145,7 +146,7 @@ function firstUserText(text: string): string | null {
 		const payload = entry?.payload;
 		if (entry?.type !== 'response_item' || payload?.type !== 'message' || payload.role !== 'user' || !Array.isArray(payload.content)) { continue; }
 		for (const block of payload.content) {
-			const value = block?.type === 'input_text' && typeof block.text === 'string' ? block.text.trim() : '';
+			const value = block?.type === 'input_text' && typeof block.text === 'string' ? block.text.split(REQUEST_HEADING).at(-1).trim() : '';
 			if (value && !value.startsWith('<') && !value.startsWith('# AGENTS.md')) { return value; }
 		}
 	}

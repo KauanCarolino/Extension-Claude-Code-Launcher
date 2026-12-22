@@ -1,4 +1,4 @@
-/* View Chat: conversa rolável em cima, caixa de mensagem presa embaixo, menus logo acima dela. */
+/* View Chat: abas no topo, conversa rolável no meio, fila e caixa de mensagem presas embaixo, menus logo acima delas. */
 
 :root {
 	--chat-accent: var(--accent);
@@ -6,7 +6,12 @@
 	--menu-bg: var(--vscode-menu-background, var(--vscode-editorWidget-background, #252526));
 }
 
-body[data-provider='codex'] {
+.tab[data-provider='claude'] {
+	--chat-accent: var(--accent);
+}
+
+body[data-provider='codex'],
+.tab[data-provider='codex'] {
 	--chat-accent: var(--vscode-textLink-foreground);
 }
 
@@ -27,9 +32,79 @@ body {
 
 .top {
 	display: flex;
-	justify-content: flex-end;
+	align-items: center;
+	gap: 2px;
 	padding: var(--space-1) var(--space-2);
 	border-bottom: 1px solid var(--border-subtle);
+}
+
+.top > .tool {
+	flex: none;
+}
+
+.top > .tool .codicon {
+	font-size: 16px;
+}
+
+.top svg {
+	width: 16px;
+	height: 18px;
+	fill: none;
+	stroke: currentColor;
+	stroke-linejoin: round;
+}
+
+.tabs {
+	display: flex;
+	flex: 1;
+	gap: 2px;
+	min-width: 0;
+	overflow-x: auto;
+	scrollbar-width: none;
+}
+
+.tab {
+	display: flex;
+	flex: 0 1 150px;
+	align-items: center;
+	min-width: 96px;
+	border-bottom: 2px solid transparent;
+	border-radius: var(--radius) var(--radius) 0 0;
+	color: var(--muted);
+}
+
+.tab:hover {
+	background: var(--hover);
+}
+
+.tab:has([aria-current]) {
+	border-bottom-color: var(--chat-accent);
+	background: var(--surface-strong);
+	color: var(--vscode-foreground);
+}
+
+.tab-open {
+	flex: 1;
+	justify-content: flex-start;
+	min-width: 0;
+	padding: 3px 0 3px 6px;
+	border-color: transparent;
+}
+
+.tab-open .codicon {
+	color: var(--chat-accent);
+}
+
+.tab-name,
+.queue-text {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.tab .tool {
+	flex: none;
+	padding: 3px;
 }
 
 .log {
@@ -74,6 +149,23 @@ a {
 	white-space: pre-wrap;
 }
 
+/* Onde a conversa passou de um agente para o outro. */
+[data-handoff] {
+	position: relative;
+	margin-top: 40px;
+}
+
+[data-handoff]::before {
+	position: absolute;
+	top: -30px;
+	right: 0;
+	left: 0;
+	color: var(--muted);
+	font-size: var(--text-sm);
+	text-align: center;
+	content: attr(data-handoff);
+}
+
 .files {
 	margin-top: var(--space-1);
 	font-size: var(--text-sm);
@@ -115,6 +207,9 @@ li.nested {
 }
 
 .call strong {
+	/* Sem isto, o overflow-wrap herdado de .log deixa o flex quebrar o nome letra por letra. */
+	flex: none;
+	max-width: 60%;
 	color: var(--vscode-foreground);
 	font-weight: 500;
 }
@@ -204,6 +299,37 @@ li.nested {
 .dock {
 	position: relative;
 	padding: 0 var(--space-3) var(--space-3);
+}
+
+.queue {
+	max-height: 25vh;
+	margin: 0 0 var(--space-1);
+	padding: 2px 6px;
+	overflow-y: auto;
+	border: 1px solid var(--border-subtle);
+	border-radius: var(--radius-lg);
+	font-size: var(--text-sm);
+	list-style: none;
+}
+
+.queue li {
+	display: flex;
+	align-items: center;
+	gap: 2px;
+	margin: 0;
+}
+
+.queue-text {
+	flex: 1;
+	margin-left: var(--space-1);
+}
+
+.queue .paused .queue-text {
+	opacity: 0.6;
+}
+
+.queue .tool {
+	flex: none;
 }
 
 .composer {
@@ -329,6 +455,8 @@ textarea::placeholder {
 	border-radius: var(--radius-lg);
 	background: var(--menu-bg);
 	color: var(--vscode-menu-foreground, var(--vscode-foreground));
+	/* A opção em foco não fica escondida atrás da intensidade fixa. */
+	scroll-padding-bottom: 48px;
 	box-shadow: 0 2px 12px var(--vscode-widget-shadow, transparent);
 }
 
@@ -403,12 +531,17 @@ textarea::placeholder {
 	font: inherit;
 }
 
+/* Fixa no pé do menu, cobrindo também o respiro de baixo dele: só a lista de modelos rola. */
 .effort {
+	position: sticky;
+	bottom: calc(-1 * var(--space-2));
+	z-index: 1;
 	display: flex;
 	align-items: center;
 	gap: 6px;
-	margin-top: var(--space-2);
-	padding: var(--space-2) 6px 2px;
+	margin: var(--space-2) 0 calc(-1 * var(--space-2));
+	padding: var(--space-2) 6px;
+	background: var(--menu-bg);
 	border-top: 1px solid var(--border-subtle);
 }
 

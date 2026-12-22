@@ -1,6 +1,6 @@
-// View Chat: a conversa e a caixa de mensagem, com o agente, o modelo, a intensidade, os comandos, os
-// arquivos e o modo. A extensão guarda a conversa; aqui só se desenha. Tudo entra por textContent:
-// nada do que o agente escreve é interpretado como HTML.
+// View Chat: as abas, a conversa da aba à vista, a fila e a caixa de mensagem, com o agente, o modelo, a
+// intensidade, os comandos, os arquivos e o modo. A extensão guarda as conversas; aqui só se desenha.
+// Tudo entra por textContent: nada do que o agente escreve é interpretado como HTML.
 (function () {
 	const { t } = window.launcherL10n;
 	const vscode = acquireVsCodeApi();
@@ -13,8 +13,14 @@
 		plan: { icon: 'checklist', name: t('Plano'), claude: t('Explora e apresenta um plano antes de editar'), codex: t('Só lê a pasta; pergunta antes de editar') },
 		auto: { icon: 'sparkle', name: t('Automático'), claude: t('Executa o que julga de menor risco, bloqueia o resto e raramente pergunta'), codex: t('Edita na pasta do projeto; uma revisão automática decide os pedidos para sair dela') },
 	};
+	/** Os mesmos limites de `validateMessage` (src/history.ts). */
+	const MAX_TEXT = 400_000, MAX_PASTE = 20 * 1024 * 1024;
 	let state = null;
 	let items = [];
+	/** Aba à vista: a dona de `items`, para onde vai tudo o que a pessoa faz. */
+	let tab = '';
+	/** O que ficou por enviar em cada aba. */
+	const drafts = (vscode.getState() || {}).drafts || {};
 	/** Menu aberto: 'model', 'commands' ou 'mode'. */
 	let menu = '';
 
@@ -26,24 +32,39 @@
 	popup.hidden = true;
 	const input = el('textarea');
 	input.rows = 1;
-	input.value = (vscode.getState() || {}).draft || '';
 	const composer = el('div', 'composer');
 	const chips = el('div', 'chips');
 	const attach = tool('add', t('Anexar arquivos'), () => send('attach'));
 	const commands = tool('terminal', t('Comandos (/)'), () => toggle('commands'));
 	const model = tool('', t('Agente, modelo e intensidade'), () => toggle('model'));
 	const mode = tool('', t('Modo de permissão'), () => toggle('mode'));
-	const submit = tool('arrow-up', t('Enviar'), () => { if (state && state.busy) { send('stop'); } else { sendMessage(); } });
-	submit.classList.add('submit');
+	const halt = tool('debug-stop', t('Parar'), () => send('stop'));
+	const submit = tool('arrow-up', t('Enviar'), sendMessage);
+	for (const button of [halt, submit]) { button.classList.add('submit'); }
 	mode.classList.add('mode');
 	for (const opener of [commands, model, mode]) { opener.setAttribute('aria-haspopup', 'dialog'); }
 	const bar = el('div', 'bar');
-	bar.append(attach, commands, model, el('span', 'spacer'), mode, submit);
+	bar.append(attach, commands, model, el('span', 'spacer'), mode, halt, submit);
 	composer.append(chips, input, bar);
-	const top = el('div', 'top');
-	top.append(tool('add', t('Nova conversa'), () => send('new'), t('Nova conversa')));
+	const top = el('div', 'top'), tabs = el('nav', 'tabs');
+	tabs.setAttribute('aria-label', t('Conversas abertas'));
+	const past = tool('history', t('Histórico de conversas'), () => send('history'));
+	const fresh = tool('', t('Nova conversa'), () => send('new'));
+	// O lápis no quadrado das extensões oficiais, que o codicons não tem.
+	const compose = document.createElementNS('http://www.w3.org/2000/svg', 'svg'), lines = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+	compose.setAttribute('viewBox', '0 0 16 16');
+	compose.setAttribute('aria-hidden', 'true');
+	lines.setAttribute('d', 'M8 2.5H4A1.5 1.5 0 0 0 2.5 4v8A1.5 1.5 0 0 0 4 13.5h8a1.5 1.5 0 0 0 1.5-1.5V8M12.3 2.2l1.5 1.5L8 9.5l-2 .5.5-2z');
+	compose.append(lines);
+	fresh.append(compose);
+	top.append(tabs, past, tool('settings-gear', t('Configurações'), () => send('settings')), fresh);
+	const queue = el('ul', 'queue');
+	queue.setAttribute('aria-label', t('Mensagens na fila'));
+	queue.hidden = true;
+	// Como nas abas do editor: a roda comum do mouse rola de lado.
+	tabs.addEventListener('wheel', (event) => { tabs.scrollLeft += event.deltaY; }, { passive: true });
 	const dock = el('div', 'dock');
-	dock.append(popup, composer);
+	dock.append(popup, queue, composer);
 	root.append(top, log, dock);
 
 	function el(tag, className, text) {
@@ -57,27 +78,86 @@
 		node.setAttribute('aria-hidden', 'true');
 		return node;
 	}
-	function tool(iconName, title, onClick, label) {
+	function tool(iconName, title, onClick) {
 		const node = el('button', 'tool');
 		node.type = 'button';
 		node.title = title;
 		if (iconName) { node.append(icon(iconName)); }
-		if (label) { node.append(el('span', null, label)); } else { node.setAttribute('aria-label', title); }
+		node.setAttribute('aria-label', title);
 		node.addEventListener('click', onClick);
 		return node;
 	}
-	function send(command, extra) { vscode.postMessage(Object.assign({ command }, extra || {})); }
+	function send(command, extra) { vscode.postMessage(Object.assign({ command, tab: tab || undefined }, extra || {})); }
+	/** Redesenha sem tirar o foco do controle em que a pessoa está. */
+	function keepingFocus(host, draw) {
+		const active = /** @type {HTMLElement | null} */ (document.activeElement);
+		const key = active && host.contains(active) ? active.dataset.key : undefined;
+		draw();
+		if (key) { (/** @type {HTMLElement | undefined} */ ([...host.querySelectorAll('[data-key]')].find((node) => /** @type {HTMLElement} */ (node).dataset.key === key)) || input).focus(); }
+	}
+	const drawn = new Map();
+	/** Só redesenha quando `value` muda: trocar um botão no meio do clique perderia o clique. */
+	function update(host, value, nodes) {
+		const next = JSON.stringify(value);
+		if (drawn.get(host) === next) { return; }
+		drawn.set(host, next);
+		keepingFocus(host, () => host.replaceChildren(...nodes()));
+	}
+
+	// ---- Abas e fila -----------------------------------------------------------------
+
+	let shownTab = '';
+	function renderTabs() {
+		update(tabs, [tab, state.tabs], () => state.tabs.map((item) => {
+			const agent = item.provider === 'codex' ? 'Codex' : 'Claude Code', name = item.title || agent;
+			const status = item.waiting ? t('espera a sua permissão') : item.busy ? t('em andamento') : '';
+			const node = el('span', 'tab'), open = el('button', 'tab-open'), close = tool('close', t('Fechar {0}', name), () => send('closeTab', { key: item.id }));
+			node.dataset.provider = item.provider;
+			open.type = 'button';
+			open.dataset.key = 'tab:' + item.id;
+			close.dataset.key = 'close:' + item.id;
+			open.title = [name === agent ? '' : agent, name, status].filter(Boolean).join(' · ');
+			open.setAttribute('aria-label', open.title);
+			if (item.id === tab) { open.setAttribute('aria-current', 'true'); }
+			open.append(icon(item.waiting ? 'bell' : item.busy ? 'loading codicon-modifier-spin' : 'comment'), el('span', 'tab-name', name));
+			open.addEventListener('click', () => { if (item.id === tab) { input.focus(); } else { send('selectTab', { key: item.id }); } });
+			node.append(open, close);
+			return node;
+		}));
+		const current = tabs.querySelector('[aria-current]');
+		if (current && shownTab !== tab) { shownTab = tab; /** @type {HTMLElement} */ (current.parentElement).scrollIntoView({ block: 'nearest', inline: 'nearest' }); }
+	}
+	function renderQueue() {
+		queue.hidden = !state.queue.length;
+		update(queue, state.queue, () => state.queue.map((item, index) => {
+			const node = el('li', item.paused ? 'paused' : null), text = item.text.trim() || item.files.join(', ');
+			const action = (command, iconName, title) => { const button = tool(iconName, title, () => send(command, { id: item.id })); button.dataset.key = command + ':' + item.id; return button; };
+			const up = action('queueUp', 'arrow-up', t('Subir na fila'));
+			up.disabled = index === 0;
+			const label = el('span', 'queue-text', text);
+			label.title = text;
+			node.append(icon(item.paused ? 'debug-pause' : 'clock'), label);
+			if (item.paused) { node.append(el('span', 'muted', t('Pausada'))); }
+			node.append(up, action('queueToggle', item.paused ? 'play' : 'debug-pause', item.paused ? t('Liberar para envio') : t('Pausar na fila')), action('queueCancel', 'close', t('Tirar da fila')));
+			return node;
+		}));
+	}
 
 	// ---- Caixa de mensagem -----------------------------------------------------------
 
 	function sendMessage() {
-		if (!state || state.busy || state.missing || !state.hasFolder || (!input.value.trim() && !state.files.length)) { return; }
-		send('send', { text: input.value });
+		if (!state || state.missing || !state.hasFolder || (!input.value.trim() && !state.files.length)) { return; }
+		// Um log colado do terminal traz códigos de cor, e a extensão recusa mensagem com caracteres de controle.
+		send('send', { text: input.value.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '') });
 		input.value = '';
-		vscode.setState({});
+		saveDraft();
 		openMenu('');
 	}
-	input.addEventListener('input', () => { vscode.setState({ draft: input.value }); renderSubmit(); });
+	function saveDraft() {
+		if (input.value) { drafts[tab] = input.value; } else { delete drafts[tab]; }
+		vscode.setState({ drafts });
+	}
+	input.addEventListener('input', () => { saveDraft(); renderSubmit(); });
 	input.addEventListener('keydown', (event) => {
 		if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
 			event.preventDefault();
@@ -87,13 +167,32 @@
 			openMenu('commands');
 		}
 	});
+	input.addEventListener('paste', async (event) => {
+		const data = event.clipboardData;
+		if (!data) { return; }
+		const text = data.getData('text/plain');
+		let files = [...data.files];
+		// O Excel e o Word copiam o texto junto com uma imagem dele: vale o texto.
+		if (text && data.types.includes('text/html')) { files = []; }
+		if (!files.length && input.value.length + text.length > MAX_TEXT) { files = [new window.File([text], t('texto-colado.txt'))]; }
+		if (!files.length) { return; }
+		event.preventDefault();
+		// A pessoa pode trocar de aba enquanto o arquivo é lido.
+		const target = tab;
+		for (const file of files) {
+			// Sem `data`, a extensão avisa que não deu: passou do limite ou é uma pasta, que não se lê.
+			const bytes = file.size > MAX_PASTE ? undefined : await file.arrayBuffer().then((buffer) => new Uint8Array(buffer), () => undefined);
+			send('paste', { key: file.name, data: bytes, tab: target });
+		}
+	});
 
 	function renderSubmit() {
-		const busy = !!state && state.busy, title = busy ? t('Parar') : t('Enviar');
-		submit.replaceChildren(icon(busy ? 'debug-stop' : 'arrow-up'));
+		const busy = !!state && state.busy, empty = !input.value.trim() && !(state && state.files.length), title = busy ? t('Colocar na fila') : t('Enviar');
+		halt.hidden = !busy;
+		submit.hidden = busy && empty;
 		submit.title = title;
 		submit.setAttribute('aria-label', title);
-		submit.disabled = !busy && (!state || state.missing || !state.hasFolder || (!input.value.trim() && !state.files.length));
+		submit.disabled = !state || state.missing || !state.hasFolder || empty;
 	}
 
 	function renderBar() {
@@ -108,6 +207,7 @@
 		input.placeholder = t('Pergunte ao {0}', providerName());
 		input.setAttribute('aria-label', input.placeholder);
 		document.body.dataset.provider = state.provider;
+		past.disabled = !state.hasFolder;
 		renderSubmit();
 	}
 	function chip(label, removeTitle, onRemove, title) {
@@ -116,7 +216,7 @@
 		node.append(icon('file'), el('span', 'chip-name', label), tool('close', removeTitle, onRemove));
 		return node;
 	}
-	function providerName() { return state.provider === 'codex' ? 'Codex' : 'Claude Code'; }
+	function providerName(id = state.provider) { return id === 'codex' ? 'Codex' : 'Claude Code'; }
 	function effortName(effort) { return EFFORTS[effort] || effort; }
 
 	// ---- Menus -----------------------------------------------------------------------
@@ -136,10 +236,7 @@
 	/** Redesenha o menu aberto quando o estado muda, sem tirar o foco nem o que foi digitado no filtro. */
 	function refreshMenu() {
 		if (!menu || menu === 'commands' && popup.childElementCount && state.commands.length === shownCommands) { return; }
-		const active = /** @type {HTMLElement | null} */ (document.activeElement);
-		const key = active && popup.contains(active) ? active.dataset.key : undefined;
-		renderMenu();
-		if (key) { const next = /** @type {HTMLElement | undefined} */ ([...popup.querySelectorAll('[data-key]')].find((node) => /** @type {HTMLElement} */ (node).dataset.key === key)); if (next) { next.focus(); } }
+		keepingFocus(popup, renderMenu);
 	}
 	function option(key, name, description, checked, onPick, iconName) {
 		const node = el('button', 'option');
@@ -155,7 +252,7 @@
 		node.addEventListener('click', onPick);
 		return node;
 	}
-	/** Claude Code ou Codex. Trocar começa outra conversa, porque um não lê a do outro. */
+	/** Claude Code ou Codex. Quem entra continua a conversa da aba, mas não no meio de uma resposta. */
 	function providerSwitch() {
 		const node = el('div', 'switch');
 		node.setAttribute('role', 'radiogroup');
@@ -164,9 +261,9 @@
 			const choice = el('button', null, name);
 			choice.type = 'button';
 			choice.dataset.key = 'provider:' + id;
-			choice.disabled = state.busy;
 			choice.setAttribute('role', 'radio');
 			choice.setAttribute('aria-checked', String(id === state.provider));
+			choice.disabled = state.busy;
 			choice.addEventListener('click', () => send('provider', { key: id }));
 			node.append(choice);
 		}
@@ -175,7 +272,7 @@
 	function modelMenu() {
 		const pick = (item) => option('model:' + item.id, item.name, item.description, item.id === state.choice.model, () => send('model', { key: item.id }));
 		const nodes = [el('p', 'heading', t('Agente')), providerSwitch()];
-		if (items.length) { nodes.push(el('p', 'muted note', t('Trocar de agente começa uma conversa nova. A atual continua na aba Conversas.'))); }
+		if (items.length) { nodes.push(el('p', 'muted note', state.busy ? t('Espere a resposta terminar para trocar de agente.') : t('Ao trocar, a conversa continua nesta aba: quem entra recebe o que já foi dito.'))); }
 		nodes.push(el('p', 'heading', t('Modelo')));
 		if (!state.models.length) { nodes.push(el('p', 'muted note', state.starting ? t('Carregando…') : t('Nenhum modelo disponível.'))); }
 		nodes.push(...state.models.filter((item) => !item.extra).map(pick));
@@ -261,7 +358,7 @@
 		if (atEnd) { log.scrollTop = log.scrollHeight; }
 	}
 	function renderAll() {
-		log.replaceChildren(...items.map(renderItem));
+		log.replaceChildren(...items.map((_item, index) => renderAt(index)));
 		log.scrollTop = log.scrollHeight;
 		renderEmpty();
 	}
@@ -271,24 +368,34 @@
 		const status = log.querySelector('.working');
 		if (status) { status.remove(); }
 		if (!state) { return; }
-		top.hidden = !items.length;
 		if (items.length) {
 			if (state.busy && !items.some((item) => item.kind === 'ask' && !item.answer)) {
 				const working = el('p', 'working muted');
 				working.append(icon('loading codicon-modifier-spin'), el('span', null, t('Trabalhando…')));
 				log.append(working);
+			} else if (state.missing) {
+				const notice = el('div', 'working');
+				notice.append(...installNotice());
+				log.append(notice);
 			}
 			return;
 		}
 		const box = el('div', 'empty');
 		box.append(el('p', 'title', providerName()), providerSwitch());
-		if (!state.hasFolder) { box.append(el('p', 'muted', t('Abra uma pasta para conversar sobre o projeto.'))); } else if (state.missing) {
-			const install = el('button', 'btn-primary', t('Ver na loja'));
-			install.type = 'button';
-			install.addEventListener('click', () => send('install'));
-			box.append(el('p', 'muted', t('Este chat usa a extensão oficial do {0}, que não está instalada.', providerName())), install);
-		}
+		if (!state.hasFolder) { box.append(el('p', 'muted', t('Abra uma pasta para conversar sobre o projeto.'))); } else if (state.missing) { box.append(...installNotice()); }
 		log.append(box);
+	}
+	function installNotice() {
+		const install = el('button', 'btn-primary', t('Ver na loja'));
+		install.type = 'button';
+		install.addEventListener('click', () => send('install'));
+		return [el('p', 'muted', t('Este chat usa a extensão oficial do {0}, que não está instalada.', providerName())), install];
+	}
+	/** Marca onde a conversa passou de um agente para o outro. */
+	function renderAt(index) {
+		const node = renderItem(items[index]), before = items[index - 1], by = items[index].by;
+		if (before && before.by !== by) { node.dataset.handoff = `${providerName(before.by)} → ${providerName(by)}`; }
+		return node;
 	}
 	function renderItem(item) {
 		if (item.kind === 'user') {
@@ -402,7 +509,7 @@
 
 	const dirty = new Set();
 	function redraw(index) {
-		const old = log.children[index], next = renderItem(items[index]);
+		const old = log.children[index], next = renderAt(index);
 		if (old && old.classList.contains('call') && next instanceof HTMLDetailsElement) { next.open = /** @type {HTMLDetailsElement} */ (old).open; }
 		if (old && !old.matches('.working, .empty')) { old.replaceWith(next); } else { log.insertBefore(next, old || null); }
 	}
@@ -411,10 +518,17 @@
 		if (!data) { return; }
 		if (data.type === 'state') {
 			state = data;
-			renderBar(); refreshMenu(); keepingEnd(renderEmpty);
+			for (const id of Object.keys(drafts)) { if (!data.tabs.some((item) => item.id === id)) { delete drafts[id]; } }
+			renderTabs(); renderQueue(); renderBar(); refreshMenu(); keepingEnd(renderEmpty);
 		} else if (data.type === 'items') {
 			items = data.items;
 			dirty.clear();
+			if (data.tab !== tab) {
+				tab = data.tab;
+				input.value = drafts[tab] || '';
+				openMenu('');
+				input.focus();
+			}
 			renderAll();
 		} else if (data.type === 'item') {
 			keepingEnd(() => {
@@ -430,6 +544,7 @@
 			dirty.add(data.index);
 		}
 	});
+	renderSubmit();
 	send('ready');
 	input.focus();
 })();

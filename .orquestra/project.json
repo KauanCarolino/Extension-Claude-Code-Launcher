@@ -5,5 +5,9 @@
   "defaultProvider": "claude",
   "allowBash": [],
   "remote": "origin",
-  "prDraft": false
+  "prDraft": false,
+  "modelTimeoutSec": 1800,
+  "review": false,
+  "worktree": false,
+  "models": {}
 }

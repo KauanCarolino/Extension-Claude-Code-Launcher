@@ -26,7 +26,7 @@ function fixture(t) {
 test('lists Codex conversations of the open folders, newest first, with the index name over the first prompt', async t => {
   const f = fixture(t), project = path.resolve('/synthetic/project'), other = path.resolve('/synthetic/other');
   f.write('01', 1, { cwd: project, prompt: 'first prompt' });
-  f.write('02', 2, { cwd: project, prompt: 'second prompt' });
+  f.write('02', 2, { cwd: project, prompt: '# Context from my IDE setup:\n\n## Active file: a.ts\n\n## My request for Codex:\nsecond prompt' });
   f.write('02', 3, { cwd: other, prompt: 'elsewhere' });
   f.write('03', 4, { cwd: project, source: 'exec', prompt: 'orchestrator run' });
   f.write('03', 5, { cwd: project, source: { subagent: { other: 'guardian' } }, prompt: 'subagent' });

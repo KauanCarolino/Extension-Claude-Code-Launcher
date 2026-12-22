@@ -160,6 +160,15 @@ async function readRangeAsync(file: string, start: number, end: number): Promise
 	finally { await handle?.close().catch(() => undefined); }
 }
 
+/** Linhas do fim do transcript de uma conversa, para mostrá-la de novo. Vazio se ele não puder ser lido. */
+export async function readTranscript(workspaceFolder: string, id: string): Promise<unknown[]> {
+	const file = path.join(sessionsDir(workspaceFolder), id + '.jsonl');
+	try {
+		const { size } = await fs.promises.stat(file);
+		return [...parseLines(await readRangeAsync(file, Math.max(0, size - REASON_TAIL_BYTES), size) ?? '')];
+	} catch { return []; }
+}
+
 // Título escolhido pelo usuário > título gerado pelo Claude Code > primeira mensagem.
 // Sem nenhuma mensagem do usuário, a conversa está vazia e não entra na lista.
 function readTitle(file: string, size: number): SessionTitles | null {

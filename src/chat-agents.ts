@@ -9,6 +9,7 @@ import * as path from 'node:path';
 import { isFile } from './catalog';
 import { t } from './i18n';
 import { findExecutable } from './node-runtime';
+import { readTranscript } from './sessions';
 
 export type ProviderId = 'claude' | 'codex';
 export const CHAT_MODES = ['manual', 'acceptEdits', 'plan', 'auto'] as const;
@@ -21,7 +22,9 @@ export interface ChatModel { id: string; name: string; description: string; effo
 export interface ChatCommand { text: string; description: string }
 export interface ChatChoice { model?: string; effort?: string; mode: ChatMode }
 export interface ChatStart { models: ChatModel[]; commands: ChatCommand[]; choice: ChatChoice }
+/** `user` só chega antes de `start` terminar, ao retomar: é o que a pessoa já tinha escrito na conversa. */
 export type ChatEvent =
+	| { type: 'user'; text: string }
 	| { type: 'delta'; id: string; text: string }
 	| { type: 'message'; id: string; text: string }
 	| { type: 'tool'; id: string; name: string; summary: string; detail: string }
@@ -36,7 +39,8 @@ export interface ChatAgent {
 	/** Conversa em andamento, para retomar se o processo cair. */
 	readonly sessionId: string | undefined;
 	start(): Promise<ChatStart>;
-	send(message: { text: string; files: readonly string[]; openFile?: string }, choice: ChatChoice): Promise<void>;
+	/** `context`: o que o outro agente fez na conversa enquanto este estava fora. */
+	send(message: { text: string; files: readonly string[]; openFile?: string; context?: string }, choice: ChatChoice): Promise<void>;
 	answer(id: string, decision: Decision): void;
 	interrupt(): void;
 	dispose(): void;
@@ -159,6 +163,15 @@ export function toolDetail(name: string, input: Json): string {
 	return Object.keys(rest).length ? `${shown}\n${JSON.stringify(rest)}` : shown;
 }
 
+/** O que a pessoa escreveu numa linha gravada, sem o contexto que o editor e o Claude Code juntam à mensagem. */
+function typedText(content: unknown): string {
+	const texts = typeof content === 'string' ? [content] : list(content).filter((block) => block.type === 'text').map((block) => str(block.text));
+	return texts.map((text) => {
+		if (!/^\s*<(?:ide_|command-|local-command-|system-reminder|task-notification|bash-)/.test(text)) { return text; }
+		return [/<command-name>(.*?)<\/command-name>/.exec(text)?.[1], /<command-args>([\s\S]*?)<\/command-args>/.exec(text)?.[1]].filter(Boolean).join(' ');
+	}).filter(Boolean).join('\n\n');
+}
+
 export class ClaudeAgent extends JsonLinesAgent implements ChatAgent {
 	sessionId: string | undefined;
 	private applied: { model?: string; effort?: string; mode?: string } = {};
@@ -188,6 +201,7 @@ export class ClaudeAgent extends JsonLinesAgent implements ChatAgent {
 		}));
 		const current = models.find((model) => model.id !== 'default' && model.resolved === settings.model) ?? models[0];
 		const mode = str(info.current_permission_mode);
+		if (this.sessionId) { await this.replay(this.sessionId); }
 		this.applied = { model: current?.id, effort: str(settings.effort) || undefined, mode: mode === 'default' ? 'manual' : mode };
 		return {
 			models: models.map(({ resolved: _resolved, ...model }) => model),
@@ -197,7 +211,17 @@ export class ClaudeAgent extends JsonLinesAgent implements ChatAgent {
 		};
 	}
 
-	async send({ text, files, openFile }: Parameters<ChatAgent['send']>[0], choice: ChatChoice): Promise<void> {
+	/** As linhas gravadas têm a forma das do protocolo. shortcut: só o fim do transcript, e com os ramos que um voltar no tempo abandonou; seguir `parentUuid` se confundir. */
+	private async replay(id: string): Promise<void> {
+		for (const line of (await readTranscript(this.cwd, id)).map(object)) {
+			if (line.isSidechain === true || line.isMeta === true || line.isCompactSummary === true || (line.type !== 'user' && line.type !== 'assistant')) { continue; }
+			const text = line.type === 'user' ? typedText(object(line.message).content) : '';
+			if (text) { this.emit({ type: 'user', text }); }
+			this.receive(line);
+		}
+	}
+
+	async send({ text, files, openFile, context }: Parameters<ChatAgent['send']>[0], choice: ChatChoice): Promise<void> {
 		if (choice.model && choice.model !== this.applied.model) { await this.call('set_model', { model: choice.model }); this.applied.model = choice.model; }
 		if (choice.effort && choice.effort !== this.applied.effort) { await this.call('apply_flag_settings', { settings: { effortLevel: choice.effort } }); this.applied.effort = choice.effort; }
 		if (choice.mode !== this.applied.mode) { await this.setMode(choice.mode); }
@@ -208,6 +232,8 @@ export class ClaudeAgent extends JsonLinesAgent implements ChatAgent {
 			if (data && data.length <= MAX_IMAGE) { content.push({ type: 'image', source: { type: 'base64', media_type: type, data: data.toString('base64') } }); }
 			else { mentions.push(/\s/.test(file) ? `@"${file}"` : `@${file}`); }
 		}
+		// O prefixo `ide_` deixa o bloco fora do que se mostra ao retomar a conversa.
+		if (context) { content.push({ type: 'text', text: `<ide_conversation>${context}</ide_conversation>` }); }
 		// Um comando precisa ser o texto inteiro da mensagem, senão o Claude Code não o reconhece.
 		if (openFile && !text.startsWith('/')) {
 			content.push({ type: 'text', text: `<ide_opened_file>The user opened the file ${openFile} in the IDE. This may or may not be related to the current task.</ide_opened_file>` });
@@ -323,6 +349,9 @@ function rememberable(ask: Json): Json[] {
 
 // ---- Codex ---------------------------------------------------------------------------
 
+/** Separa o contexto do editor do que a pessoa escreveu, como a extensão oficial faz. */
+export const REQUEST_HEADING = '## My request for Codex:\n';
+
 /** Os mesmos quatro modos nos termos do Codex. O sandbox vale em todos; nenhum libera o disco inteiro. */
 export function codexPolicy(mode: ChatMode): Json {
 	const workspace = { type: 'workspaceWrite', writableRoots: [], networkAccess: false, excludeTmpdirEnvVar: false, excludeSlashTmp: false };
@@ -355,6 +384,7 @@ export class CodexAgent extends JsonLinesAgent implements ChatAgent {
 		]);
 		this.thread = str(object(opened.thread).id);
 		this.sessionId = this.options.resume;
+		if (this.sessionId) { await this.replay(); }
 		const models = list(listed.data).filter((model) => str(model.model) && model.hidden !== true).map((model): ChatModel => ({
 			id: str(model.model), name: str(model.displayName) || str(model.model), description: str(model.description),
 			efforts: list(model.supportedReasoningEfforts).map((effort) => str(effort.reasoningEffort)).filter(Boolean), defaultEffort: str(model.defaultReasoningEffort) || undefined, auto: true, extra: false,
@@ -367,13 +397,24 @@ export class CodexAgent extends JsonLinesAgent implements ChatAgent {
 		};
 	}
 
-	async send({ text, files, openFile }: Parameters<ChatAgent['send']>[0], choice: ChatChoice): Promise<void> {
+	private async replay(): Promise<void> {
+		const { thread } = await this.call('thread/read', { threadId: this.thread, includeTurns: true }).catch((): Json => ({}));
+		for (const item of list(object(thread).turns).flatMap((turn) => list(turn.items))) {
+			const text = item.type === 'userMessage' ? list(item.content).map((part) => str(part.text)).filter(Boolean).join('\n\n').split(REQUEST_HEADING).at(-1) : '';
+			if (text) { this.emit({ type: 'user', text }); }
+			// A busca na web já é anunciada ao terminar.
+			for (const method of item.type === 'webSearch' ? ['item/completed'] : ['item/started', 'item/completed']) { this.receive({ method, params: { threadId: this.thread, item } }); }
+		}
+	}
+
+	async send({ text, files, openFile, context }: Parameters<ChatAgent['send']>[0], choice: ChatChoice): Promise<void> {
 		const images = files.filter(imageType), others = files.filter((file) => !imageType(file));
-		const context = openFile ? `# Context from my IDE setup:\n\n## Active file: ${this.relative(openFile)}\n\n## My request for Codex:\n` : '';
+		const setup = [openFile && `## Active file: ${this.relative(openFile)}`, context && `## Earlier in this conversation:\n${context}`].filter(Boolean).join('\n\n');
+		const preamble = setup ? `# Context from my IDE setup:\n\n${setup}\n\n${REQUEST_HEADING}` : '';
 		this.failure = '';
 		const started = await this.call('turn/start', {
 			threadId: this.thread, model: choice.model, effort: choice.effort, ...codexPolicy(choice.mode),
-			input: [...images.map((file) => ({ type: 'localImage', path: file })), { type: 'text', text: context + [text, others.join('\n')].filter(Boolean).join('\n\n'), text_elements: [] }],
+			input: [...images.map((file) => ({ type: 'localImage', path: file })), { type: 'text', text: preamble + [text, others.join('\n')].filter(Boolean).join('\n\n'), text_elements: [] }],
 		});
 		this.turn = str(object(started.turn).id);
 		this.sessionId = this.thread;

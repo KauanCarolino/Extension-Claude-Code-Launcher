@@ -2,11 +2,11 @@
 
 The project follows [Semantic Versioning](https://semver.org/) from 1.0.0 on. [Versão em português](https://github.com/KauanCarolino/Extension-Claude-Code-Launcher/blob/main/CHANGELOG.pt-BR.md).
 
-## 1.6.0 — 2026-12-21
+## 1.6.0 — 2026-12-22
 
 ### Added
 
-- **Launcher Chat.** A chat view in the secondary sidebar, next to Claude Code and Codex, to talk to Claude Code or Codex from the same message box: agent, model, effort, permission mode, commands with `/` and attachments. It uses the program and sign-in of the official extensions.
+- **Launcher Chat.** A chat view in the secondary sidebar, next to Claude Code and Codex, to talk to Claude Code or Codex from the same message box: agent, model, effort, permission mode, commands with `/` and attachments, including pasted images and files. Conversations live in tabs, and Claude Code and Codex can take turns in the same one: the agent coming in gets what was already said and done; messages sent during a reply go into a queue you can reorder, pause and cancel; and the buttons at the top open the history, the settings and a new conversation. It uses the program and sign-in of the official extensions.
 - **Codex conversations in the Conversations tab.** Conversations you had with Codex in the open folders show up in the same list, with a **Codex** tag, and a click opens them in the Codex extension (`openai.chatgpt`). They are read from `~/.codex/sessions/` (or `CODEX_HOME`), with the name from Codex's own index; orchestrator runs and subagents stay out.
 - **Codex changes in the review.** With Codex on the machine, **Turn On Change Log** also installs the turn capture in `.codex/hooks.json`, so files Codex changes show up in the review like command changes. Codex asks you to approve the hooks once in `/hooks`, and only runs them in trusted folders.
 - **New Codex conversation.** With the Codex extension installed, the Conversations tab gets a button that opens a new Codex agent in a tab.
