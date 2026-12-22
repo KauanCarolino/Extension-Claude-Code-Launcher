@@ -403,7 +403,12 @@
 			if (item.files.length) { node.append(el('div', 'muted files', item.files.join(', '))); }
 			return node;
 		}
-		if (item.kind === 'assistant') { const node = el('div', 'assistant'); node.append(...markdown(item.text)); return node; }
+		if (item.kind === 'assistant') {
+			const node = el('div', 'assistant'), effort = item.effort ? ` (${effortName(item.effort)})` : '';
+			// Do histórico vem só o agente: o modelo de cada resposta antiga não é lido.
+			node.append(el('span', 'by muted', providerName(item.by) + (item.model ? ` - ${item.model}${effort}` : '')), ...markdown(item.text));
+			return node;
+		}
 		if (item.kind === 'tool') { return renderTool(item); }
 		if (item.kind === 'ask') { return renderAsk(item); }
 		const node = el('div', 'error');

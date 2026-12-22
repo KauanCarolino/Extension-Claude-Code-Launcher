@@ -17,7 +17,7 @@ export type ChatMode = typeof CHAT_MODES[number];
 export type Decision = 'allow' | 'always' | 'deny';
 
 /** `extra`: modelo antigo, que a página recolhe em "Mais modelos". */
-export interface ChatModel { id: string; name: string; description: string; efforts: string[]; defaultEffort?: string; auto: boolean; extra: boolean }
+export interface ChatModel { id: string; /** Nome real para a etiqueta da resposta, quando `name` é só "Default". */ label?: string; name: string; description: string; efforts: string[]; defaultEffort?: string; auto: boolean; extra: boolean }
 /** `text` é o que entra na mensagem: `/nome` no Claude, `$nome` no Codex. */
 export interface ChatCommand { text: string; description: string }
 export interface ChatChoice { model?: string; effort?: string; mode: ChatMode }
@@ -204,7 +204,7 @@ export class ClaudeAgent extends JsonLinesAgent implements ChatAgent {
 		if (this.sessionId) { await this.replay(this.sessionId); }
 		this.applied = { model: current?.id, effort: str(settings.effort) || undefined, mode: mode === 'default' ? 'manual' : mode };
 		return {
-			models: models.map(({ resolved: _resolved, ...model }) => model),
+			models: models.map(({ resolved, ...model }) => model.id === 'default' && resolved ? { ...model, label: resolved } : model),
 			commands: list(info.commands).filter((command) => str(command.name)).map((command) => ({ text: '/' + str(command.name), description: str(command.description) })),
 			// Um modo que a página não oferece (como ignorar as permissões) vira o manual.
 			choice: { model: this.applied.model, effort: this.applied.effort, mode: CHAT_MODES.find((known) => known === this.applied.mode) ?? 'manual' },

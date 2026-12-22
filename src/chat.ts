@@ -22,7 +22,7 @@ const MAX_HANDOFF = 60_000;
 type Saved = { provider?: ProviderId } & Partial<Record<ProviderId, ChatChoice>>;
 type Content =
 	| { kind: 'user'; text: string; files: string[] }
-	| { kind: 'assistant'; id: string; text: string }
+	| { kind: 'assistant'; id: string; text: string; model?: string; effort?: string }
 	| { kind: 'tool'; id: string; name: string; summary: string; detail: string; status: 'running' | 'done' | 'failed' | 'stopped'; output: string }
 	| { kind: 'ask'; id: string; name: string; detail: string; reason: string; canRemember: boolean; answer?: Decision | 'closed' }
 	| { kind: 'error'; text: string };
@@ -57,6 +57,8 @@ class Conversation {
 	private models: ChatModel[] = [];
 	private commands: ChatCommand[] = [];
 	private choice: ChatChoice = { mode: 'manual' };
+	/** Modelo e intensidade do envio em andamento: o menu pode mudar no meio da resposta. */
+	private answering: { model?: string; effort?: string } = {};
 	/** Por agente: a sessão a retomar, a escolha nesta aba e até que item ele já conhece a conversa. */
 	private sessions: Partial<Record<ProviderId, string>> = {};
 	private choices: Partial<Record<ProviderId, ChatChoice>> = {};
@@ -279,6 +281,8 @@ class Conversation {
 		// Um comando do Claude vai sozinho na mensagem: o que ele perdeu espera a próxima.
 		const alone = this.provider === 'claude' && text.startsWith('/'), end = this.items.length;
 		const missed = this.items.slice(agent?.sessionId ? this.seen[this.provider] : 0).filter((item) => item.by !== this.provider);
+		const model = this.models.find((item) => item.id === this.choice.model);
+		this.answering = { model: model?.label ?? model?.name ?? this.choice.model, effort: this.choice.effort };
 		try {
 			await agent?.send({ text, files, openFile, context: alone ? undefined : handoff(missed) }, this.choice);
 			if (agent && this.agent === agent && !alone) { this.seen[this.provider] = end; }
@@ -304,7 +308,7 @@ class Conversation {
 			case 'user': this.push({ kind: 'user', text: event.text, files: [] }); return;
 			case 'delta': case 'message': {
 				const index = this.items.findIndex((item) => item.kind === 'assistant' && item.by === this.provider && item.id === event.id), item = this.items[index];
-				if (item?.kind !== 'assistant') { this.push({ kind: 'assistant', id: event.id, text: event.text }); return; }
+				if (item?.kind !== 'assistant') { this.push({ kind: 'assistant', id: event.id, text: event.text, ...this.answering }); return; }
 				item.text += event.type === 'delta' ? event.text : '\n\n' + event.text;
 				if (event.type === 'delta') { this.post({ type: 'delta', index, text: event.text }); } else { this.postItem(index); }
 				return;
@@ -440,9 +444,15 @@ export class ChatController implements vscode.WebviewViewProvider, vscode.Dispos
 			case 'closeFile': this.openFile = undefined; this.postState(); return;
 			case 'provider':
 				if ((key !== 'claude' && key !== 'codex') || key === tab.provider || tab.busy) { return; }
+				// Leia a sessão original antes de passar o contexto ao outro agente.
+				// Se ela não carregar, mantenha a aba para a pessoa tentar novamente.
+				if (tab.replay) {
+					await tab.ensureAgent();
+					if (tab.replay || tab.busy || key === tab.provider || !this.tabs.includes(tab)) { return; }
+				}
 				this.save({ provider: key });
-				// A conversa do histórico ainda não foi lida: não há o que passar ao outro agente.
-				if (tab.replay) { await this.open(this.create(key)); } else { tab.switchTo(key); await tab.ensureAgent(); }
+				tab.switchTo(key);
+				await tab.ensureAgent();
 				return;
 			default: await tab.handle(message);
 		}

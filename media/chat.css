@@ -171,6 +171,12 @@ a {
 	font-size: var(--text-sm);
 }
 
+.assistant .by {
+	display: block;
+	margin-bottom: var(--space-1);
+	font-size: var(--text-sm);
+}
+
 .assistant p {
 	white-space: pre-wrap;
 }

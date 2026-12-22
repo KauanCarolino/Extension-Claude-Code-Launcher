@@ -159,10 +159,10 @@ test('nenhum modo do Codex libera o disco inteiro nem deixa de perguntar', () =>
 
 const MODELS = [{ id: 'big', name: 'Big', description: '', efforts: ['low', 'high'], defaultEffort: 'low', auto: true, extra: false }, { id: 'small', name: 'Small', description: '', efforts: [], auto: false, extra: false }];
 function controller({ saved = {}, folder = '/p', bin = '/bin/x', failStart = false, editorCommands = [] } = {}) {
-  const contexts = [], created = [], posted = [], state = { saved, folders: folder ? [{ uri: { scheme: 'file', fsPath: folder } }] : [], sessions: [], codexSessions: [], pick: () => undefined, confirm: undefined };
+  const contexts = [], created = [], posted = [], state = { saved, failStart, folders: folder ? [{ uri: { scheme: 'file', fsPath: folder } }] : [], sessions: [], codexSessions: [], pick: () => undefined, confirm: undefined };
   class Fake {
     constructor(options) { this.options = options; this.calls = []; created.push(this); }
-    async start() { if (failStart) { throw new Error('sem login'); } if (this.options.resume) { state.history?.forEach((event) => this.options.emit(event)); } return { models: MODELS, commands: [], choice: { model: 'big', effort: 'low', mode: 'manual' } }; }
+    async start() { if (state.failStart) { throw new Error('sem login'); } if (this.options.resume) { state.history?.forEach((event) => this.options.emit(event)); } return { models: MODELS, commands: [], choice: { model: 'big', effort: 'low', mode: 'manual' } }; }
     async send(message, choice) { this.calls.push(['send', message.text, choice, message.context]); this.sessionId ??= this.options.resume ?? 's' + created.indexOf(this); }
     answer(...args) { this.calls.push(['answer', ...args]); }
     interrupt() { this.calls.push(['interrupt']); }
@@ -244,7 +244,7 @@ test('os dois agentes se revezam na mesma aba: cada um retoma a sua sessão e re
   assert.deepEqual(f.items().filter((item) => item.kind === 'user').map((item) => item.by), ['claude', 'codex', 'codex', 'claude', 'claude']);
 });
 
-test('uma conversa do histórico passa ao outro agente; antes de ser lida, a troca abre outra aba', async () => {
+test('uma conversa do histórico passa ao outro agente na mesma aba; falha ao ler mantém a aba original', async () => {
   const f = controller();
   f.state.sessions = [{ id: 'c1', title: 'Antiga', updated: 1 }];
   f.state.history = [{ type: 'user', text: 'x'.repeat(70_000) }, { type: 'message', id: 'a', text: 'fim' }];
@@ -259,8 +259,39 @@ test('uma conversa do histórico passa ao outro agente; antes de ser lida, a tro
   const failed = controller({ failStart: true });
   failed.state.sessions = f.state.sessions; failed.state.pick = f.state.pick;
   await failed.receive({ command: 'history' });
+  const original = failed.last().tab;
   await failed.receive({ command: 'provider', key: 'codex' });
-  assert.deepEqual(failed.last().tabs.map((tab) => tab.title), ['', 'Antiga', '']);
+  assert.deepEqual(failed.last().tabs.map((tab) => tab.title), ['', 'Antiga']);
+  assert.equal(failed.last().tab, original);
+  assert.equal(failed.last().provider, 'claude');
+  assert.equal(failed.created.length, 2, 'tenta carregar a sessão original, sem abrir um agente sem contexto');
+  failed.state.failStart = false;
+  failed.state.history = [{ type: 'user', text: 'pedido anterior' }, { type: 'message', id: 'a', text: 'resposta anterior' }];
+  await failed.receive({ command: 'provider', key: 'codex' });
+  assert.equal(failed.last().tab, original);
+  assert.equal(failed.last().tabs.length, 2);
+  assert.equal(failed.last().provider, 'codex');
+  await failed.receive({ command: 'send', text: 'continue' });
+  assert.match(failed.created.at(-1).calls[0][3], /pedido anterior[\s\S]*resposta anterior/);
+});
+
+test('trocar o modelo após uma resposta mantém a aba, a conversa e a sessão', async () => {
+  const f = controller();
+  await f.receive({ command: 'ready' });
+  await f.receive({ command: 'send', text: 'comece o trabalho' });
+  f.created[0].options.emit({ type: 'message', id: 'a', text: 'primeira resposta' });
+  f.created[0].options.emit({ type: 'done' });
+  const original = f.last().tab, items = f.items();
+  await f.receive({ command: 'model', key: 'small' });
+  assert.equal(f.last().tab, original);
+  assert.equal(f.last().tabs.length, 1);
+  assert.deepEqual(f.items(), items);
+  await f.receive({ command: 'send', text: 'continue' });
+  assert.equal(f.created.length, 1);
+  assert.equal(f.created[0].calls.at(-1)[2].model, 'small');
+  assert.equal(f.created[0].sessionId, 's0');
+  f.created[0].options.emit({ type: 'message', id: 'b', text: 'segunda resposta' });
+  assert.deepEqual(f.items().filter((item) => item.kind === 'assistant').map((item) => [item.by, item.model, item.effort]), [['claude', 'Big', 'low'], ['claude', 'Small', undefined]]);
 });
 
 test('cada aba tem a sua conversa: só a que está à vista escreve na página, e o clique vale para a aba em que foi dado', async () => {
