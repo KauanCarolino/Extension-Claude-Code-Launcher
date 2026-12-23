@@ -23,6 +23,8 @@ export interface SessionInfo {
 	 * gerado assim que ele chega, antes de o transcript gravá-lo, e a primeira mensagem antes disso.
 	 */
 	aliases: string[];
+	/** Ausente: conversa do Claude Code. */
+	provider?: 'codex';
 }
 
 interface SessionTitles { title: string; aliases: string[] }
@@ -156,6 +158,15 @@ async function readRangeAsync(file: string, start: number, end: number): Promise
 		return buffer.toString('utf8', 0, bytesRead);
 	} catch { return null; }
 	finally { await handle?.close().catch(() => undefined); }
+}
+
+/** Linhas do fim do transcript de uma conversa, para mostrá-la de novo. Vazio se ele não puder ser lido. */
+export async function readTranscript(workspaceFolder: string, id: string): Promise<unknown[]> {
+	const file = path.join(sessionsDir(workspaceFolder), id + '.jsonl');
+	try {
+		const { size } = await fs.promises.stat(file);
+		return [...parseLines(await readRangeAsync(file, Math.max(0, size - REASON_TAIL_BYTES), size) ?? '')];
+	} catch { return []; }
 }
 
 // Título escolhido pelo usuário > título gerado pelo Claude Code > primeira mensagem.

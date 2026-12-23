@@ -636,16 +636,18 @@
 		select.setAttribute('aria-label', t('Modelo da tarefa'));
 		label.title = t('O modelo planeja e executa os passos. Se ele bater na cota, o outro assume.');
 		const def = state.providers && state.providers.defaultProvider;
-		for (const [value, name] of [['', def ? t('Padrão ({0})', def) : t('Modelo padrão')], ['claude', 'Claude'], ['codex', 'Codex']]) {
+		for (const [value, name] of [['', def ? t('Padrão ({0})', def) : t('Modelo padrão')], ['claude', 'Claude'], ['codex', 'Codex'], ['team', t('Equipe · Claude → Codex → Claude')]]) {
 			const option = el('option', null, name);
 			option.value = value;
 			option.selected = value === provider;
 			select.append(option);
 		}
-		select.addEventListener('change', () => { provider = select.value; });
+		const team = el('p', 'oq-tip', t('Claude planeja, Codex implementa e o outro agente revisa após os testes. Se faltar cota ou acesso, o agente disponível assume. Sem revisão cruzada, o PR automático fica em espera.'));
+		team.hidden = provider !== 'team';
+		select.addEventListener('change', () => { provider = select.value; team.hidden = provider !== 'team'; });
 		label.append(select);
 		options.append(label);
-		form.append(options);
+		form.append(options, team);
 
 		const actions = el('div', 'oq-form-actions');
 		const plan = btn('btn-primary', 'sparkle', t('Planejar'), submit, busy || !area.value.trim());
@@ -744,7 +746,8 @@
 			if (review) { card.append(reviewBox(job)); }
 			if (job.repairChecks?.length) { card.append(repairsBox(job)); }
 			if (job.validationFiles?.length) { card.append(validationBox(job)); }
-			if (review || job.repairChecks?.length || job.validationFiles?.length) {
+			if (job.teamPlanner && !job.review?.current) { card.append(el('p', 'oq-tip', t('O commit testado ficou sem revisão cruzada. Confira o diff antes de abrir o PR.'))); }
+			if (job.teamPlanner || review || job.repairChecks?.length || job.validationFiles?.length) {
 				card.append(btn('btn-ghost btn-sm', 'diff', t('Ver diff'), () => send('orchestra.diff', { id: job.id })));
 			}
 		}
@@ -896,6 +899,7 @@
 		if (job.attachments && job.attachments.length) {
 			body.append(meta(t('Contexto'), job.attachments.map((a) => (a.outside ? t('{0} (fora do repositório)', a.name) : a.name)).join(', ')));
 		}
+		if (job.teamPlanner) { body.append(meta(t('Equipe'), t('Planejamento com {0} · execução preferencial com {1} · revisão cruzada', job.plannerProvider || job.teamPlanner, job.preferredProvider))); }
 		if (job.goal) { body.append(meta(t('Objetivo'), job.goal)); }
 		if (job.review && job.review.approved) {
 			body.append(meta(t('Revisão'), job.review.current ? t('aprovada por {0}', job.review.provider) : t('aprovada por {0}, antes do último commit', job.review.provider)));
@@ -1062,7 +1066,7 @@
 				row.append(btn('btn-secondary btn-sm', 'arrow-swap', t('Tentar com {0}', job.other), () => send('orchestra.switch', { id }), busy));
 			} else if (action === 'chat') {
 				const b = btn('btn-ghost btn-sm', 'comment-discussion', t('Continuar no chat'), () => send('orchestra.chat', { id }));
-				b.title = t('Copia o contexto da tarefa e abre uma conversa nova do Claude Code.');
+				b.title = t('Copia o contexto da tarefa e abre uma conversa no chat padrão.');
 				row.append(b);
 			} else if (action === 'pr') {
 				row.append(btn('btn-secondary btn-sm', 'git-pull-request-create', t('Abrir PR'), () => send('orchestra.pr', { id }), busy));

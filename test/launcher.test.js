@@ -18,7 +18,7 @@ function fixture(options = {}) {
   const disposed = [];
   const disposable = () => ({ dispose() { disposed.push(this); } });
   const event = () => disposable();
-  let provider, tick = 0;
+  let status, provider, tick = 0;
   class Uri {
     constructor(value) { this.value = value; this.scheme = 'file'; this.fsPath = value; }
     toString() { return this.value; }
@@ -40,7 +40,7 @@ function fixture(options = {}) {
     version: options.version ?? '1.147.0',
     Uri, TabInputWebview, RelativePattern: class {},
     StatusBarAlignment: { Right: 2 }, ConfigurationTarget: { Global: 1, Workspace: 2 },
-    extensions: { getExtension: () => extension, onDidChange: event },
+    extensions: { getExtension: id => id === 'openai.chatgpt' ? (options.codexMissing ? undefined : {}) : extension, onDidChange: event },
     env: { uriScheme: options.scheme || 'vscode', async openExternal(uri) {
       calls.push(['uri', uri.toString()]);
       if (options.uriResult !== false && options.createTab !== false) addTab();
@@ -57,7 +57,7 @@ function fixture(options = {}) {
     },
     window: {
       registerWebviewViewProvider(_id, value) { provider = value; return disposable(); },
-      createStatusBarItem: () => ({ show() {}, ...disposable() }),
+      createStatusBarItem: () => (status = { show() {}, hide() {}, ...disposable() }),
       tabGroups: { all: groups, onDidChangeTabs: event, onDidChangeTabGroups: event },
       showErrorMessage: async message => { errors.push(message); },
       showWarningMessage: async message => { errors.push(message); },
@@ -93,8 +93,12 @@ function fixture(options = {}) {
       if (id === './catalog-view') return { registerCatalogs() {} };
       if (id === './orchestra-view') return { OrchestraController: class { dispose() {} } };
       if (id === './settings-view') return { SettingsController: class { dispose() {} } };
+      if (id === './login') return { LoginController: class { signedOut = []; onDidChange = event; async refresh() {} dispose() {} } };
+      if (id === './chat') return { ChatController: class { dispose() {} } };
       if (id === './sessions') return { sessionsDir: () => '/fixture/sessions',
         listSessionsAsync: options.listSessions || (async () => ({ sessions: [], partial: false })) };
+      if (id === './codex-sessions') return { CODEX_SESSION_PREFIX: 'codex:', localCodexHome: () => '/fixture/codex',
+        codexSessionsDir: home => home + '/sessions', listCodexSessionsAsync: options.listCodexSessions || (async () => ({ sessions: [], partial: false })) };
       return id.startsWith('.') ? require(path.resolve(path.dirname(source), id)) : require(id);
     },
   }, { filename: source });
@@ -116,14 +120,14 @@ function fixture(options = {}) {
     provider.resolveWebviewView(view);
     return { receive: value => receive(value), close: () => disposeView(), published, subscriptions };
   };
-  return { calls, errors, messages, updates, disposed, createView, settings, changeSetting,
+  return { status, calls, errors, messages, updates, disposed, createView, settings, changeSetting,
     command: name => commands.get('claude-code-launcher.' + name)(),
     deactivate: () => module.exports.deactivate(),
     dispose() { module.exports.deactivate(); context.subscriptions.forEach(item => item.dispose()); timers.forEach(clearTimeout); } };
 }
 
 test('launcher does not install a missing dependency without the user choosing installation', async t => {
-  const f = fixture({ missing: true }); t.after(() => f.dispose());
+  const f = fixture({ missing: true, codexMissing: true }); t.after(() => f.dispose());
   await f.command('openTab');
   assert.equal(f.calls.length, 0); assert.equal(f.messages.length, 1); assert.equal(f.updates.length, 0);
 });
@@ -215,6 +219,56 @@ test('home validates untrusted messages before calling official commands', async
   assert.deepEqual(f.calls[0], ['claude-vscode.editor.open', 'fixture-session']);
 });
 
+const CODEX_ID = '01a20000-0000-7000-8000-000000000001';
+
+test('a Codex conversation opens through the Codex extension address, never the Claude command', async t => {
+  const f = fixture({ scheme: 'cursor' }); t.after(() => f.dispose()); const view = f.createView();
+  await view.receive({ command: 'openSession', id: 'codex:' + CODEX_ID });
+  assert.deepEqual(f.calls, [['uri', 'cursor://openai.chatgpt/local/' + CODEX_ID]]); assert.equal(f.errors.length, 0);
+});
+
+test('a Codex id that is not a thread id is ignored; a refused address is reported', async t => {
+  const f = fixture(); t.after(() => f.dispose()); const view = f.createView();
+  for (const id of ['codex:', 'codex:../x', 'codex:' + CODEX_ID + '?q=1', 'codex:' + CODEX_ID.replace('1', '/')]) await view.receive({ command: 'openSession', id });
+  assert.deepEqual(f.calls, []);
+  const denied = fixture({ uriResult: false }); t.after(() => denied.dispose());
+  await denied.createView().receive({ command: 'openSession', id: 'codex:' + CODEX_ID });
+  assert.match(denied.errors[0], /Codex/);
+});
+
+test('without the Codex extension, opening a Codex conversation only offers the store', async t => {
+  const f = fixture({ codexMissing: true }); t.after(() => f.dispose());
+  await f.createView().receive({ command: 'openSession', id: 'codex:' + CODEX_ID });
+  assert.deepEqual(f.calls, []); assert.match(f.messages[0], /extensão do Codex/);
+});
+
+test('the home tells whether Codex is installed and its button opens a new Codex agent', async t => {
+  const f = fixture({ folder: true }); t.after(() => f.dispose());
+  const view = f.createView(); await new Promise(resolve => setImmediate(resolve));
+  assert.equal(view.published[0].codexInstalled, true);
+  await view.receive({ command: 'newCodex' });
+  assert.deepEqual(f.calls.map(call => call[0]), ['chatgpt.newCodexPanel']);
+  assert.equal(f.errors.length, 0);
+  const missing = fixture({ folder: true, codexMissing: true }); t.after(() => missing.dispose());
+  const missingView = missing.createView(); await new Promise(resolve => setImmediate(resolve));
+  assert.equal(missingView.published[0].codexInstalled, false);
+});
+
+test('the view merges Claude and Codex conversations by date and a Codex failure only marks the list partial', async t => {
+  const claude = { id: 'c1', title: 'claude chat', aliases: [], updated: 2 };
+  const codex = { id: 'codex:' + CODEX_ID, title: 'codex chat', aliases: [], updated: 3, provider: 'codex' };
+  const f = fixture({ folder: true, listSessions: async () => ({ sessions: [claude], partial: false }),
+    listCodexSessions: async () => ({ sessions: [codex], partial: false }) }); t.after(() => f.dispose());
+  const view = f.createView(); await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(view.published[0].sessions.map(s => [s.id, s.provider]), [['codex:' + CODEX_ID, 'codex'], ['c1', undefined]]);
+  assert.equal(view.published[0].coverageMessage, null);
+  const broken = fixture({ folder: true, listSessions: async () => ({ sessions: [claude], partial: false }),
+    listCodexSessions: async () => { throw new Error('codex read failed'); } }); t.after(() => broken.dispose());
+  const brokenView = broken.createView(); await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(brokenView.published[0].sessions.map(s => s.id), ['c1']);
+  assert.match(brokenView.published[0].coverageMessage, /não foi possível ler/);
+});
+
 test('disposed views release listeners and cannot receive late session results', async t => {
   let finish; const listing = new Promise(resolve => { finish = resolve; });
   const f = fixture({ folder: true, listSessions: () => listing }); t.after(() => f.dispose());
@@ -280,4 +334,41 @@ test('deactivate returns the controller disposal so the editor waits for the rev
 test('deactivate without a change controller completes synchronously', t => {
   const f = fixture(); t.after(() => f.dispose());
   assert.equal(f.deactivate(), undefined);
+});
+
+test('Codex alone handles sidebar and tab shortcuts without suggesting Claude', async t => {
+  const f = fixture({ missing: true }); t.after(() => f.dispose());
+  assert.match(f.status.text, /Codex/);
+  await f.command('openSidebar');
+  await f.command('openTab');
+  await f.command('newTab');
+  assert.deepEqual(f.calls, [['chatgpt.openSidebar'], ['chatgpt.newCodexPanel'], ['chatgpt.newCodexPanel']]);
+  assert.deepEqual(f.messages, []);
+});
+
+test('changing the default updates the status and shortcuts while sessions retain their provider', async t => {
+  const f = fixture({ folder: true }); t.after(() => f.dispose());
+  assert.match(f.status.text, /Claude/);
+  f.changeSetting('claudeCodeLauncher', 'defaultChat', 'codex');
+  assert.match(f.status.text, /Codex/);
+  await f.command('openSidebar');
+  const view = f.createView();
+  await view.receive({ command: 'ready' });
+  assert.equal(view.published[0].codexFirst, true);
+  await view.receive({ command: 'openSession', id: CODEX_ID });
+  assert.match(JSON.stringify(f.calls.at(-1)), /anthropic|claude-vscode/);
+  f.changeSetting('claudeCodeLauncher', 'defaultChat', 'claude');
+  assert.match(f.status.text, /Claude/);
+  await f.command('newCodex');
+  assert.deepEqual(f.calls.at(-1), ['chatgpt.newCodexPanel']);
+});
+
+test('explicit Codex preference offers the store when missing and never launches Claude', async t => {
+  const f = fixture({ codexMissing: true, settings: { 'claudeCodeLauncher.defaultChat': { globalValue: 'codex' } } });
+  t.after(() => f.dispose());
+  await f.command('newTab');
+  assert.match(f.messages[0], /Codex/);
+  assert.deepEqual(f.calls, []);
+  await f.command('codexStore');
+  assert.deepEqual(f.calls, [['workbench.extensions.search', '@id:openai.chatgpt']]);
 });

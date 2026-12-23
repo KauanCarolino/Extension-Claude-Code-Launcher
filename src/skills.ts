@@ -8,7 +8,8 @@ export { parseFrontmatter };
 
 /** Leitura e alteração das skills do Claude em disco. Sem dependência do VS Code, para ser testável. */
 export type SkillState = 'active' | 'disabled' | 'broken';
-export type SkillScope = 'global' | 'project' | 'claudeai';
+/** `codex`: `.agents/skills` do projeto; `codexGlobal`: `~/.agents/skills` e `$CODEX_HOME/skills`. */
+export type SkillScope = 'global' | 'project' | 'claudeai' | 'codex' | 'codexGlobal';
 
 export interface SkillInfo {
 	id: string;

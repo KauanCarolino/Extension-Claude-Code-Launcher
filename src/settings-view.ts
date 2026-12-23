@@ -10,7 +10,7 @@ const SECTION = 'claudeCodeLauncher';
 /** Opções na ordem da aba, com um nome curto. Tipo, limites, padrão e descrição vêm do `package.json`. */
 export const SETTING_GROUPS: ReadonlyArray<{ title: string; settings: ReadonlyArray<readonly [key: string, label: string]> }> = [
 	{ title: m('Geral'), settings: [
-		['language', m('Idioma da interface')], ['showStatusBarItem', m('Item na barra de status')], ['manageEditorGroups', m('Organizar os grupos do chat')],
+		['language', m('Idioma da interface')], ['defaultChat', m('Chat padrão')], ['showStatusBarItem', m('Item na barra de status')], ['manageEditorGroups', m('Organizar os grupos do chat')],
 	] },
 	{ title: m('Revisão das mudanças'), settings: [
 		['inlineChanges', m('Marcas das mudanças no código')], ['captureCommandChanges', m('Registrar mudanças feitas por comandos')], ['hookExecutionMode', m('Execução do registro de mudanças')],
@@ -125,7 +125,13 @@ export class SettingsController implements vscode.Disposable {
 		}
 		if (command === 'settings.clearCache') { await this.clearCache(); return; }
 		const value = command === 'settings.set' && known ? parseSetting(this.schemas()[`${SECTION}.${key}`] ?? {}, text ?? '') : undefined;
-		if (key && value !== undefined) {
+		if (key && value !== undefined && vscode.workspace.getConfiguration(SECTION).inspect(key)?.defaultValue === undefined) {
+			// Atualizar a extensão e reiniciar só as extensões deixa a janela com as opções da versão anterior.
+			const reload = t('Recarregar janela');
+			void vscode.window.showWarningMessage(t('Esta opção chegou numa atualização da extensão e só pode ser alterada depois de recarregar a janela.'), reload).then((choice) => {
+				if (choice === reload) { void vscode.commands.executeCommand('workbench.action.reloadWindow'); }
+			});
+		} else if (key && value !== undefined) {
 			try { await vscode.workspace.getConfiguration(SECTION).update(key, value, vscode.ConfigurationTarget.Global); } catch (error) {
 				void vscode.window.showErrorMessage(`${t('Configurações')}: ${error instanceof Error ? error.message : String(error)}`);
 			}

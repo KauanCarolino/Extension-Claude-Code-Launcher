@@ -1,4 +1,4 @@
-# Launcher for Claude Code
+# Launcher for Claude Code & Codex
 
 Extensão do VS Code/Cursor (mínimo 1.94.0) que abre conversas do Claude Code e revisa as mudanças feitas por ele. Comportamento, testes de host e publicação: `docs/REFERENCIA.md`. Leia a seção do assunto antes de mudar o comportamento.
 

@@ -161,6 +161,8 @@ export interface Job {
 	/** Para onde o PR vai: `baseBranch` quando a base da tarefa já está nele, senão o branch de origem. */
 	prBase?: string;
 	preferredProvider: ProviderId;
+	/** Presente só no fluxo em equipe. Planejamento e execução têm preferências independentes. */
+	teamPlanner?: ProviderId;
 	plan?: Plan;
 	planConfirmed: boolean;
 	planAttempts: number;

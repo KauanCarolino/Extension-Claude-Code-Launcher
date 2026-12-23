@@ -22,7 +22,7 @@ export { MAX_REVIEWS, reviewOpen } from './phases/review';
 export { MAX_STEP_ATTEMPTS, reconcile } from './phases/steps';
 export { jobContext, removeWorktree, worktreePath } from './phases/worktree';
 
-export async function createJob(ctx: Context, request: string, provider?: ProviderId, attachments?: Attachment[]): Promise<Job> {
+export async function createJob(ctx: Context, request: string, provider?: ProviderId | 'team', attachments?: Attachment[]): Promise<Job> {
 	if (!request.trim()) throw new Error('The request is empty');
 	const repo = await lockRepository(ctx.cwd, 'new job');
 	try {
@@ -47,9 +47,10 @@ export async function createJob(ctx: Context, request: string, provider?: Provid
 			baseCommit,
 			startBranch,
 			prBase: await choosePrBase(ctx, baseCommit, startBranch),
-			preferredProvider: provider ?? ctx.project.defaultProvider,
+			preferredProvider: provider === 'team' ? 'codex' : provider ?? ctx.project.defaultProvider,
 			now: nowOf(ctx),
 		});
+		if (provider === 'team') job.teamPlanner = 'claude';
 		save(ctx, job);
 		log(ctx, `Job ${job.id} created.`);
 		return job;
@@ -164,6 +165,9 @@ function holdPr(ctx: Context, job: Job): boolean {
 	if (reviewOpen(job)) {
 		reason = `the review found problems; check them, then open the pull request with \`orquestra resume ${job.id} --pr\``;
 		event = 'pull request held back by the review';
+	} else if (job.teamPlanner && (!job.review || job.review.sha !== job.lastTest?.sha)) {
+		reason = `no cross review of the tested commit; check the diff, then run \`orquestra resume ${job.id} --pr\``;
+		event = 'pull request held back: cross review missing';
 	} else if (job.flaggedRepairs?.length) {
 		const which = job.flaggedRepairs.map((f) => `${f.step} (${f.sha.slice(0, 8)})`).join(', ');
 		reason = `${which} ${job.flaggedRepairs.length === 1 ? 'needs' : 'need'} a person before merge (see \`orquestra status ${job.id}\`); check, then open the pull request with \`orquestra resume ${job.id} --pr\``;
@@ -326,7 +330,10 @@ export async function resumeJob(ctx: Context, id: string, opts: RunOptions = {})
 				const skipped = skipStep(job, opts.skip);
 				note(ctx, job, `step ${skipped.id} skipped`);
 			}
-			if (opts.provider && opts.provider !== job.preferredProvider) {
+			if (opts.provider && job.teamPlanner && !job.plan) {
+				job.teamPlanner = opts.provider;
+				note(ctx, job, `preferred planner is now ${opts.provider}`);
+			} else if (opts.provider && opts.provider !== job.preferredProvider) {
 				job.preferredProvider = opts.provider;
 				note(ctx, job, `preferred model is now ${opts.provider}`);
 			}

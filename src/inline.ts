@@ -15,7 +15,7 @@ const MAX_LENS_REASON = 70;
 export interface EntrySource {
 	readonly onDidChangeEntries: vscode.Event<void>;
 	getEntries(): readonly RawEntry[];
-	isReviewed(id: string): boolean;
+	isReviewed(id: string): boolean; 
 	setStatus(ids: readonly string[], status: Status | undefined): void;
 	/** Arquivos com mudanças pendentes, na ordem do painel. */
 	pendingFiles(): string[];
@@ -198,7 +198,7 @@ class InlineChanges implements vscode.CodeLensProvider, vscode.Disposable {
 		const built = this.apply(editor);
 		if (!built) {
 			void vscode.window.showInformationMessage(
-				t('Este arquivo mudou depois da edição do Claude, então as marcas não batem mais com o código. Use "Lado a lado" no painel Mudanças.'),
+				t('Este arquivo mudou depois da edição da IA, então as marcas não batem mais com o código. Use "Lado a lado" no painel Mudanças.'),
 			);
 			return;
 		}
@@ -250,7 +250,7 @@ class InlineChanges implements vscode.CodeLensProvider, vscode.Disposable {
 	async decideAtCursor(action: 'accept' | 'reject'): Promise<void> {
 		const editor = vscode.window.activeTextEditor;
 		const review = editor && editor.document.uri.scheme === 'file' ? this.evaluate(editor.document) : undefined;
-		if (!editor || !review) { void vscode.window.showInformationMessage(t('Não há trecho do Claude para revisar neste arquivo.')); return; }
+		if (!editor || !review) { void vscode.window.showInformationMessage(t('Não há trecho da IA para revisar neste arquivo.')); return; }
 		const last = Math.max(0, editor.document.lineCount - 1);
 		const line = editor.selection.active.line;
 		const span = (group: Group) => {
@@ -258,7 +258,7 @@ class InlineChanges implements vscode.CodeLensProvider, vscode.Disposable {
 			return { start, end: Math.min(start + Math.max(group.newLines.length, 1) - 1, last) };
 		};
 		const group = groupsOf(diffLines(review.base, review.current).lines).find((item) => { const { start, end } = span(item); return line >= start && line <= end; });
-		if (!group) { void vscode.window.showInformationMessage(t('Coloque o cursor num trecho do Claude. Alt+] e Alt+[ vão para o próximo e o anterior.')); return; }
+		if (!group) { void vscode.window.showInformationMessage(t('Coloque o cursor num trecho da IA. Alt+] e Alt+[ vão para o próximo e o anterior.')); return; }
 		await this.decide(editor.document.uri.toString(), { action, index: group.index, signature: groupSignature(group), revision: review.revision });
 	}
 
@@ -304,7 +304,7 @@ class InlineChanges implements vscode.CodeLensProvider, vscode.Disposable {
 		}
 		void vscode.window.showInformationMessage(
 			files.length === 0
-				? t('Nenhuma mudança do Claude para revisar.')
+				? t('Nenhuma mudança da IA para revisar.')
 				: t('As mudanças pendentes não batem mais com o código. Revise pelo painel Mudanças.'),
 		);
 	}
@@ -496,14 +496,14 @@ function build(review: Review, document: vscode.TextDocument): Built {
 			);
 		} else {
 			built.lenses.push(new vscode.CodeLens(range, {
-				title: '$(sparkle) ' + t('Claude · trecho {0} de {1}', group.index + 1, groups.length),
+				title: '$(sparkle) ' + t('IA · trecho {0} de {1}', group.index + 1, groups.length),
 				command: 'claude-code-launcher.showChanges',
 			}));
 		}
 		built.lenses.push(
 			new vscode.CodeLens(range, {
 				title: '$(check) ' + t('Aceitar'),
-				tooltip: t('Manter este trecho como o Claude deixou'),
+				tooltip: t('Manter este trecho como a IA deixou'),
 				command: 'claude-code-launcher.acceptChange',
 					arguments: [uri, group.index, signature, review.revision],
 			}),
@@ -523,7 +523,7 @@ function build(review: Review, document: vscode.TextDocument): Built {
 				}),
 				new vscode.CodeLens(range, {
 					title: '$(discard) ' + t('Recusar tudo'),
-					tooltip: t('Voltar o arquivo inteiro para antes das edições do Claude e salvar'),
+					tooltip: t('Voltar o arquivo inteiro para antes das edições da IA e salvar'),
 					command: 'claude-code-launcher.rejectAllChanges',
 						arguments: [uri, review.revision],
 				}),
@@ -549,7 +549,7 @@ function hoverHeader(review: Review): string {
 	const when = isNaN(date.getTime())
 		? ''
 		: ` · ${date.toLocaleTimeString(htmlLanguage(), { hour: '2-digit', minute: '2-digit' })}`;
-	const what = review.ids.length > 1 ? t('{0} edições do Claude', review.ids.length) : t('Edição do Claude');
+	const what = review.ids.length > 1 ? t('{0} edições da IA', review.ids.length) : t('Edição da IA');
 	let text = `$(sparkle) **${what}**${when}\n\n`;
 	if (review.reason) {
 		text += `${truncate(review.reason, MAX_HOVER_REASON)

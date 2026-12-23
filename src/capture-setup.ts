@@ -21,6 +21,9 @@ export const HOOK_FILE = 'launcher-record-change.js';
 const LEGACY_EXTENSION_ID = 'kauan.claude-code-launcher';
 export const LOG_DIR = ['.claude', 'launcher-changes'];
 export const SETTINGS_PATH = ['.claude', 'settings.local.json'];
+/** Hooks do Codex no projeto; ele só os carrega em pastas confiáveis e depois de aprovados em `/hooks`. */
+export const CODEX_HOOKS_PATH = ['.codex', 'hooks.json'];
+export type HookTarget = 'claude' | 'codex';
 /** Validade da busca pelo executável do hook no PATH. */
 const NODE_LOOKUP_MS = 60 * 1000;
 
@@ -41,7 +44,9 @@ export class CaptureSetup {
 
 	constructor(private readonly context: vscode.ExtensionContext, private readonly host: CaptureSetupHost) {}
 
-	readSettings(folder: vscode.WorkspaceFolder): Promise<SettingsRead> { return safeReadText(nodePath.join(folder.uri.fsPath, ...SETTINGS_PATH), folder.uri.fsPath); }
+	readSettings(folder: vscode.WorkspaceFolder, target: HookTarget = 'claude'): Promise<SettingsRead> { return safeReadText(this.settingsFile(folder, target), folder.uri.fsPath); }
+
+	private settingsFile(folder: vscode.WorkspaceFolder, target: HookTarget): string { return nodePath.join(folder.uri.fsPath, ...(target === 'codex' ? CODEX_HOOKS_PATH : SETTINGS_PATH)); }
 
 	scriptUri(folder: vscode.WorkspaceFolder): vscode.Uri { return vscode.Uri.joinPath(folder.uri, ...LOG_DIR, HOOK_FILE); }
 
@@ -104,23 +109,28 @@ export class CaptureSetup {
 		if (read.kind !== 'content' || read.text !== text) { await this.writeOwned(store, file, text, read.kind === 'content' ? read.text : undefined); }
 	}
 
-	async prepareHookPlan(folder: vscode.WorkspaceFolder, enable: boolean): Promise<HookPlan> {
+	async prepareHookPlan(folder: vscode.WorkspaceFolder, enable: boolean, target: HookTarget = 'claude'): Promise<HookPlan> {
 		const turnCapture = vscode.workspace.getConfiguration('claudeCodeLauncher').get<boolean>('captureCommandChanges', true) !== false;
-		return planHooks({ read: await this.readSettings(folder), scriptPath: this.scriptPath(folder), knownScriptPaths: this.knownHookPaths(), enable, capability: await this.hookCapability(), turnCapture });
+		return planHooks({ read: await this.readSettings(folder, target), scriptPath: this.scriptPath(folder), knownScriptPaths: this.knownHookPaths(), enable,
+			capability: await this.hookCapability(), turnCapture, ...(target === 'codex' ? { harness: 'codex' as const } : {}) });
 	}
 
-	async writeHooks(folder: vscode.WorkspaceFolder, enable: boolean, prepared?: HookPlan): Promise<void> {
-		const store = await this.host.ensureStore(folder), file = nodePath.join(folder.uri.fsPath, ...SETTINGS_PATH);
-		const plan = prepared ?? await this.prepareHookPlan(folder, enable);
+	async writeHooks(folder: vscode.WorkspaceFolder, enable: boolean, prepared?: HookPlan, target: HookTarget = 'claude'): Promise<void> {
+		const store = await this.host.ensureStore(folder), file = this.settingsFile(folder, target);
+		const plan = prepared ?? await this.prepareHookPlan(folder, enable, target);
+		if (target === 'codex' && plan.kind === 'ready' && plan.changed) {
+			const directory = nodePath.dirname(file); const scope = await assessStoragePath(directory, store.root); if (!scope.allowed) { throw new ReviewError('unsafeStorageType'); }
+			await nodeFs.promises.mkdir(directory, { recursive: true });
+		}
 		const result = await applyHookPlan(plan, {
-			read: () => this.readSettings(folder),
+			read: () => this.readSettings(folder, target),
 			assertOwnership: async () => { if (!store.writable) { throw new ReviewError('readOnlyOwner'); } await store.update(() => undefined); },
 			backup: async (text, fingerprint) => {
 				const directory = nodePath.join(store.directory, 'settings-backups'); const scope = await assessStoragePath(directory, store.root); if (!scope.allowed) { throw new ReviewError('unsafeStorageType'); }
 				await nodeFs.promises.mkdir(directory, { recursive: true, mode: 0o700 }); const backup = nodePath.join(directory, fingerprint + '.json');
 				try { await nodeFs.promises.writeFile(backup, text, { flag: 'wx', mode: 0o600 }); } catch (error) { if ((error as { code?: string }).code !== 'EEXIST') { throw error; } }
 			},
-			write: async (text, fingerprint) => { const read = await this.readSettings(folder); if (read.kind === 'error' || configFingerprint(read.kind === 'content' ? read.text : undefined) !== fingerprint) { throw new ReviewError('settingsChanged'); } await this.writeOwned(store, file, text, read.kind === 'content' ? read.text : undefined); },
+			write: async (text, fingerprint) => { const read = await this.readSettings(folder, target); if (read.kind === 'error' || configFingerprint(read.kind === 'content' ? read.text : undefined) !== fingerprint) { throw new ReviewError('settingsChanged'); } await this.writeOwned(store, file, text, read.kind === 'content' ? read.text : undefined); },
 		});
 		if (!['persisted', 'unchanged'].includes(result.kind)) { throw new ReviewError(result.code || result.kind); }
 	}

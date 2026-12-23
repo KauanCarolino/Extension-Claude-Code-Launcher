@@ -127,7 +127,7 @@ test('a pasta global respeita CLAUDE_CONFIG_DIR, como a lista de conversas', () 
 });
 
 /** Carrega o controlador compilado com o editor simulado; o disco é real. */
-function controller(t, { project, projects, config, answers = {} } = {}) {
+function controller(t, { project, projects, config, home, answers = {} } = {}) {
   const posted = [], errors = [], warnings = [], opened = [], deleted = [], revealed = [];
   const Uri = { file: (fsPath) => ({ fsPath, scheme: 'file' }) };
   const vscode = {
@@ -147,11 +147,14 @@ function controller(t, { project, projects, config, answers = {} } = {}) {
     commands: { executeCommand: async (...args) => { revealed.push(args); } },
   };
   const filename = path.join(OUT, 'skills-view.js'), module = { exports: {} };
-  const env = { ...process.env, CLAUDE_CONFIG_DIR: config };
+  // As pastas do Codex (`~/.agents/skills` e `$CODEX_HOME/skills`) ficam no diretório temporário, nunca no do usuário.
+  const userHome = home ?? path.join(config ?? os.tmpdir(), 'sem-home');
+  const env = { ...process.env, CLAUDE_CONFIG_DIR: config, CODEX_HOME: path.join(userHome, '.codex') };
+  const codexSessions = { localCodexHome: () => env.CODEX_HOME };
   vm.runInNewContext(fs.readFileSync(filename, 'utf8'), {
     module, exports: module.exports, setTimeout, clearTimeout,
     process: { ...process, env },
-    require: (name) => name === 'vscode' ? vscode : name === './remote' ? withVscode('remote.js', vscode) : name === './skills'
+    require: (name) => name === 'node:os' ? { ...os, homedir: () => userHome } : name === './codex-sessions' ? codexSessions : name === 'vscode' ? vscode : name === './remote' ? withVscode('remote.js', vscode) : name === './skills'
       ? loadSkillsWithEnv(env) : name.startsWith('./') ? require(path.join(OUT, name)) : require(name),
   }, { filename });
   const instance = new module.exports.SkillsController((message) => posted.push(message));
@@ -182,10 +185,14 @@ function setupRoots(t) {
   writeSkill(globalDir, 'global-a', '---\nname: global-a\ndescription: g\n---');
   writeSkill(projectDir, 'proj-a', '---\nname: proj-a\ndescription: p\n---');
   writeSkill(path.join(globalDir, 'synced', 'conta'), 'remota', '---\nname: remota\n---');
-  return { config, project, globalDir, projectDir };
+  const home = path.join(base, 'home');
+  writeSkill(path.join(project, '.agents', 'skills'), 'codex-proj', '---\nname: codex-proj\n---');
+  writeSkill(path.join(home, '.agents', 'skills'), 'mesma', '---\nname: mesma\n---');
+  writeSkill(path.join(home, '.codex', 'skills'), 'mesma', '---\nname: mesma\n---');
+  return { config, project, globalDir, projectDir, home };
 }
 
-test('o controlador lista projeto, global e claude.ai e só publica campos sem caminho', async (t) => {
+test('o controlador lista projeto, global, claude.ai e as skills do Codex e só publica campos sem caminho', async (t) => {
   const roots = setupRoots(t);
   const c = controller(t, roots);
   await c.instance.post();
@@ -193,7 +200,8 @@ test('o controlador lista projeto, global e claude.ai e só publica campos sem c
   assert.equal(message.type, 'skills');
   assert.equal(message.hasProject, true);
   assert.deepEqual(message.skills.map((s) => [s.id, s.scope, s.state]),
-    [['project:proj-a', 'project', 'active'], ['global:global-a', 'global', 'active'], ['claudeai:remota', 'claudeai', 'active']]);
+    [['project:proj-a', 'project', 'active'], ['codex:codex-proj', 'codex', 'active'], ['global:global-a', 'global', 'active'], ['claudeai:remota', 'claudeai', 'active'],
+      ['codexGlobal:mesma@0', 'codexGlobal', 'active'], ['codexGlobal:mesma@1', 'codexGlobal', 'active']]);
   for (const skill of message.skills) { assert.deepEqual(Object.keys(skill).sort(), ['description', 'id', 'name', 'scope', 'state']); }
 });
 

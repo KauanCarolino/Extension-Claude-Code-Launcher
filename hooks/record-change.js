@@ -885,12 +885,23 @@ function turnEnd(ctx, input) {
 	return { state: entries.length ? 'recorded' : 'unchanged', changes: entries.length, limited };
 }
 
+/**
+ * O Codex não define CLAUDE_PROJECT_DIR e roda o hook na pasta da sessão, que pode ser uma subpasta. A cópia
+ * instalada fica em <raiz>/.claude/launcher-changes/: a raiz vem daí, se a pasta da sessão estiver dentro dela.
+ */
+function installedRoot(scriptDir, cwd) {
+	if (!string(cwd, 8192) || !path.isAbsolute(cwd) || path.basename(scriptDir) !== 'launcher-changes' || path.basename(path.dirname(scriptDir)) !== '.claude') { return undefined; }
+	const root = path.dirname(path.dirname(scriptDir));
+	const key = (value) => process.platform === 'win32' ? path.resolve(value).toLowerCase() : path.resolve(value);
+	return inside(key(root), key(cwd)) ? root : undefined;
+}
+
 function runTurn(phase, input, options = {}) {
 	if (!TURN_PHASES.includes(phase) || !plain(input) || !string(input.session_id, 256)) { return { state: 'ignored' }; }
 	const io = options.fs || fs;
 	const env = options.env || process.env;
 	const now = options.now || Date.now;
-	const requestedRoot = env.CLAUDE_PROJECT_DIR || input.cwd || options.cwd || process.cwd();
+	const requestedRoot = env.CLAUDE_PROJECT_DIR || installedRoot(options.scriptDir ?? __dirname, input.cwd) || input.cwd || options.cwd || process.cwd();
 	if (!string(requestedRoot, 8192)) { return { state: 'ignored' }; }
 	let store, lease;
 	try {
@@ -948,6 +959,6 @@ function main() {
 	});
 	process.stdin.on('error', () => { process.exitCode = 0; });
 }
-module.exports = { run, runTurn, TURN_LIMITS, TURN_PHASES, gitignoreRules, gitignored, validatePolicy, excluded, storage, readSmall, storageBytes, rebuildBefore, DEFAULT_POLICY, MAX_FILE_BYTES, MAX_INPUT_BYTES,
+module.exports = { run, runTurn, installedRoot, TURN_LIMITS, TURN_PHASES, gitignoreRules, gitignored, validatePolicy, excluded, storage, readSmall, storageBytes, rebuildBefore, DEFAULT_POLICY, MAX_FILE_BYTES, MAX_INPUT_BYTES,
 	CAPTURE_MAINTENANCE_FILE, CAPTURE_DIAGNOSTICS_DIR, DIAGNOSTIC_STAGES, DIAGNOSTIC_CODES };
 if (require.main === module) { main(); }

@@ -1,4 +1,4 @@
-// Linhas de diff do painel "Mudanças do Claude", no modo unificado e lado a lado. Monta tudo com
+// Linhas de diff do painel "Mudanças da IA", no modo unificado e lado a lado. Monta tudo com
 // textContent: nenhum texto vindo dos arquivos é interpretado como HTML.
 // Carregado depois de l10n.js e antes de changes.js.
 (function () {

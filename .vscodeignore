@@ -22,6 +22,7 @@ node_modules/**
 # Configurações do editor, git e Claude
 .vscode/**
 .claude/**
+.codex/**
 .orquestra/**
 .git/**
 .gitignore

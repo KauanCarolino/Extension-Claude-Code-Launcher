@@ -85,6 +85,7 @@ export function formatStatus(job: Job, now: Date): string {
 		lines.push(`Base test: ${testLine(job.baselineTest)}${leftovers}`);
 	}
 	if (job.lastTest) lines.push(`Last test: ${testLine(job.lastTest)}`);
+	if (job.teamPlanner && job.state === 'passed' && (!job.review || job.review.sha !== job.lastTest?.sha)) lines.push('No cross review of the tested commit. Check the diff.');
 	if (job.review) {
 		const stale = job.review.sha !== job.lastTest?.sha ? ` (of ${job.review.sha.slice(0, 8)}, before the last commit)` : '';
 		if (job.review.approved) lines.push(`Review:  approved by ${job.review.provider}${stale}`);
@@ -101,6 +102,7 @@ export function formatStatus(job: Job, now: Date): string {
 export function formatPlan(job: Job): string {
 	if (!job.plan) return job.questions?.length ? formatQuestions(job) : 'No plan yet.';
 	const lines = [`Goal: ${job.plan.goal}`];
+	if (job.teamPlanner) lines.push(`Team: planned by ${job.plannerProvider ?? job.teamPlanner}, preferred worker ${job.preferredProvider}, cross review after tests.`);
 	const context = contextLine(job);
 	if (context) lines.push(`Context: ${context}`);
 	let turns = 0;

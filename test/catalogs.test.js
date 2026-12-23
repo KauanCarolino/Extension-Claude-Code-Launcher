@@ -280,9 +280,12 @@ function withVscode(name, vscode) {
 }
 
 function controllerFixture(t, { project, projects, config, answers = {}, plugins }) {
-  const previous = process.env.CLAUDE_CONFIG_DIR;
-  process.env.CLAUDE_CONFIG_DIR = config;
-  t.after(() => { if (previous === undefined) { delete process.env.CLAUDE_CONFIG_DIR; } else { process.env.CLAUDE_CONFIG_DIR = previous; } });
+  // O Codex também lê o seu `CODEX_HOME`: no teste, o diretório temporário, nunca o do usuário.
+  for (const [name, value] of [['CLAUDE_CONFIG_DIR', config], ['CODEX_HOME', path.join(config, 'codex')]]) {
+    const previous = process.env[name];
+    process.env[name] = value;
+    t.after(() => { if (previous === undefined) { delete process.env[name]; } else { process.env[name] = previous; } });
+  }
   const posted = [], errors = [], warnings = [], opened = [], deleted = [], executed = [], commands = new Map(), watchers = [];
   const Uri = { file: (fsPath) => ({ fsPath, scheme: 'file' }) };
   const event = () => ({ dispose() {} });
@@ -339,6 +342,9 @@ function catalogRoots(t) {
   write(path.join(config, 'agents', 'glob.md'), '---\nname: glob\n---\n');
   write(path.join(project, '.mcp.json'), JSON.stringify({ mcpServers: { srv: { command: 'node', args: ['s.js'] } } }, null, 2));
   write(path.join(config, '.claude.json'), JSON.stringify({ mcpServers: { usr: { type: 'http', url: 'https://u.example/mcp' } } }));
+  write(path.join(project, 'AGENTS.md'), '# Codex');
+  write(path.join(config, 'codex', 'AGENTS.md'), '# Codex global');
+  write(path.join(config, 'codex', 'config.toml'), '[mcp_servers.cdx]\ncommand = "node"\nargs = ["c.js"]\n');
   return { base, config, project };
 }
 
@@ -348,11 +354,12 @@ test('o controlador publica as três abas sem caminhos absolutos e ignora ids qu
   for (const kind of ['rules', 'agents', 'mcp']) { await c.catalogs.handle(kind + '.refresh'); }
   const rulesMsg = c.last('rules'), agentsMsg = c.last('agents'), mcpMsg = c.last('mcp');
   assert.deepEqual(rulesMsg.items.filter((i) => i.scope !== 'managed').map((i) => [i.id, i.canToggle, i.canDelete]), [
-    ['project:memory:CLAUDE.md', true, true], ['project:rule:p.md', true, true], ['global:memory:CLAUDE.md', true, true], ['global:rule:g.md', true, true],
+    ['project:memory:CLAUDE.md', true, true], ['project:rule:p.md', true, true], ['codex:memory:AGENTS.md', true, true],
+    ['global:memory:CLAUDE.md', true, true], ['global:rule:g.md', true, true], ['codexGlobal:memory:AGENTS.md', true, true],
   ]);
   assert.deepEqual(agentsMsg.items.map((i) => i.id), ['project:rev.md', 'global:glob.md']);
   assert.deepEqual(mcpMsg.items.filter((i) => i.scope !== 'managed').map((i) => [i.id, i.state, i.canToggle, i.canDelete]), [
-    ['project:srv', 'pending', true, true], ['user:usr', 'active', false, false],
+    ['project:srv', 'pending', true, true], ['user:usr', 'active', false, false], ['codexGlobal:cdx', 'active', false, false],
   ]);
   const text = JSON.stringify(c.posted);
   assert.equal(text.includes(roots.base), false, 'nenhum caminho absoluto chega à página');

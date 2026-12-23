@@ -1,12 +1,12 @@
-# O chat vem da extensão oficial
+# Um painel para os dois agentes
 
-O **Launcher for Claude Code** não tem chat próprio. Conversas, login, modelos e permissões são da extensão **Claude Code**, da Anthropic.
+O chat é fornecido pelas extensões oficiais do Claude Code (`anthropic.claude-code`) e do Codex (`openai.chatgpt`). Basta uma delas.
 
-O launcher acrescenta:
+O launcher reúne em um só lugar:
 
-- um atalho para abrir o chat na barra lateral ou em abas;
-- a lista das conversas do projeto, para retomar qualquer uma;
-- a revisão do que o Claude mudou em cada arquivo;
-- abas para skills, plugins, regras, agentes e servidores MCP.
+- atalhos para abrir o chat na barra lateral ou em abas;
+- as conversas do projeto, prontas para retomar;
+- a revisão das alterações que o Claude e o Codex fizeram em cada arquivo;
+- o gerenciamento de skills, plugins, regras, agentes e servidores MCP.
 
-A instalação só acontece quando você clica em **Instalar Claude Code**.
+Com as duas instaladas, escolha o padrão em **Configurações → Geral → Chat padrão**: `claude`, `codex` ou `auto`, que prioriza o Claude Code.

@@ -2,6 +2,39 @@
 
 O projeto segue [Versionamento Semântico](https://semver.org/lang/pt-BR/) a partir da 1.0.0. [English version](https://github.com/KauanCarolino/Extension-Claude-Code-Launcher/blob/main/CHANGELOG.md).
 
+## Ainda não publicado
+
+- O chat recupera pedidos interrompidos e a fila em pausa. Cada aba pode ter sua pasta e seu título. Use @ para adicionar contexto e Ctrl+F ou Cmd+F para buscar na conversa.
+- Em **Modelo**, escolha **Equipe · Claude → Codex → Claude** para o Claude planejar e o Codex implementar após a confirmação. Depois dos testes, o agente que não fez a maioria dos passos revisa o diff. Se faltar cota ou acesso, o agente disponível pode assumir o planejamento ou a execução. Sem revisão cruzada do commit testado, o PR automático fica retido para você conferir em **Ver diff**. A escolha vale só para a tarefa, inclusive ao retomá-la, e ativa a revisão mesmo se o projeto tiver `review: false`.
+- O chat mostra num formulário as perguntas do Claude, do Codex e dos servidores MCP, e pede permissão quando o Codex quer usar uma ferramenta MCP. `/clear` esvazia a aba. Se a conversa de uma aba foi apagada do computador, a aba avisa e segue como uma conversa nova.
+
+## 1.6.0 — 2026-12-22
+
+### Adicionado
+
+- **Chat do Launcher.** Uma view de chat na barra lateral secundária, ao lado do Claude Code e do Codex, para conversar com o Claude Code ou o Codex na mesma caixa de mensagem: agente, modelo, intensidade, modo de permissão, comandos com `/` e anexos, inclusive imagens e arquivos colados. As conversas ficam em abas, e o Claude Code e o Codex podem se revezar na mesma: quem entra recebe o que já foi dito e feito; cada resposta mostra o agente, o modelo e a intensidade que a escreveram; mensagens enviadas durante uma resposta entram numa fila que dá para reordenar, pausar e cancelar; os botões do topo abrem o histórico, as configurações e uma conversa nova; os arquivos citados nas respostas abrem no editor, na linha; respostas e blocos de código têm botão de copiar; e as abas voltam ao recarregar a janela. Usa o programa e o login das extensões oficiais.
+- **Barra dos plugins no Chat do Launcher.** A barra que plugins do Claude Code, como o ponytail, desenham acima da caixa de mensagem aparece também no chat do launcher, com os botões funcionando. No Codex, que não tem essas barras, o chat monta a do ponytail, com os tokens no lugar do custo.
+- **Login pelo launcher.** Sem login no Claude Code ou no Codex, o Chat do Launcher, a aba Conversas e o guia de primeiros passos mostram o botão **Fazer login**, que abre o login oficial num terminal.
+- **Conversas do Codex na aba Conversas.** As conversas que você teve com o Codex nas pastas abertas aparecem na mesma lista, com a etiqueta **Codex**, e o clique as abre na extensão do Codex (`openai.chatgpt`). Elas são lidas de `~/.codex/sessions/` (ou `CODEX_HOME`), com o nome do índice do próprio Codex; execuções do orquestrador e subagentes ficam de fora.
+- **Mudanças do Codex na revisão.** Com o Codex na máquina, **Ativar registro de mudanças** também instala a captura do turno em `.codex/hooks.json`, e os arquivos que o Codex muda aparecem na revisão como mudanças por comando. O Codex pede para aprovar os hooks uma vez no `/hooks` e só os roda em pastas confiáveis.
+- **Nova conversa no Codex.** Com a extensão do Codex instalada, a aba Conversas ganha um botão que abre um agente novo do Codex numa aba.
+- **Codex nas abas Skills, Regras e MCP.** As skills de `.agents/skills/`, `~/.agents/skills/` e `~/.codex/skills/`, os `AGENTS.md` do projeto e de `~/.codex/` e os servidores MCP do `config.toml` do Codex aparecem em grupos **Codex** próprios. Skills e `AGENTS.md` podem ser ativados, desativados e mandados para a lixeira como os outros; os servidores MCP são somente leitura.
+
+### Mudado
+
+- **Textos de boas-vindas revisados.** O guia de primeiros passos, a descrição da extensão e as telas iniciais foram reescritos, com linguagem mais clara e menções ao Codex onde faltavam.
+- **Os textos da revisão não citam só o Claude.** Comandos, configurações e mensagens do painel sobre mudanças passam a dizer "IA", porque as mudanças podem vir do Claude ou do Codex.
+- **Nome novo: Launcher for Claude Code & Codex.** Só o nome exibido mudou: o ID da extensão, as suas configurações e os atalhos dos comandos continuam iguais, e as atualizações chegam como antes.
+
+### Corrigido
+
+- **Troca de agente na mesma aba.** Se uma conversa do histórico ainda não carregou, trocar entre Claude e Codex tenta carregar o contexto na aba atual. Se falhar, mantém a conversa original para tentar novamente, sem abrir uma aba vazia.
+- **Opção nova depois de atualizar.** Quando só as extensões reiniciam, a aba Configurações pede para recarregar a janela em vez de mostrar o erro do editor.
+
+### Interno
+
+- O workflow de release reaproveita uma release do GitHub que já exista para a tag e só troca o VSIX dela, e os testes de host repetem o download do editor. Os testes de host apontam o `CODEX_HOME` para uma pasta temporária, então nunca leem as sessões reais do Codex.
+
 ## 1.5.0 — 2026-12-14
 
 ### Adicionado

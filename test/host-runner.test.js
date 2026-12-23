@@ -47,6 +47,7 @@ test('hook Node is external >=22 and isolated host environment clears stale auth
   };
   const env = hostEnvironment(directory, path.join(directory, 'workspace'), path.join(directory, 'report.json'), inherited);
   assert.equal(env.CLAUDE_CONFIG_DIR, path.join(directory, 'claude'));
+  assert.equal(env.CODEX_HOME, path.join(directory, 'codex'));
   assert.equal(env.LAUNCHER_HOST_HOOK_NODE, process.execPath);
   assert.equal(env.LAUNCHER_HOST_HOOK_NODE_VERSION, process.version);
   for (const name of ['ELECTRON_RUN_AS_NODE', 'NODE_OPTIONS', 'VSCODE_IPC_HOOK_CLI',

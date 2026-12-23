@@ -9,7 +9,7 @@ import type { ProjectConfig } from '../src/types';
 import { prBody } from '../src/pr';
 import type { Publisher } from '../src/pr';
 import { FakeProvider, type FakeScript } from '../src/providers/fake';
-import { createJob, resumeJob, runJob } from '../src/runner';
+import { createJob, planJob, resumeJob, runJob } from '../src/runner';
 import { formatStatus } from '../src/status';
 import { context, git, makeRepo, planJson, project, read, step } from './helpers';
 
@@ -150,4 +150,32 @@ test('review: off by default, no call is made', async () => {
 	const job = await runJob(ctx, await createJob(ctx, 'write a'));
 	assert.equal(job.state, 'passed');
 	assert.equal([...claude.calls, ...codex.calls].filter((c) => c.kind === 'review').length, 0);
+});
+
+test('team: Claude plans, Codex implements after confirmation, Claude reviews the tested diff', async () => {
+	const { claude, codex } = pair(() => ({ files: { 'a.txt': 'A' } }));
+	const ctx = context(makeRepo(), [claude, codex], project(['a.txt=A'], { review: false, defaultProvider: 'codex' }));
+	const job = await createJob(ctx, 'write a', 'team');
+	await planJob(ctx, job);
+	assert.deepEqual(claude.calls.map((c) => c.kind), ['plan']);
+	assert.equal(codex.calls.length, 0);
+	assert.equal(job.planConfirmed, false);
+	const finished = await resumeJob(ctx, job.id);
+	assert.equal(finished.state, 'passed', finished.reason);
+	assert.equal(finished.steps[0].provider, 'codex');
+	assert.deepEqual(claude.calls.map((c) => c.kind), ['plan', 'review']);
+	assert.match(claude.calls[1].prompt, /\+A/);
+	assert.equal(finished.review?.sha, finished.lastTest?.sha);
+	assert.equal(ctx.project.review, false);
+});
+
+test('team: a solo agent cannot approve its own work or publish automatically', async () => {
+	const { claude } = pair(() => ({}));
+	const publisher: Publisher = { available: async () => ({ ok: true }), open: async () => assert.fail('unexpected PR') };
+	const ctx = context(makeRepo(), [claude], project(['a.txt=A']), { publisher });
+	const job = await runJob(ctx, await createJob(ctx, 'write a', 'team'), { pr: true });
+	assert.equal(job.state, 'passed', job.reason);
+	assert.equal(job.review, undefined);
+	assert.match(job.prError ?? '', /no cross review/);
+	assert.match(formatStatus(job, new Date()), /No cross review/);
 });

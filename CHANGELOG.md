@@ -2,6 +2,39 @@
 
 The project follows [Semantic Versioning](https://semver.org/) from 1.0.0 on. [Versão em português](https://github.com/KauanCarolino/Extension-Claude-Code-Launcher/blob/main/CHANGELOG.pt-BR.md).
 
+## Unreleased
+
+- Chat restores interrupted and queued requests paused. Each tab can have its own folder and title. Use @ to add context and Ctrl+F or Cmd+F to find messages.
+- Under **Model**, choose **Team · Claude → Codex → Claude** for Claude to plan and Codex to implement after confirmation. Once tests pass, the agent that did not write most steps reviews the diff. If quota or access runs out, the available agent can take over planning or implementation. Without a cross review of the tested commit, the automatic PR waits for you to check **View diff**. This choice applies only to this job, including on resume, and enables review even if the project has `review: false`.
+- Chat shows questions from Claude, Codex and MCP servers as a form, and asks for permission when Codex wants to use an MCP tool. `/clear` empties the tab. If a tab's conversation was deleted from the computer, the tab says so and continues as a new one.
+
+## 1.6.0 — 2026-12-22
+
+### Added
+
+- **Launcher Chat.** A chat view in the secondary sidebar, next to Claude Code and Codex, to talk to Claude Code or Codex from the same message box: agent, model, effort, permission mode, commands with `/` and attachments, including pasted images and files. Conversations live in tabs, and Claude Code and Codex can take turns in the same one: the agent coming in gets what was already said and done; each reply shows the agent, model and effort that wrote it; messages sent during a reply go into a queue you can reorder, pause and cancel; the buttons at the top open the history, the settings and a new conversation; files mentioned in replies open in the editor at the right line; replies and code blocks have a copy button; and tabs come back when the window reloads. It uses the program and sign-in of the official extensions.
+- **Plugin bar in the Launcher Chat.** The bar that Claude Code plugins such as ponytail draw above the message box also shows up in the launcher's chat, with working buttons. In Codex, which has no such bars, the chat builds ponytail's, with tokens instead of the cost.
+- **Sign-in from the launcher.** When Claude Code or Codex has no sign-in, the Launcher Chat, the Conversations tab and the getting-started guide show a **Sign in** button that opens the official sign-in in a terminal.
+- **Codex conversations in the Conversations tab.** Conversations you had with Codex in the open folders show up in the same list, with a **Codex** tag, and a click opens them in the Codex extension (`openai.chatgpt`). They are read from `~/.codex/sessions/` (or `CODEX_HOME`), with the name from Codex's own index; orchestrator runs and subagents stay out.
+- **Codex changes in the review.** With Codex on the machine, **Turn On Change Log** also installs the turn capture in `.codex/hooks.json`, so files Codex changes show up in the review like command changes. Codex asks you to approve the hooks once in `/hooks`, and only runs them in trusted folders.
+- **New Codex conversation.** With the Codex extension installed, the Conversations tab gets a button that opens a new Codex agent in a tab.
+- **Codex in the Skills, Rules and MCP tabs.** Skills from `.agents/skills/`, `~/.agents/skills/` and `~/.codex/skills/`, the `AGENTS.md` files of the project and of `~/.codex/`, and the MCP servers of Codex's `config.toml` appear in their own **Codex** groups. Skills and `AGENTS.md` can be turned on and off and sent to the trash like the others; MCP servers are read-only.
+
+### Changed
+
+- **Revised welcome texts.** The getting-started guide, the extension description and the start screens were rewritten in clearer language, with Codex mentioned where it was missing.
+- **Review texts no longer name only Claude.** Commands, settings and panel messages about changes now say "AI", because the changes may come from Claude or Codex.
+- **New name: Launcher for Claude Code & Codex.** Only the displayed name changed: the extension ID, your settings and the command shortcuts stay the same, and updates keep arriving as before.
+
+### Fixed
+
+- **Switch agents in the same tab.** Switching between Claude and Codex while a history conversation has not loaded retries loading its context in the current tab. If loading fails, the original conversation stays available to retry instead of opening an empty tab.
+- **New setting after an update.** When only the extensions restart, the Settings tab asks to reload the window instead of showing the editor error.
+
+### Internal
+
+- The release workflow reuses a GitHub release that already exists for the tag and only replaces its VSIX, and the host tests retry the editor download. The host tests point `CODEX_HOME` at a temporary folder, so they never read the real Codex sessions.
+
 ## 1.5.0 — 2026-12-14
 
 ### Added

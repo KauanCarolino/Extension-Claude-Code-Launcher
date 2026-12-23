@@ -130,6 +130,7 @@ test('locks left by a CLI killed by force: only the files that name its pid, in 
 test('actions: the request goes through stdin, ids never become options', () => {
 	assert.deepEqual(o.actionArgs({ kind: 'plan' }), ['plan', '--stdin']);
 	assert.deepEqual(o.actionArgs({ kind: 'plan', provider: 'codex' }), ['plan', '--stdin', '--provider', 'codex']);
+	assert.deepEqual(o.actionArgs({ kind: 'plan', provider: 'team', context: ['a.md'] }), ['plan', '--stdin', '--team', '--context', 'a.md']);
 	assert.deepEqual(o.actionArgs({ kind: 'plan', context: ['/repo/docs/spec.md', '/home/me/notes.txt'] }),
 		['plan', '--stdin', '--context', '/repo/docs/spec.md', '--context', '/home/me/notes.txt'], 'each context file is its own option');
 	assert.deepEqual(o.actionArgs({ kind: 'confirm', id: '20261126-a1b2c3', pr: true }), ['resume', '20261126-a1b2c3', '--yes', '--pr']);

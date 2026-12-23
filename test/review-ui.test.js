@@ -133,7 +133,7 @@ test('com o dicionário em inglês, o painel aparece em inglês, inclusive plura
 	const dictionary = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../l10n/en.json'), 'utf8'));
 	const ui = webview({}, dictionary);
 	ui.render({ entries: [], files: [], enabled: false });
-	assert.match(ui.root.textContent, /Record what Claude changes/);
+	assert.match(ui.root.textContent, /Keep track of what the AI changes/);
 	assert.match(ui.root.textContent, /Turn on change log/);
 	assert.doesNotMatch(ui.root.textContent, /Registre o que o Claude muda/);
 	ui.render({ ...fixture({ actionKind: 'created', action: 'Created' }), wide: false });

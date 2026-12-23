@@ -77,6 +77,7 @@ function hostEnvironment(temporary, workspace, reportPath, base = process.env, h
   if (!path.isAbsolute(hookNode)) throw new Error('O executável Node externo deve ter caminho absoluto.');
   const env = { ...base,
     CLAUDE_CONFIG_DIR: path.join(temporary, 'claude'),
+    CODEX_HOME: path.join(temporary, 'codex'),
     LAUNCHER_HOST_REPORT: reportPath,
     LAUNCHER_HOST_WORKSPACE: workspace,
     LAUNCHER_HOST_HOOK_NODE: hookNode,

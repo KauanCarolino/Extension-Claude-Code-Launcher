@@ -489,7 +489,9 @@ export function validateSavedMeta(value: unknown): Record<string, { reason: stri
 	return result;
 }
 
-export interface HistoryMessage { command: string; id?: string; key?: string; request?: string; revision?: number; text?: string }
+export interface HistoryMessage { command: string; id?: string; key?: string; request?: string; revision?: number; text?: string; data?: Uint8Array;
+	/** Aba da view Chat em que a pessoa agiu. */
+	tab?: string }
 const CHANGES_COMMANDS = new Set([
 	'ready', 'refresh', 'toggleChatFilter', 'enable', 'disable', 'clear', 'purge', 'openPanel', 'compare', 'showInCode', 'openFile',
 	'acceptAll', 'rejectAll', 'acceptFile', 'rejectFile', 'rejectRequest', 'undoReject',
@@ -500,28 +502,35 @@ const CATALOG_ACTIONS = ['refresh', 'open', 'reveal', 'toggle', 'delete', 'creat
 export const ORCHESTRA_COMMANDS = ['refresh', 'folder', 'plan', 'replan', 'confirm', 'resume', 'discard', 'skip', 'switch', 'pr', 'drop',
 	'archive', 'stop', 'openPr', 'details', 'log', 'chat', 'createProject', 'saveProject', 'settings',
 	'attach', 'detach', 'openWorktree', 'diff'].map((action) => `orchestra.${action}`);
-const HOME_COMMANDS = new Set(['ready', 'install', 'newTab', 'newSidebar', 'openSidebar', 'refresh', 'openSession', 'focusTab', 'closeTab', 'showPanel',
+const HOME_COMMANDS = new Set(['ready', 'login', 'install', 'newTab', 'newSidebar', 'newCodex', 'codexStore', 'openSidebar', 'refresh', 'openSession', 'focusTab', 'closeTab', 'showPanel',
 	...['skills', 'plugins', 'rules', 'agents', 'mcp', 'permissions', 'hooks'].flatMap((kind) => CATALOG_ACTIONS.map((action) => `${kind}.${action}`)),
 	'settings.refresh', 'settings.set', 'settings.open', 'settings.clearCache', ...ORCHESTRA_COMMANDS]);
 /** Pedido digitado na aba do orquestrador: aceita quebra de linha e tab, nenhum outro controle. */
 const MAX_TEXT = 8000;
-export function validateMessage(value: unknown, surface: 'changes' | 'home' = 'changes'): HistoryMessage | undefined {
+const CHAT_COMMANDS = new Set(['ready', 'send', 'stop', 'new', 'provider', 'model', 'effort', 'mode', 'attach', 'paste', 'detach', 'closeFile', 'openLink', 'press', 'answer', 'install', 'login',
+	'selectTab', 'closeTab', 'history', 'settings', 'folder', 'rename', 'mention', 'queueEdit', 'queueTake', 'queueToggle', 'queueCancel', 'queueUp']);
+/** Na view Chat a pessoa cola logs e arquivos inteiros. */
+const MAX_CHAT_TEXT = 400_000;
+/** Arquivo ou imagem que a pessoa cola na view Chat. */
+export const MAX_PASTE_BYTES = 20 * 1024 * 1024;
+export function validateMessage(value: unknown, surface: 'changes' | 'home' | 'chat' = 'changes'): HistoryMessage | undefined {
 	if (!object(value) || typeof value.command !== 'string'
-		|| !(surface === 'changes' ? CHANGES_COMMANDS : HOME_COMMANDS).has(value.command)) { return undefined; }
-	for (const field of ['id', 'key', 'request'] as const) {
+		|| !(surface === 'changes' ? CHANGES_COMMANDS : surface === 'chat' ? CHAT_COMMANDS : HOME_COMMANDS).has(value.command)) { return undefined; }
+	for (const field of ['id', 'key', 'request', 'tab'] as const) {
 		if (value[field] !== undefined && !limitedString(value[field], field === 'key' ? 8192 : 256)) { return undefined; }
 	}
 	if (value.revision !== undefined && (!Number.isSafeInteger(value.revision) || (value.revision as number) < 0)) { return undefined; }
-	if (value.text !== undefined && (surface !== 'home' || typeof value.text !== 'string' || value.text.length > MAX_TEXT
+	if (value.text !== undefined && (surface === 'changes' || typeof value.text !== 'string' || value.text.length > (surface === 'chat' ? MAX_CHAT_TEXT : MAX_TEXT)
 		|| /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(value.text))) { return undefined; }
+	if (value.data !== undefined && (value.command !== 'paste' || !(value.data instanceof Uint8Array) || value.data.length > MAX_PASTE_BYTES)) { return undefined; }
 	const required = new Map([
-		['compare', 'id'], ['showInCode', 'id'], ['openFile', 'id'], ['openSession', 'id'],
+		['paste', 'key'], ['openLink', 'key'], ['compare', 'id'], ['showInCode', 'id'], ['openFile', 'id'], ['openSession', 'id'],
 		['acceptFile', 'key'], ['rejectFile', 'key'], ['focusTab', 'key'], ['closeTab', 'key'], ['rejectRequest', 'request'], ['acceptRequest', 'request'],
 	]);
 	const field = required.get(value.command);
 	if (field && value[field] === undefined) { return undefined; }
 	return { command: value.command, id: value.id as string | undefined, key: value.key as string | undefined,
-		request: value.request as string | undefined, revision: value.revision as number | undefined, text: value.text };
+		request: value.request as string | undefined, revision: value.revision as number | undefined, text: value.text, data: value.data, tab: value.tab as string | undefined };
 }
 
 export function retentionCandidates(entries: readonly RawEntry[], days: number, now: number, isReviewed: (id: string) => boolean): string[] {

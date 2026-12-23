@@ -1,6 +1,6 @@
 # Verification and compatibility
 
-Verification details for Launcher for Claude Code, kept out of the README so it stays short. The full behavior is in the [reference](REFERENCE.md). [Versão em português](VERIFICACAO.md).
+Verification details for Launcher for Claude Code & Codex, kept out of the README so it stays short. The full behavior is in the [reference](REFERENCE.md). [Versão em português](VERIFICACAO.md).
 
 ## Verification scope
 
