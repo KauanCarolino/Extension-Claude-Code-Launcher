@@ -115,6 +115,11 @@ body {
 	overflow-wrap: anywhere;
 }
 
+.log > .match {
+	outline: 2px solid var(--vscode-focusBorder);
+	outline-offset: 2px;
+}
+
 .log > * {
 	margin-bottom: var(--space-3);
 }
@@ -137,8 +142,66 @@ code {
 	font-size: 0.92em;
 }
 
-a {
+a,
+.file-link {
 	color: var(--vscode-textLink-foreground);
+}
+
+.file-link {
+	display: inline;
+	padding: 0;
+	border: 0;
+	font: inherit;
+	text-align: left;
+	white-space: inherit;
+}
+
+.file-link:hover {
+	text-decoration: underline;
+}
+
+.assistant,
+.user,
+.code {
+	position: relative;
+}
+
+.copy {
+	position: absolute;
+	top: 0;
+	right: 0;
+	background: var(--vscode-editorWidget-background, var(--surface-strong));
+	opacity: 0;
+}
+
+/* O realce comum dos botões é translúcido e deixaria ver o texto por trás. */
+.copy.tool:hover:not(:disabled) {
+	background: var(--vscode-editorWidget-background, var(--surface-strong));
+}
+
+.code > .copy {
+	top: 2px;
+	right: 2px;
+}
+
+.assistant:hover > .copy,
+.user:hover > .copy,
+.code:hover > .copy,
+.copy:focus-visible {
+	opacity: 1;
+}
+
+/* Sem mouse não há como passar por cima. */
+@media (hover: none) {
+	.copy {
+		opacity: 1;
+	}
+}
+
+.chat-warning {
+	margin: var(--space-2);
+	color: var(--vscode-editorWarning-foreground);
+	font-size: var(--text-sm);
 }
 
 .user {
@@ -265,6 +328,44 @@ li.nested {
 	margin-bottom: 0;
 }
 
+.ask fieldset {
+	min-width: 0;
+	margin: 0 0 var(--space-3);
+	padding: 0;
+	border: 0;
+}
+
+.ask legend {
+	margin-bottom: var(--space-1);
+	padding: 0;
+	font-weight: 500;
+}
+
+.ask label {
+	display: flex;
+	align-items: flex-start;
+	gap: var(--space-2);
+	padding: 2px 0;
+	cursor: pointer;
+}
+
+.ask label .muted {
+	-webkit-line-clamp: none;
+}
+
+.ask input {
+	flex: none;
+	accent-color: var(--chat-accent);
+}
+
+.ask fieldset > input {
+	margin-top: var(--space-1);
+}
+
+.answered-field {
+	margin-bottom: 0;
+}
+
 .actions {
 	display: flex;
 	flex-wrap: wrap;
@@ -336,6 +437,41 @@ li.nested {
 
 .queue .tool {
 	flex: none;
+}
+
+/* O que os plugins do Claude Code desenham; a direção e os espaços vêm da árvore deles. */
+.band {
+	margin-bottom: var(--space-1);
+	padding: 2px var(--space-2) var(--space-1);
+	border: 1px solid var(--border-subtle);
+	border-radius: var(--radius-lg);
+	font-size: var(--text-sm);
+}
+
+.band div {
+	display: flex;
+	min-width: 0;
+}
+
+.band span {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.band button {
+	padding: 0 2px;
+	font-size: inherit;
+}
+
+.band .btn-primary {
+	background: var(--chat-accent);
+}
+
+.band button:not(.btn-primary) {
+	border-color: transparent;
+	text-decoration: underline;
+	text-underline-offset: 3px;
 }
 
 .composer {
@@ -527,8 +663,12 @@ textarea::placeholder {
 	position: sticky;
 	top: 0;
 	z-index: 1;
-	width: 100%;
 	margin-bottom: var(--space-1);
+}
+
+.popup input[type='text'],
+.ask fieldset > input {
+	width: 100%;
 	padding: 5px 6px;
 	border: 1px solid var(--vscode-input-border, var(--border));
 	border-radius: var(--radius);

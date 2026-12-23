@@ -110,7 +110,7 @@ export async function planJob(ctx: Context, job: Job): Promise<Outcome> {
 				? `the planner failed ${MAX_PLAN_ATTEMPTS} times (${retryNote})`
 				: `the planner returned an invalid plan ${MAX_PLAN_ATTEMPTS} times${retryNote ? ` (${retryNote})` : ''}`, { code: failed ? 'planner_failed' : 'planner_invalid' });
 		}
-		const pick = await pickProvider(job, ctx.providers);
+		const pick = await pickProvider(job, ctx.providers, { prefer: job.teamPlanner });
 		if (!pick.provider) return haltNoProvider(ctx, job, pick.reasons);
 		const provider = pick.provider;
 		if (job.state !== 'planning') transition(job, 'planning', nowOf(ctx), `planning on ${provider.id}`);

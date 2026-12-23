@@ -18,9 +18,9 @@ import { cliVersion } from './version';
 const USAGE = `Usage:
   orquestra --version
   orquestra providers [--json]
-  orquestra plan "<request>" [--provider claude|codex] [--context <file>]...
+  orquestra plan "<request>" [--provider claude|codex | --team] [--context <file>]...
   orquestra replan <id> "<answers or changes>" [--context <file>]...
-  orquestra run "<request>" [--yes] [--pr] [--provider claude|codex] [--context <file>]...
+  orquestra run "<request>" [--yes] [--pr] [--provider claude|codex | --team] [--context <file>]...
   orquestra status [id] [--json]
   orquestra diff <id>
   orquestra resume [id] [--yes] [--discard] [--pr | --no-pr] [--provider claude|codex] [--skip <step>] [--wait]
@@ -33,6 +33,7 @@ const USAGE = `Usage:
   --no-pr drops a pull request asked for before (run --pr, resume --pr): the job ends when the test passes.
   --context attaches a file the planner reads before planning; repeat it for more files. A file of the repository goes
     by its path; external text goes in full (up to 60000 characters), images as visual input (PNG/JPEG/GIF/WebP, up to 5 MB each).
+  --team prefers Claude for planning and Codex for implementation, then asks the other agent to review.
   --stdin reads the request of plan/run, or the reply of replan, from standard input instead of the arguments.
   --json prints machine-readable output for list, status and providers.`;
 
@@ -67,12 +68,13 @@ function parseArgs(argv: string[]): Args {
 			if (!v) throw new Error('--context needs a file');
 			context.push(v);
 		} else if (a.startsWith('--')) {
-			if (!['--yes', '--pr', '--no-pr', '--discard', '--json', '--stdin', '--wait'].includes(a)) throw new Error(`Unknown option ${a}`);
+			if (!['--yes', '--pr', '--no-pr', '--discard', '--json', '--stdin', '--wait', '--team'].includes(a)) throw new Error(`Unknown option ${a}`);
 			flags.add(a);
 		} else {
 			positional.push(a);
 		}
 	}
+	if (flags.has('--team') && (provider || !['plan', 'run'].includes(command))) throw new Error('--team works with plan or run, without --provider');
 	if (flags.has('--pr') && flags.has('--no-pr')) throw new Error('Use --pr or --no-pr, not both');
 	if (context.length && !['plan', 'replan', 'run'].includes(command)) throw new Error('--context works with plan, replan and run');
 	return { command, positional, flags, provider, skip, context };
@@ -185,7 +187,7 @@ async function main(argv: string[]): Promise<number> {
 		case 'plan': {
 			const repo = await lockRepository(cwd, 'plan');
 			try {
-				const job = await createJob(ctx, text(args.positional), args.provider, attachments());
+				const job = await createJob(ctx, text(args.positional), args.flags.has('--team') ? 'team' : args.provider, attachments());
 				const lock = acquireLock(cwd, job.id);
 				try {
 					await planJob(ctx, job);
@@ -218,7 +220,7 @@ async function main(argv: string[]): Promise<number> {
 			}
 			const repo = await lockRepository(cwd, 'run');
 			try {
-				const job = await createJob(ctx, text(args.positional), args.provider, attachments());
+				const job = await createJob(ctx, text(args.positional), args.flags.has('--team') ? 'team' : args.provider, attachments());
 				await runJob(ctx, job, { discard: false, pr });
 				process.stdout.write(`${formatStatus(job, new Date())}\n`);
 				return finished(job) ? 0 : 1;

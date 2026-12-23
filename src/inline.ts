@@ -15,7 +15,7 @@ const MAX_LENS_REASON = 70;
 export interface EntrySource {
 	readonly onDidChangeEntries: vscode.Event<void>;
 	getEntries(): readonly RawEntry[];
-	isReviewed(id: string): boolean;
+	isReviewed(id: string): boolean; 
 	setStatus(ids: readonly string[], status: Status | undefined): void;
 	/** Arquivos com mudanças pendentes, na ordem do painel. */
 	pendingFiles(): string[];

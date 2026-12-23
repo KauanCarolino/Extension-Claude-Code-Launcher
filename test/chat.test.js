@@ -28,10 +28,13 @@ function receive(m) {
       { value: 'small', resolvedModel: 'small-1', displayName: 'Small', overflow: true }] });
     else if (r.subtype === 'get_settings') ok(m, { applied: { model: 'big-1', effort: 'high' } });
     else if (r.subtype === 'set_permission_mode' && r.mode === 'auto') out({ type: 'control_response', response: { subtype: 'error', request_id: m.request_id, error: 'auto indisponível' } });
+    // Como um Claude Code antigo: sem a barra dos plugins.
+    else if (r.subtype.startsWith('ui_')) out({ type: 'control_response', response: { subtype: 'error', request_id: m.request_id, error: 'desconhecido' } });
     else ok(m, {});
     return;
   }
   if (m.type === 'control_response') {
+    if (m.response.request_id !== 'p1') return;
     out({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't1', content: 'saída', is_error: false }] } });
     out({ type: 'result', subtype: 'success', is_error: false, result: 'Oi!' });
     return;
@@ -64,7 +67,7 @@ function receive(m) {
   }
   if (m.id === 0 && m.result) {
     note('item/completed', { item: { type: 'fileChange', id: 'f', status: 'declined' } });
-    out({ id: 9, method: 'item/tool/requestUserInput', params: { threadId: 'T' } });
+    out({ id: 9, method: 'item/tool/call', params: { threadId: 'T' } });
     note('turn/completed', { turn: { status: 'failed', error: { message: 'sem cota' } } });
   }
 }`;
@@ -100,7 +103,7 @@ test('Claude: modelos, texto em pedaços, permissão só da sessão e comando lo
   assert.deepEqual(f.events.map((event) => event.type), ['delta', 'delta', 'tool', 'ask', 'toolDone', 'done'], 'sem repetir o texto nem mostrar o subagente');
 
   const sent = f.sent(), requests = sent.filter((line) => line.type === 'control_request').map((line) => line.request);
-  assert.deepEqual(requests.slice(2), [{ subtype: 'apply_flag_settings', settings: { effortLevel: 'low' } }, { subtype: 'set_permission_mode', mode: 'plan' }], 'só o que mudou');
+  assert.deepEqual(requests.filter((request) => !request.subtype.startsWith('ui_')).slice(2), [{ subtype: 'apply_flag_settings', settings: { effortLevel: 'low' } }, { subtype: 'set_permission_mode', mode: 'plan' }], 'só o que mudou');
   const content = sent.find((line) => line.type === 'user').message.content;
   assert.deepEqual(content.map((block) => block.type), ['image', 'text', 'text']);
   assert.equal(content[2].text, `oi\n\n@"${spaced}"`);
@@ -114,6 +117,32 @@ test('Claude: modelos, texto em pedaços, permissão só da sessão e comando lo
   assert.equal(f.events[0].text, 'uso: 10%');
   assert.equal(f.sent().at(-1).message.content.length, 1, 'comando vai sozinho');
   await assert.rejects(f.agent.send({ text: 'x', files: [] }, { model: 'big', effort: 'low', mode: 'auto' }), /auto indisponível/);
+});
+
+test('Claude: a barra dos plugins é redesenhada, e o clique usa o modo da página e começa um turno', { skip }, async (t) => {
+  const source = CLAUDE.replace("else if (r.subtype.startsWith('ui_'))", `else if (r.subtype === 'ui_attach') ok(m, { surfaces: ['vscode'] });
+    else if (r.subtype === 'ui_render') ok(m, { tree: { type: 'Box' }, drawn_by: ['ponytail'] });
+    else if (r.subtype === 'ui_press') {
+      ok(m, { handled: true });
+      out({ type: 'system', subtype: 'ui_invalidate', instances: [{ component: 'Pane' }] });
+      out({ type: 'system', subtype: 'ui_invalidate', instances: [{ component: 'AbovePrompt' }] });
+      out({ type: 'system', subtype: 'ui_toast', plugin: 'ponytail', text: 'aviso' });
+      out({ type: 'user', isReplay: true, message: { content: [{ type: 'text', text: 'eco da pessoa' }] } });
+      out({ type: 'user', isReplay: true, origin: { kind: 'plugin', name: 'ponytail' }, message: { content: '<command-message>p:review</command-message>\\n<command-name>/p:review</command-name>' } });
+      out({ type: 'control_request', request_id: 'c1', request: { subtype: 'ui_copy', text: 'copiado' } });
+    }
+    else if (r.subtype.startsWith('ui_'))`);
+  const f = fake(t, source, agents.ClaudeAgent);
+  const start = await f.agent.start();
+  assert.deepEqual((await f.until('band')).band, { plugins: ['ponytail'], tree: { type: 'Box' } });
+  f.events.length = 0;
+  await f.agent.press('ponytail', 7, { ...start.choice, mode: 'plan' });
+  await f.until('band');
+  assert.deepEqual(f.events.filter((event) => event.type !== 'band'), [{ type: 'notice', text: 'aviso' }, { type: 'user', text: '/p:review' }, { type: 'copy', text: 'copiado' }]);
+  const requests = f.sent().filter((line) => line.type === 'control_request').map((line) => line.request);
+  const pressed = requests.findIndex((request) => request.subtype === 'ui_press');
+  assert.deepEqual([requests[pressed - 1], requests[pressed].plugin, requests[pressed].handle], [{ subtype: 'set_permission_mode', mode: 'plan' }, 'ponytail', 7], 'o modo vai antes do clique');
+  assert.equal(requests.filter((request) => request.subtype === 'ui_render').length, 2, 'a mudança em outra área não redesenha a barra');
 });
 
 test('o processo que cai avisa o motivo e recusa novas chamadas; fechar não avisa', { skip }, async (t) => {
@@ -139,12 +168,44 @@ test('Codex: skills, diff no pedido de edição, recusa e falha do turno', { ski
   assert.deepEqual([ask.id, ask.detail], ['0', 'a.txt\n+oi']);
   f.agent.answer('0', 'deny');
   assert.equal((await f.until('done')).error, 'sem cota');
-  assert.deepEqual(f.events.map((event) => event.type), ['delta', 'tool', 'ask', 'toolDone', 'done']);
+  assert.deepEqual(f.events.map((event) => event.type), ['delta', 'tool', 'ask', 'toolDone', 'refused', 'done'], 'o pedido que a view não conhece é recusado, mas não em silêncio');
   assert.equal(f.agent.sessionId, 'T');
   const turn = f.sent().find((line) => line.method === 'turn/start').params;
   assert.deepEqual(turn.input, [{ type: 'localImage', path: '/x/a.png' }, { type: 'text', text: 'oi\n\n/x/b.txt', text_elements: [] }]);
   assert.deepEqual([turn.model, turn.effort, turn.approvalPolicy], ['gpt', 'low', 'untrusted']);
   assert.deepEqual(f.sent().find((line) => line.id === 0).result, { decision: 'decline' });
+});
+
+test('Codex: a barra do ponytail traz nível, tokens e tempo, e os botões viram skills', { skip }, async (t) => {
+  const source = CODEX.replace("[{ name: 'pdf'", "[{ name: 'ponytail:ponytail', enabled: true }, { name: 'pdf'")
+    .replace("note('item/agentMessage/delta', { threadId: 'outra'", "note('thread/tokenUsage/updated', { tokenUsage: { total: { totalTokens: 11767 } } }); note('hook/completed', { run: { entries: [{ kind: 'context', text: 'PONYTAIL MODE ACTIVE — level: full\\\\n\\\\n# Ponytail' }] } });\n    $&")
+    .replace("turn: { status: 'failed'", "turn: { durationMs: 65000, status: 'failed'");
+  const f = fake(t, source, agents.CodexAgent), start = await f.agent.start();
+  const words = (node) => typeof node === 'string' ? node : (node.children?.length ? node.children.map(words) : [node.props?.label ?? '']).filter(Boolean).join(' ');
+  const shown = () => words(f.events.filter((event) => event.type === 'band').at(-1).band.tree);
+  await f.until('band');
+  assert.match(shown(), /^●  level 0 tokens 0s Review Audit (Board )?Details$/, 'antes do primeiro turno o nível é desconhecido');
+  await f.agent.send({ text: 'oi', files: [] }, start.choice);
+  await f.until('ask');
+  f.agent.answer('0', 'deny');
+  await f.until('done');
+  assert.match(shown(), /^●  full 11\.8K tokens 1m 5s /);
+  const press = (label) => { let found; const walk = (node) => { if (node.press && words(node) === label) { found = node.press; } (node.children ?? []).forEach((child) => typeof child === 'object' && walk(child)); }; walk(f.events.filter((event) => event.type === 'band').at(-1).band.tree); return f.agent.press(found.plugin, found.handle); };
+  assert.equal(await press('Review'), '$ponytail:ponytail-review');
+  assert.equal(await press('Details'), undefined);
+  assert.match(shown(), /^off lite full ultra Review Audit (Board )?Compact tokens 11\.8K 1 turn agent time 1m 5s ⌀ 1m 5s \/ turn$/);
+  assert.equal(await press('ultra'), '$ponytail:ponytail ultra');
+  for (const [text, alone] of [['$ponytail:ponytail ultra', true], ['$ponytail lite', true], ['$ponytail:ponytail-review', false], ['use $ponytail', false]]) { assert.equal(agents.PONYTAIL_COMMAND.test(text), alone, text); }
+});
+
+test('Codex: ao retomar, os tokens que chegam junto da resposta entram na barra', { skip }, async (t) => {
+  const source = CODEX.replace("[{ name: 'pdf'", "[{ name: 'ponytail:ponytail', enabled: true }, { name: 'pdf'").replace("if (m.method === 'turn/start') {", `if (m.method === 'thread/read') out({ id: m.id, result: {} });
+  // Numa escrita só, como o Codex às vezes faz.
+  if (m.method === 'thread/resume') process.stdout.write([{ id: m.id, result: { thread: { id: 'T' }, model: 'gpt' } }, { method: 'thread/tokenUsage/updated', params: { threadId: 'T', tokenUsage: { total: { totalTokens: 91015 } } } }].map((line) => JSON.stringify(line) + '\\n').join(''));
+  $&`);
+  const f = fake(t, source, agents.CodexAgent, { resume: 'T' });
+  await f.agent.start();
+  assert.match(JSON.stringify((await f.until('band')).band.tree), /91K tokens/);
 });
 
 test('nenhum modo do Codex libera o disco inteiro nem deixa de perguntar', () => {
@@ -158,11 +219,11 @@ test('nenhum modo do Codex libera o disco inteiro nem deixa de perguntar', () =>
 });
 
 const MODELS = [{ id: 'big', name: 'Big', description: '', efforts: ['low', 'high'], defaultEffort: 'low', auto: true, extra: false }, { id: 'small', name: 'Small', description: '', efforts: [], auto: false, extra: false }];
-function controller({ saved = {}, folder = '/p', bin = '/bin/x', failStart = false, editorCommands = [] } = {}) {
-  const contexts = [], created = [], posted = [], state = { saved, failStart, folders: folder ? [{ uri: { scheme: 'file', fsPath: folder } }] : [], sessions: [], codexSessions: [], pick: () => undefined, confirm: undefined };
+function controller({ saved = {}, folder = '/p', bin = '/bin/x', failStart = false, editorCommands = [], tabs, folders } = {}) {
+  const contexts = [], created = [], posted = [], state = { saved, tabs, warnings: [], failStart, folders: folders ?? (folder ? [{ uri: { scheme: 'file', fsPath: folder } }] : []), sessions: [], codexSessions: [], pick: () => undefined, confirm: undefined };
   class Fake {
     constructor(options) { this.options = options; this.calls = []; created.push(this); }
-    async start() { if (state.failStart) { throw new Error('sem login'); } if (this.options.resume) { state.history?.forEach((event) => this.options.emit(event)); } return { models: MODELS, commands: [], choice: { model: 'big', effort: 'low', mode: 'manual' } }; }
+    async start() { if (state.gone && this.options.resume) { throw new Error(state.gone); } if (state.failStart) { throw new Error('sem login'); } if (this.options.resume) { state.history?.forEach((event) => this.options.emit(event)); } return { models: MODELS, commands: [], choice: { model: 'big', effort: 'low', mode: 'manual' } }; }
     async send(message, choice) { this.calls.push(['send', message.text, choice, message.context]); this.sessionId ??= this.options.resume ?? 's' + created.indexOf(this); }
     answer(...args) { this.calls.push(['answer', ...args]); }
     interrupt() { this.calls.push(['interrupt']); }
@@ -170,9 +231,13 @@ function controller({ saved = {}, folder = '/p', bin = '/bin/x', failStart = fal
   }
   const disposable = () => ({ dispose() {} });
   const vscode = {
+    env: { openExternal: async (target) => { state.opened = target; return true; } },
+    Position: class { constructor(line) { this.line = line; } }, Range: class { constructor(start) { this.start = start; } },
     Uri: { joinPath: (...parts) => parts.join('/'), file: (fsPath) => ({ scheme: 'file', fsPath }) },
-    window: { registerWebviewViewProvider: disposable, visibleTextEditors: [], onDidChangeActiveTextEditor: disposable, showOpenDialog: async () => [{ scheme: 'file', fsPath: '/p/a.txt' }], showWarningMessage: async () => state.confirm, showQuickPick: async (options) => state.pick(await options) },
-    workspace: { get workspaceFolders() { return state.folders; }, onDidChangeWorkspaceFolders: disposable },
+    RelativePattern: class { constructor(uri) { this.uri = uri; } },
+    languages: { getDiagnostics: () => state.diagnostics ?? [] }, DiagnosticSeverity: { Warning: 1 },
+    window: { get activeTextEditor() { return state.editor; }, showInputBox: async () => state.title, registerWebviewViewProvider: disposable, visibleTextEditors: [], onDidChangeActiveTextEditor: disposable, showOpenDialog: async () => [{ scheme: 'file', fsPath: '/p/a.txt' }], showWarningMessage: async (text) => { state.warnings.push(text); return state.confirm; }, showQuickPick: async (options) => state.pick(await options) },
+    workspace: { findFiles: async () => [{ fsPath: '/p/a.js' }], getWorkspaceFolder: (uri) => state.folders.find((folder) => uri.fsPath.startsWith(folder.uri.fsPath + '/')), get workspaceFolders() { return state.folders; }, onDidChangeWorkspaceFolders: (fn) => { state.changed = fn; return disposable(); } },
     extensions: { getExtension: () => undefined, onDidChange: disposable }, commands: { getCommands: async () => editorCommands, executeCommand: async (...args) => { contexts.push(args); } },
   };
   const stubs = { vscode, './chat-agents': { ...agents, ClaudeAgent: Fake, CodexAgent: Fake, findCodex: async () => bin }, './plugins': { findClaude: async () => bin },
@@ -181,7 +246,8 @@ function controller({ saved = {}, folder = '/p', bin = '/bin/x', failStart = fal
   const logins = { signedOut: [], asked: [], onDidChange: (fn) => { logins.fire = fn; return disposable(); }, refresh: async () => {}, signIn: async (id) => { logins.asked.push(id); } };
   const module = { exports: {} }, filename = path.join(OUT, 'chat.js');
   vm.runInNewContext(fs.readFileSync(filename, 'utf8'), { module, exports: module.exports, Error, require: (id) => stubs[id] ?? require(id.startsWith('.') ? path.join(OUT, id) : id) }, { filename });
-  const chat = new module.exports.ChatController({ extensionUri: '/ext', globalState: { get: () => state.saved, update: async (_key, value) => { state.saved = value; } } }, () => 'claude', logins);
+  const chat = new module.exports.ChatController({ extensionUri: '/ext', globalState: { get: () => state.saved, update: async (_key, value) => { state.saved = value; } },
+    workspaceState: { get: () => state.tabs, update: async (_key, value) => { state.tabs = JSON.parse(JSON.stringify(value)); } } }, () => 'claude', logins);
   let receive;
   chat.resolveWebviewView({ onDidDispose: disposable, webview: { cspSource: 'csp', asWebviewUri: String, postMessage: async (message) => { posted.push(JSON.parse(JSON.stringify(message))); }, onDidReceiveMessage: (fn) => { receive = fn; } } });
   return { logins, contexts, chat, created, state, receive: (message) => receive(message), last: () => posted.filter((message) => message.type === 'state').at(-1),
@@ -201,6 +267,43 @@ test('sem login, a view oferece o botão; depois dele o agente é reaberto', asy
   f.logins.fire();
   await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual([f.created.length, f.created[0].disposed, f.last().signedOut], [2, true, ['codex']]);
+});
+
+test('a barra do plugin aparece na aba, o botão ocupa o chat e ela some na troca de agente', async () => {
+  const f = controller();
+  await f.receive({ command: 'ready' });
+  const agent = f.created[0], band = { plugins: ['ponytail'], tree: { type: 'Box' } };
+  agent.press = async (...args) => { agent.calls.push(['press', ...args]); };
+  agent.options.emit({ type: 'band', band });
+  assert.deepEqual(f.last().band, band);
+  await f.receive({ command: 'press', id: 'ponytail', key: '7' });
+  assert.deepEqual(JSON.parse(JSON.stringify(agent.calls)), [['press', 'ponytail', 7, { model: 'big', effort: 'low', mode: 'manual' }]]);
+  agent.options.emit({ type: 'user', text: '/ponytail:ponytail-review' });
+  assert.equal(f.last().busy, true);
+  await f.receive({ command: 'press', id: 'ponytail', key: '7' });
+  await f.receive({ command: 'send', text: 'depois' });
+  assert.equal(agent.calls.length, 1, 'ocupado: o clique não vale e a mensagem espera na fila');
+  agent.options.emit({ type: 'message', id: 'r', text: 'ok' });
+  assert.equal(f.items().at(-1).model, 'Big');
+  agent.options.emit({ type: 'done' });
+  await new Promise(setImmediate);
+  assert.equal(agent.calls[1][1], 'depois');
+  agent.options.emit({ type: 'done' });
+  await f.receive({ command: 'provider', key: 'codex' });
+  assert.equal(f.last().band, undefined);
+});
+
+test('no Codex o botão da barra vira mensagem; a troca de nível vai sozinha, sem gastar os anexos', async () => {
+  const f = controller({ saved: { provider: 'codex' } });
+  await f.receive({ command: 'ready' });
+  await f.receive({ command: 'attach' });
+  f.created[0].press = async (_plugin, handle) => ['$ponytail:ponytail full', undefined][handle];
+  await f.receive({ command: 'press', id: 'ponytail', key: '1' });
+  assert.equal(f.created[0].calls.length, 0, 'Details não começa um turno');
+  await f.receive({ command: 'press', id: 'ponytail', key: '0' });
+  assert.deepEqual(JSON.parse(JSON.stringify(f.created[0].calls.map((call) => call.slice(0, 2)))), [['send', '$ponytail:ponytail full']]);
+  assert.equal(f.items()[0].text, '$ponytail:ponytail full');
+  assert.deepEqual([f.last().busy, f.last().files], [true, ['a.txt']]);
 });
 
 test('só a resposta explícita da CLI pede login', () => {
@@ -277,7 +380,8 @@ test('uma conversa do histórico passa ao outro agente na mesma aba; falha ao le
   await f.receive({ command: 'provider', key: 'codex' });
   await f.receive({ command: 'send', text: 'continue' });
   const [, , , context] = f.created.at(-1).calls[0];
-  assert.ok(context.length < 61_000 && context.endsWith('Claude Code: fim'), 'só o fim de uma conversa longa');
+  assert.ok(context.length < 61_000 && context.endsWith('Claude Code: fim'), 'limita a conversa longa');
+  assert.match(context, /User: x+\s+\[… middle of conversation omitted …\]/);
   await f.receive({ command: 'history' });
   assert.equal(f.last().tabs.length, 2, 'a sessão do Claude continua nesta aba');
   const failed = controller({ failStart: true });
@@ -394,6 +498,58 @@ test('o histórico abre a conversa em outra aba, com o que já foi dito, e não 
   assert.deepEqual([f.created[2].options.resume, f.items().length], ['x1', before + 1], 'retomar depois de uma queda não repete a conversa');
 });
 
+test('recarregar a janela reabre as abas com conversa; cada uma só abre o agente ao ser vista', async () => {
+  const f = controller(), done = (index) => f.created[index].options.emit({ type: 'done' });
+  await f.receive({ command: 'ready' });
+  await f.receive({ command: 'mode', key: 'plan' });
+  await f.receive({ command: 'send', text: 'primeira' });
+  done(0);
+  await f.receive({ command: 'provider', key: 'codex' });
+  assert.equal(f.state.tabs.tabs[0].provider, 'claude', 'o Codex assumiu, mas ainda não ouviu nada');
+  await f.receive({ command: 'send', text: 'continue' });
+  done(1);
+  await f.receive({ command: 'new' });
+  await f.receive({ command: 'new' });
+  await f.receive({ command: 'mode', key: 'auto' });
+  await f.receive({ command: 'send', text: 'terceira' });
+  await f.receive({ command: 'provider', key: 'claude', tab: '1' });
+  f.chat.dispose();
+  assert.deepEqual([f.state.tabs.active, f.state.tabs.tabs.map((tab) => [tab.id, tab.provider, tab.name])], ['3', [['1', 'codex', 'primeira'], ['3', 'codex', 'terceira']]], 'a aba vazia fica de fora');
+
+  const g = controller({ tabs: f.state.tabs, saved: f.state.saved });
+  g.state.history = [{ type: 'user', text: 'anterior' }];
+  await g.receive({ command: 'ready' });
+  assert.deepEqual([g.last().tab, g.last().tabs.map((tab) => tab.title), g.created.map((agent) => agent.options.resume)], ['3', ['primeira', 'terceira'], ['s3']]);
+  await g.receive({ command: 'selectTab', key: '1' });
+  assert.deepEqual([g.created[1].options.resume, g.items().map((item) => item.text)], ['s1', ['anterior']]);
+  await g.receive({ command: 'provider', key: 'claude' });
+  assert.deepEqual([g.created[2].options.resume, g.last().choice.mode], ['s0', 'plan'], 'o outro agente retoma a sessão e o modo dele');
+  await g.receive({ command: 'new' });
+  assert.equal(g.last().tab, '4', 'uma aba nova não herda o rascunho de outra');
+
+  const other = controller({ tabs: f.state.tabs, folder: '/outra' });
+  await other.receive({ command: 'ready' });
+  assert.deepEqual(other.last().tabs.map((tab) => tab.title), [''], 'a sessão é da pasta em que nasceu');
+});
+
+test('um arquivo citado abre na linha, só dentro da pasta do projeto', async (t) => {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'launcher-chat-'))), folder = path.join(dir, 'p');
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(folder, 'src'), { recursive: true });
+  for (const file of ['p/src/a b.ts', 'p/src/a.ts', 'fora.ts']) { fs.writeFileSync(path.join(dir, file), ''); }
+  const open = async (f, key) => { f.contexts.length = 0; f.state.warnings.length = 0; await f.receive({ command: 'openLink', key }); const call = f.contexts.find(([name]) => name === 'vscode.open'); return call && [path.relative(dir, call[1].fsPath).replaceAll('\\', '/'), call[2]?.selection.start.line]; };
+  const f = controller({ folder });
+  assert.deepEqual(await open(f, 'src/a.ts'), ['p/src/a.ts', undefined]);
+  for (const link of ['src/a.ts#L42', 'src/a.ts#L42-L51', 'src/a.ts#L42C3', 'src/a.ts:42', 'src/a.ts:42:7', 'src/a.ts:42-51', path.join(folder, 'src/a.ts') + ':42']) { assert.deepEqual(await open(f, link), ['p/src/a.ts', 41], link); }
+  assert.deepEqual(await open(f, 'src/a%20b.ts#L1'), ['p/src/a b.ts', 0]);
+  for (const link of ['../fora.ts', path.join(dir, 'fora.ts'), 'src', 'nada.ts:3', '%E0%A4%A']) { assert.equal(await open(f, link), undefined, link); assert.equal(f.state.warnings.length, 1, link); }
+  if (skip) { return; }
+  fs.symlinkSync(path.join(dir, 'fora.ts'), path.join(folder, 'atalho.ts'));
+  assert.equal(await open(f, 'atalho.ts'), undefined, 'um link simbólico não leva para fora');
+  fs.symlinkSync(folder, path.join(dir, 'alias'));
+  assert.deepEqual(await open(controller({ folder: path.join(dir, 'alias') }), path.join(folder, 'src/a.ts')), ['alias/src/a.ts', undefined], 'o agente vê o caminho real; o editor, o da janela');
+});
+
 test('retomar mostra só o que foi dito na conversa, sem o contexto que os agentes juntam', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'launcher-chat-')), previous = process.env.CLAUDE_CONFIG_DIR;
   process.env.CLAUDE_CONFIG_DIR = dir;
@@ -402,7 +558,7 @@ test('retomar mostra só o que foi dito na conversa, sem o contexto que os agent
   const user = (content, extra) => ({ type: 'user', message: { content }, ...extra }), text = (value) => ({ type: 'text', text: value });
   fs.mkdirSync(sessionsDir(dir), { recursive: true });
   fs.writeFileSync(path.join(sessionsDir(dir), 's.jsonl'), [
-    user([text('<ide_opened_file>x</ide_opened_file>'), text('oi <b>você</b>')]), user('interno', { isMeta: true }), user('subagente', { isSidechain: true }),
+    user('<command-name>/clear</command-name>'), user([text('[Request interrupted by user]')]), user([text('<ide_opened_file>x</ide_opened_file>'), text('oi <b>você</b>')]), user('interno', { isMeta: true }), user('subagente', { isSidechain: true }),
     user('<command-message>review</command-message>\n<command-name>/review</command-name>\n<command-args>12</command-args>'),
     { type: 'assistant', message: { id: 'm', content: [text('olá'), { type: 'tool_use', id: 't', name: 'Bash', input: { command: 'ls' } }] } },
     user([{ type: 'tool_result', tool_use_id: 't', content: 'a.txt' }]),
@@ -413,16 +569,16 @@ test('retomar mostra só o que foi dito na conversa, sem o contexto que os agent
   assert.deepEqual(await replay(agents.ClaudeAgent, {}, 'não-existe'), []);
   // O contexto passado de um agente ao outro também não aparece.
   const sent = [];
-  await agents.ClaudeAgent.prototype.send.call({ applied: { mode: 'manual' }, write: (line) => sent.push(line) }, { text: 'oi', files: [], context: 'do Codex' }, { mode: 'manual' });
-  await agents.CodexAgent.prototype.send.call({ thread: 'T', call: async (_method, params) => { sent.push(params); return {}; } }, { text: 'oi', files: [], context: 'do Claude' }, { mode: 'manual' });
+  await agents.ClaudeAgent.prototype.send.call({ apply: async () => {}, write: (line) => sent.push(line) }, { text: 'oi', files: [], context: 'do Codex' }, { mode: 'manual' });
+  await agents.CodexAgent.prototype.send.call({ thread: 'T', noteLevel() {}, call: async (_method, params) => { sent.push(params); return {}; } }, { text: 'oi', files: [], context: 'do Claude' }, { mode: 'manual' });
   assert.match(sent[0].message.content[0].text, /do Codex/);
   assert.match(sent[1].input[0].text, /do Claude/);
   fs.writeFileSync(path.join(sessionsDir(dir), 'h.jsonl'), JSON.stringify(sent[0]));
   assert.deepEqual(await replay(agents.ClaudeAgent, {}, 'h'), [['user', 'oi']]);
-  assert.deepEqual(await replay(agents.CodexAgent, { thread: 'T', call: async () => ({ thread: { turns: [{ items: [{ type: 'userMessage', id: 'u', content: sent[1].input }] }] } }) }), [['user', 'oi']]);
+  assert.deepEqual(await replay(agents.CodexAgent, { usage: {}, thread: 'T', call: async () => ({ thread: { turns: [{ items: [{ type: 'userMessage', id: 'u', content: sent[1].input }] }] } }) }), [['user', 'oi']]);
   const turns = [{ items: [{ type: 'userMessage', id: 'u', content: [text('# Context from my IDE setup:\n\n## My request for Codex:\noi')] }, { type: 'agentMessage', id: 'a', text: 'olá' },
     { type: 'commandExecution', id: 'c', command: 'ls', aggregatedOutput: 'a.txt', status: 'completed' }, { type: 'webSearch', id: 'w', query: 'q' }] }];
-  assert.deepEqual(await replay(agents.CodexAgent, { thread: 'T', edits: new Map(), call: async () => ({ thread: { turns } }) }),
+  assert.deepEqual(await replay(agents.CodexAgent, { usage: {}, thread: 'T', edits: new Map(), call: async () => ({ thread: { turns } }) }),
     [['user', 'oi'], ['message', 'olá'], ['tool', 'ls'], ['toolDone', 'a.txt'], ['tool', 'q'], ['toolDone', '']]);
 });
 
@@ -459,7 +615,7 @@ test('permissão respondida uma vez; queda do processo encerra pendências e ret
   await f.receive({ command: 'answer', id: '1', key: 'sim' });
   await f.receive({ command: 'answer', id: '1', key: 'deny' });
   await f.receive({ command: 'answer', id: '1', key: 'allow' });
-  assert.deepEqual(agent.calls.slice(1).map((call) => [...call]), [['answer', '1', 'deny']]);
+  assert.deepEqual(agent.calls.slice(1).map((call) => call.slice(0, 3).join()), ['answer,1,deny']);
   emit({ type: 'ask', id: '2', name: 'Edit', detail: '', reason: '', canRemember: false });
   emit({ type: 'exit', error: 'caiu' });
   assert.deepEqual(f.items().slice(1).map((item) => item.status ?? item.answer ?? item.text), ['stopped', 'deny', 'closed', 'caiu']);
@@ -496,4 +652,252 @@ test('a view só aceita os comandos dela', () => {
   assert.equal(validateMessage({ command: 'paste', key: 'a', data: new Uint8Array(20 * 1024 * 1024 + 1) }, 'chat'), undefined);
   assert.equal(validateMessage({ command: 'paste', key: 'a', data: 'texto' }, 'chat'), undefined);
   assert.equal(validateMessage({ command: 'paste', data: new Uint8Array(1) }, 'chat'), undefined);
+  assert.equal(validateMessage({ command: 'openLink' }, 'chat'), undefined);
+});
+
+test('parar durante a partida guarda o pedido e não envia quando a CLI fica pronta', async () => {
+  const f = controller();
+  const starting = f.receive({ command: 'send', text: 'antes da partida', id: '1' });
+  assert.ok(f.posted.some((event) => event.type === 'accepted' && event.id === '1'));
+  await f.receive({ command: 'stop' });
+  await starting;
+  assert.deepEqual(f.created[0].calls, []);
+  assert.equal(f.last().busy, false);
+  assert.equal(f.last().queue[0].paused, true);
+  await f.receive({ command: 'queueToggle', id: f.last().queue[0].id });
+  assert.equal(f.created[0].calls[0][1], 'antes da partida');
+});
+
+test('recupera a fila e o turno interrompido em pausa, sem guardar caminhos ou reenviar anexos', async () => {
+  const f = controller();
+  await f.receive({ command: 'ready' });
+  await f.receive({ command: 'send', text: 'primeiro' });
+  await f.receive({ command: 'paste', key: 'exemplo.txt', data: new Uint8Array([42]) });
+  const [file] = f.chat.active.files;
+  const long = 'texto'.repeat(300);
+  await f.receive({ command: 'send', text: long });
+  await f.receive({ command: 'send', text: 'fim' });
+  assert.equal(JSON.stringify(f.state.tabs).includes(path.dirname(file)), false);
+  f.chat.dispose();
+  const g = controller({ tabs: f.state.tabs });
+  await g.receive({ command: 'ready' });
+  const [first, second, third] = g.last().queue;
+  assert.ok(first.paused && first.interrupted && second.paused && third.paused);
+  assert.equal(second.reattach, true);
+  await g.receive({ command: 'queueToggle', id: second.id });
+  assert.equal(g.created[0].calls.length, 0);
+  await g.receive({ command: 'queueEdit', id: second.id });
+  assert.equal(g.posted.at(-1).text, long);
+  await g.receive({ command: 'queueTake', id: second.id });
+  assert.match(g.state.warnings.at(-1), /exemplo.txt/);
+  assert.deepEqual(g.last().queue.map((item) => item.text), ['primeiro', 'fim']);
+  await g.receive({ command: 'queueToggle', id: third.id });
+  assert.equal(g.created[0].calls[0][1], 'fim');
+  g.created[0].options.emit({ type: 'done' });
+  assert.deepEqual(g.state.tabs.tabs[0].pending.map((item) => item.text), ['primeiro']);
+});
+
+test('um pedido sem sessão sobrevive à falha de início e uma falha de envio permite tentar de novo', async () => {
+  const f = controller({ failStart: true });
+  await f.receive({ command: 'send', text: 'oi' });
+  const g = controller({ tabs: f.state.tabs });
+  await g.receive({ command: 'ready' });
+  const agent = g.created[0], send = agent.send;
+  agent.send = async () => { throw new Error('falhou'); };
+  await g.receive({ command: 'queueToggle', id: g.last().queue[0].id });
+  assert.ok(g.last().queue[0].paused);
+  assert.equal(g.items().at(-1).text, 'falhou');
+  agent.send = send;
+  await g.receive({ command: 'queueToggle', id: g.last().queue[0].id });
+  assert.equal(agent.calls[0][1], 'oi');
+});
+
+test('descarta temporários removidos e mantém o anexo da mensagem em edição', async (t) => {
+  const f = controller();
+  t.after(() => f.chat.dispose());
+  const paste = async () => {
+    await f.receive({ command: 'paste', key: 'a.txt', data: new Uint8Array([1]) });
+    return f.chat.active.files[0];
+  };
+  const detached = await paste();
+  await f.receive({ command: 'detach', key: '0' });
+  assert.ok(!fs.existsSync(detached));
+  await f.receive({ command: 'send', text: 'oi' });
+  const canceled = await paste();
+  await f.receive({ command: 'send', text: 'cancelar' });
+  const edited = await paste();
+  await f.receive({ command: 'send', text: 'editar' });
+  const [a, b] = f.last().queue;
+  await f.receive({ command: 'queueCancel', id: a.id });
+  assert.ok(!fs.existsSync(canceled));
+  await f.receive({ command: 'queueEdit', id: b.id });
+  await f.receive({ command: 'queueTake', id: b.id });
+  assert.ok(fs.existsSync(edited));
+  assert.equal(f.chat.active.files[0], edited);
+});
+
+test('cada conversa conserva sua pasta, inclusive ao restaurar e reordenar o workspace', async () => {
+  const folders = ['/p', '/segundo'].map((fsPath) => ({ uri: { scheme: 'file', fsPath } }));
+  const f = controller({ folders });
+  f.state.pick = (options) => options[1];
+  await f.receive({ command: 'ready' });
+  await f.receive({ command: 'send', text: 'A' });
+  await f.receive({ command: 'folder' });
+  f.chat.openFile = '/p/secreto.ts';
+  await f.receive({ command: 'send', text: 'B' });
+  assert.equal(f.last().openFile, undefined);
+  assert.deepEqual(f.created.map((agent) => agent.options.cwd), ['/p', '/segundo']);
+  const g = controller({ tabs: f.state.tabs, folders: [...folders].reverse() });
+  await g.receive({ command: 'ready' });
+  await g.receive({ command: 'selectTab', key: '1' });
+  assert.deepEqual(g.created.map((agent) => [agent.options.cwd, agent.options.resume]), [['/segundo', 's1'], ['/p', 's0']]);
+  g.state.folders = folders.slice(1);
+  g.state.changed();
+  assert.ok(g.created[1].disposed);
+  assert.equal(g.last().hasFolder, false);
+  await g.receive({ command: 'new' });
+  assert.equal(g.created.at(-1).options.cwd, '/segundo');
+});
+
+test('contexto com @ oferece a seleção e os erros da pasta da aba, sem enviar automaticamente', async () => {
+  const f = controller();
+  await f.receive({ command: 'ready' });
+  const uri = { scheme: 'file', fsPath: '/p/a.js' }, range = { start: { line: 2 }, isEmpty: false };
+  f.state.editor = { document: { uri, getText: () => 'linha' }, selection: range };
+  f.chat.openFile = uri.fsPath;
+  f.state.diagnostics = [[uri, [{ range, message: 'erro', severity: 0 }]], [{ ...uri, fsPath: '/outro/x' }, [{ range, message: 'fora', severity: 0 }]]];
+  for (const [label, expected] of [['@selection', 'a.js:3\nlinha'], ['@problems', 'a.js:3 erro'], ['a.js', null]]) {
+    f.state.pick = (options) => options.find((item) => item.label === label);
+    await f.receive({ command: 'mention' });
+    if (expected) { assert.equal(f.posted.at(-1).text, expected); }
+  }
+  assert.deepEqual(f.last().files, ['a.js']);
+  assert.deepEqual(f.created[0].calls, []);
+  f.state.title = 'Minha conversa';
+  await f.receive({ command: 'rename' });
+  assert.equal(f.state.tabs.tabs[0].name, f.state.title);
+});
+
+/** Um agente que faz `requests` ao receber a mensagem e só termina o turno quando todos tiverem resposta. */
+function asking(requests, claude) {
+  return HEADER + `
+const requests = ${JSON.stringify(requests)};
+let left = requests.length;
+function receive(m) {
+  if (${claude} ? m.type === 'control_request' : m.method) out(${claude} ? { type: 'control_response', response: { subtype: 'success', request_id: m.request_id, response: {} } } : { id: m.id, result: { thread: { id: 'T' }, turn: { id: 'U' } } });
+  if (${claude} ? m.type === 'user' : m.method === 'turn/start') requests.forEach((request, id) => out(${claude} ? { type: 'control_request', request_id: String(id), request } : { id, ...request }));
+  if ((${claude} ? m.type === 'control_response' : !m.method) && !--left) {
+    if (${claude}) for (const line of [{ type: 'conversation_reset' }, { type: 'system', subtype: 'init', session_id: 's-2' }, { type: 'result', result: '' }]) out(line);
+    else out({ method: 'turn/completed', params: { threadId: 'T', turn: {} } });
+  }
+}`;
+}
+
+test('Claude: perguntas, formulários e endereços voltam no formato que ele espera, e o /clear troca a sessão', { skip }, async (t) => {
+  const form = { type: 'object', required: ['nome'], properties: { idade: { type: 'integer', default: 3 }, nome: { type: 'string', title: 'Nome', description: 'Como chamar' }, avisar: { type: 'boolean' },
+    cor: { type: 'string', oneOf: [{ const: 'v', title: 'Verde' }] }, tags: { type: 'array', items: { type: 'string', enum: ['x', 'z'] } }, vazio: { type: 'string' } } };
+  const f = fake(t, asking([
+    { subtype: 'can_use_tool', tool_name: 'AskUserQuestion', input: { questions: [{ question: 'Qual cor?', options: [{ label: 'Azul', description: 'fria' }] }, { question: 'Quais?', options: [{ label: 'Um' }, { label: 'Dois' }], multiSelect: true }] } },
+    { subtype: 'elicitation', mcp_server_name: 'loja', message: 'Dados', requested_schema: form, property_order: ['nome', 'idade'] },
+    { subtype: 'elicitation', mcp_server_name: 'loja', message: 'Entre', mode: 'url', url: 'https://exemplo.com/a?volta=b%26c' },
+    { subtype: 'elicitation', mcp_server_name: 'loja', message: 'Entre', mode: 'url', url: 'file:///etc/passwd' },
+    { subtype: 'novidade' }], true), agents.ClaudeAgent);
+  await f.agent.start();
+  await f.agent.send({ text: 'oi', files: [] }, { mode: 'manual' });
+  await f.until('refused');
+  const [question, data, link] = f.events.filter((event) => event.type === 'ask');
+  assert.deepEqual(question.fields.map((field) => [field.title, field.options.map((option) => option.label), field.multiple, field.other]), [['Qual cor?', ['Azul'], false, true], ['Quais?', ['Um', 'Dois'], true, true]]);
+  assert.deepEqual(data.fields.map((field) => [field.id, field.required, field.number, field.value, field.options.map((option) => option.label)]), [['nome', true, false, [], []], ['idade', false, true, ['3'], []],
+    ['avisar', false, false, [], ['Sim', 'Não']], ['cor', false, false, [], ['Verde']], ['tags', false, false, [], ['x', 'z']], ['vazio', false, false, [], []]]);
+  assert.deepEqual([link.link, link.detail], [true, 'https://exemplo.com/a?volta=b%26c']);
+  f.agent.answer('0', 'allow', { 0: ['roxo'], 1: ['Um', 'Dois'] });
+  f.agent.answer('1', 'allow', { nome: ['Ana'], idade: ['4'], avisar: ['false'], cor: ['v'], tags: ['x', 'z'], vazio: [] });
+  f.agent.answer('2', 'deny');
+  await f.until('done');
+  const replies = f.sent().filter((line) => line.type === 'control_response').map((line) => line.response);
+  const reply = (id) => replies.find((item) => item.request_id === id);
+  assert.deepEqual(reply('0').response.updatedInput.answers, { 'Qual cor?': 'roxo', 'Quais?': 'Um, Dois' });
+  assert.deepEqual(reply('1').response, { action: 'accept', content: { nome: 'Ana', idade: 4, avisar: false, cor: 'v', tags: ['x', 'z'] } });
+  assert.deepEqual(reply('2').response, { action: 'decline' });
+  assert.deepEqual(['3', '4'].map((id) => reply(id).subtype), ['error', 'error'], 'só abre páginas da web');
+  assert.deepEqual(f.events.filter((event) => event.type === 'refused').map((event) => event.request), ['elicitation', 'novidade']);
+  assert.ok(f.events.some((event) => event.type === 'reset'));
+  assert.equal(f.agent.sessionId, 's-2');
+});
+
+test('Codex: ferramenta de servidor MCP, pergunta e acesso extra esperam a pessoa', { skip }, async (t) => {
+  const tool = { method: 'mcpServer/elicitation/request', params: { serverName: 'loja', mode: 'form', message: 'Allow?', requestedSchema: { type: 'object', properties: {} }, _meta: { codex_approval_kind: 'mcp_tool_call', tool_name: 'apagar', tool_params: { alvo: 'x' }, persist: ['session', 'always'] } } };
+  const f = fake(t, asking([tool, tool,
+    { method: 'item/tool/requestUserInput', params: { questions: [{ id: 'senha', question: 'Senha?', isSecret: true, options: null }] } },
+    { method: 'item/permissions/requestApproval', params: { reason: 'instalar', permissions: { network: { enabled: true }, fileSystem: null } } },
+    { ...tool, params: { ...tool.params, _meta: { codex_approval_kind: 'outra' } } }]), agents.CodexAgent);
+  await f.agent.start();
+  await f.agent.send({ text: 'oi', files: [] }, { mode: 'manual' });
+  await f.until('refused');
+  const asks = f.events.filter((event) => event.type === 'ask');
+  assert.deepEqual(asks.map((ask) => [ask.name, ask.canRemember, ask.fields?.length]), [['loja.apagar', true, undefined], ['loja.apagar', true, undefined], ['Codex', false, 1], ['acesso extra', true, undefined]]);
+  assert.match(asks[0].detail, /"alvo": "x"/);
+  assert.equal(asks[2].fields[0].secret, true);
+  f.agent.answer('0', 'always');
+  f.agent.answer('1', 'deny');
+  f.agent.answer('2', 'allow', { senha: ['123'] });
+  f.agent.answer('3', 'always');
+  await f.until('done');
+  const result = (id) => f.sent().find((line) => line.id === id && !line.method).result;
+  assert.deepEqual(result(0), { content: {}, _meta: { persist: 'session' }, action: 'accept' });
+  assert.deepEqual(result(1), { content: null, _meta: null, action: 'decline' });
+  assert.deepEqual(result(2), { answers: { senha: { answers: ['123'] } } });
+  assert.deepEqual(result(3), { permissions: { network: { enabled: true } }, scope: 'session' });
+});
+
+test('a resposta do formulário chega ao agente sem deixar a senha na tela; o endereço abre como veio', async () => {
+  const f = controller(), plain = (value) => JSON.parse(JSON.stringify(value));
+  await f.receive({ command: 'ready' });
+  await f.receive({ command: 'send', text: 'oi' });
+  const [agent] = f.created, { emit } = agent.options, link = 'https://exemplo.com/a?volta=b%26c';
+  emit({ type: 'ask', id: '1', name: 'loja', detail: '', reason: '', canRemember: false, fields: [{ id: 'cor', title: 'Cor', options: [] }, { id: 'senha', title: 'Senha', options: [], secret: true }] });
+  emit({ type: 'ask', id: '2', name: 'loja', detail: link, reason: '', canRemember: false, link: true });
+  emit({ type: 'refused', request: 'novidade' });
+  await f.receive({ command: 'answer', id: '1', key: 'allow', text: JSON.stringify({ cor: ['azul', 3], senha: ['123'], outro: ['x'] }) });
+  assert.deepEqual(plain(agent.calls.at(-1)), ['answer', '1', 'allow', { cor: ['azul'], senha: ['123'] }]);
+  assert.deepEqual(plain(f.items()[1].answers), { cor: ['azul'], senha: ['••••••'] });
+  assert.equal(JSON.stringify([f.posted, f.state.tabs]).includes('123'), false);
+  await f.receive({ command: 'answer', id: '2', key: 'allow' });
+  assert.equal(f.state.opened, link);
+  assert.match(f.items().at(-1).text, /novidade/);
+  emit({ type: 'done' });
+  await f.receive({ command: 'provider', key: 'codex' });
+  await f.receive({ command: 'send', text: 'e agora?' });
+  assert.match(f.created[1].calls[0][3], /Cor User answered: azul/, 'quem assume a aba sabe o que foi respondido');
+});
+
+test('o /clear esvazia a aba e as sessões dos dois agentes, mas não a fila', async () => {
+  const f = controller();
+  await f.receive({ command: 'ready' });
+  await f.receive({ command: 'send', text: 'oi' });
+  f.created[0].options.emit({ type: 'done' });
+  await f.receive({ command: 'send', text: '/clear' });
+  await f.receive({ command: 'send', text: 'depois' });
+  f.created[0].sessionId = undefined;
+  f.created[0].options.emit({ type: 'reset' });
+  assert.deepEqual([f.items().length, f.last().tabs[0].title, f.last().queue.length], [0, '', 1]);
+  f.created[0].sessionId = 'nova';
+  f.created[0].options.emit({ type: 'done' });
+  await new Promise(setImmediate);
+  assert.deepEqual([f.items()[0].text, f.state.tabs.tabs[0].sessions.claude], ['depois', 'nova']);
+});
+
+test('uma aba cuja conversa foi apagada avisa, segue como nova e entrega o que estava na fila', async () => {
+  const f = controller();
+  await f.receive({ command: 'ready' });
+  await f.receive({ command: 'send', text: 'antiga' });
+  const g = controller({ tabs: f.state.tabs });
+  g.state.gone = 'No conversation found with session ID: s0';
+  await g.receive({ command: 'ready' });
+  assert.deepEqual(g.created.map((agent) => agent.options.resume), ['s0', undefined]);
+  assert.match(g.items()[0].text, /"antiga" não está mais/);
+  await g.receive({ command: 'queueToggle', id: g.last().queue[0].id });
+  assert.equal(g.created[1].calls[0][1], 'antiga');
+  assert.equal(g.state.tabs.tabs[0].sessions.claude, 's1');
+  for (const [text, gone] of [['no rollout found for thread id 0', true], ['not logged in', false], ['spawn ENOENT', false]]) { assert.equal(agents.saysGone(text), gone, text); }
 });

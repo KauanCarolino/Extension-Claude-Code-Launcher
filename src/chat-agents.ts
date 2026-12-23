@@ -5,6 +5,7 @@
  */
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import { isFile } from './catalog';
 import { t } from './i18n';
@@ -22,16 +23,39 @@ export interface ChatModel { id: string; /** Nome real para a etiqueta da respos
 export interface ChatCommand { text: string; description: string }
 export interface ChatChoice { model?: string; effort?: string; mode: ChatMode }
 export interface ChatStart { models: ChatModel[]; commands: ChatCommand[]; choice: ChatChoice }
-/** `user` só chega antes de `start` terminar, ao retomar: é o que a pessoa já tinha escrito na conversa. */
+/** A barra acima da caixa: a árvore de `Box`, `Text` e `Button` do protocolo do Claude Code. No Codex, que não tem uma, o `CodexAgent` a monta. */
+export interface ChatBand { plugins: string[]; tree: unknown }
+/** Uma pergunta do agente ou um campo do formulário de um servidor MCP. Sem opções, a resposta é digitada. */
+export interface ChatField {
+	id: string; title: string; description?: string;
+	options: { value: string; label: string; description?: string; preview?: string }[];
+	/** Aceita também uma resposta digitada, fora das opções. */
+	other?: boolean;
+	multiple?: boolean; number?: boolean; secret?: boolean; required?: boolean;
+	/** O que já vem preenchido. */
+	value?: string[];
+}
+/** O que a pessoa escolheu ou digitou em cada campo; em branco, a lista é vazia. */
+export type ChatAnswers = Record<string, string[]>;
+/** `user`: antes de `start` terminar, ao retomar, é o que a pessoa já tinha escrito; depois, o comando que o botão de um plugin enviou, que começa um turno. */
 export type ChatEvent =
 	| { type: 'user'; text: string }
 	| { type: 'delta'; id: string; text: string }
 	| { type: 'message'; id: string; text: string }
 	| { type: 'tool'; id: string; name: string; summary: string; detail: string }
 	| { type: 'toolDone'; id: string; failed: boolean; output: string }
-	| { type: 'ask'; id: string; name: string; detail: string; reason: string; canRemember: boolean }
+	/** Uma permissão. Com `fields`, um formulário a responder; com `link`, `detail` é um endereço a abrir no navegador. */
+	| { type: 'ask'; id: string; name: string; detail: string; reason: string; canRemember: boolean; fields?: ChatField[]; link?: boolean }
 	| { type: 'askClosed'; id: string }
+	/** Um pedido que a view não sabe mostrar, já recusado. */
+	| { type: 'refused'; request: string }
+	/** O `/clear` do Claude Code: daqui em diante é outra conversa. */
+	| { type: 'reset' }
 	| { type: 'mode'; mode: ChatMode }
+	| { type: 'band'; band?: ChatBand }
+	| { type: 'notice'; text: string }
+	| { type: 'copy'; text: string }
+	| { type: 'open'; file: string }
 	| { type: 'done'; error?: string }
 	| { type: 'exit'; error: string };
 
@@ -41,7 +65,9 @@ export interface ChatAgent {
 	start(): Promise<ChatStart>;
 	/** `context`: o que o outro agente fez na conversa enquanto este estava fora. */
 	send(message: { text: string; files: readonly string[]; openFile?: string; context?: string }, choice: ChatChoice): Promise<void>;
-	answer(id: string, decision: Decision): void;
+	answer(id: string, decision: Decision, answers?: ChatAnswers): void;
+	/** Clique num botão da barra. Devolve a mensagem a enviar quando não é o próprio agente que começa o turno. */
+	press(plugin: string, handle: number, choice: ChatChoice): Promise<string | undefined>;
 	interrupt(): void;
 	dispose(): void;
 }
@@ -80,6 +106,9 @@ export function saysSignedOut(provider: ProviderId, output: string): boolean {
 	if (provider === 'codex') { return /^not logged in/im.test(output); }
 	try { return object(JSON.parse(output)).loggedIn === false; } catch { return false; }
 }
+
+/** A conversa a retomar foi apagada; o Claude Code apaga as antigas sozinho. Também aqui só a resposta explícita da CLI conta. */
+export function saysGone(error: string): boolean { return /no conversation found with session id|no rollout found for thread id/i.test(error); }
 
 /** Pergunta à própria CLI, sem chamar modelo. */
 export function signedOut(provider: ProviderId, bin: string): Promise<boolean> {
@@ -157,6 +186,46 @@ abstract class JsonLinesAgent {
 	}
 }
 
+// ---- Perguntas e formulários ---------------------------------------------------------
+
+type Ask = Omit<Extract<ChatEvent, { type: 'ask' }>, 'type' | 'id'>;
+
+/** As opções das perguntas dos dois agentes: a resposta é o próprio rótulo. */
+const choices = (options: unknown): ChatField['options'] => list(options).map((option) => ({ value: str(option.label), label: str(option.label), description: str(option.description), preview: str(option.preview) }));
+
+/** O formulário raso de um servidor MCP. shortcut: sem os limites de tamanho, faixa e formato, que o servidor confere ao receber; levá-los à página se um deles recusar respostas. */
+function formFields(schema: Json, order: readonly string[]): ChatField[] {
+	const properties = object(schema.properties), required = strings(schema.required);
+	return [...new Set([...order, ...Object.keys(properties)])].map((id) => {
+		const field = object(properties[id]), multiple = field.type === 'array', source = multiple ? object(field.items) : field;
+		const titled = list(source.oneOf ?? source.anyOf), names = strings(source.enumNames);
+		const options = field.type === 'boolean' ? [{ value: 'true', label: t('Sim') }, { value: 'false', label: t('Não') }]
+			: titled.length ? titled.map((option) => ({ value: str(option.const), label: str(option.title) || str(option.const) }))
+				: strings(source.enum).map((value, index) => ({ value, label: names[index] || value }));
+		return { id, title: str(field.title) || id, description: str(field.description), options, multiple, number: field.type === 'number' || field.type === 'integer',
+			required: required.includes(id), value: [field.default ?? []].flat().map(String) };
+	});
+}
+
+/** O que um servidor MCP pede à pessoa. `undefined` para o que a view não sabe mostrar. */
+function mcpAsk(name: string, { mode = 'form', message, url }: Json, schema: Json, order: readonly string[] = []): Ask | undefined {
+	const ask = { name, reason: str(message), canRemember: false };
+	if (mode === 'form') { return { ...ask, detail: '', fields: formFields(schema, order) }; }
+	// Mostra o endereço que será aberto, por inteiro e com o domínio real: quem o escolheu foi o servidor.
+	const link = mode === 'url' && URL.canParse(str(url)) ? new URL(str(url)) : undefined;
+	return link && /^https?:$/.test(link.protocol) ? { ...ask, detail: link.href, link: true } : undefined;
+}
+
+/** A resposta a um servidor MCP, nos tipos que o formulário pede. O que ficou em branco não vai. */
+function mcpReply(mode: unknown, schema: Json, decision: Decision, answers: ChatAnswers): Json {
+	if (decision === 'deny') { return { action: 'decline' }; }
+	if (mode === 'url') { return { action: 'accept' }; }
+	return { action: 'accept', content: Object.fromEntries(Object.entries(answers).filter(([, value]) => value.length).map(([id, value]) => {
+		const { type } = object(object(schema.properties)[id]);
+		return [id, type === 'array' ? value : type === 'boolean' ? value[0] === 'true' : type === 'number' || type === 'integer' ? Number(value[0]) : value[0]];
+	})) };
+}
+
 // ---- Claude Code ---------------------------------------------------------------------
 
 const IMAGE_TYPES: Record<string, string> = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp' };
@@ -186,6 +255,12 @@ function typedText(content: unknown): string {
 	}).filter(Boolean).join('\n\n');
 }
 
+const SURFACE = { surface: 'vscode', client_id: 'launcher' };
+// shortcut: largura fixa, em colunas de texto; medir a view se um plugin desenhar conforme ela.
+const VIEWPORT = { columns: 60, rows: 10, isFullscreen: false };
+const BAND = { ...SURFACE, component: 'AbovePrompt', instance_id: 'above-prompt', viewport: VIEWPORT,
+	props: { hasSurvey: false, isCollapsed: false, isFocused: false, isWorking: false, maxRows: VIEWPORT.rows, bodyColumns: VIEWPORT.columns, scroll: { offset: 0, bodyRows: VIEWPORT.rows }, view: {} } };
+
 export class ClaudeAgent extends JsonLinesAgent implements ChatAgent {
 	sessionId: string | undefined;
 	private applied: { model?: string; effort?: string; mode?: string } = {};
@@ -197,9 +272,8 @@ export class ClaudeAgent extends JsonLinesAgent implements ChatAgent {
 	private stopping = false;
 
 	constructor(options: AgentOptions) {
-		// shortcut: sem o formulário de perguntas do Claude, que passa a perguntar em texto; desenhar um se fizer falta.
-		super(options, ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
-			'--permission-prompt-tool', 'stdio', '--disallowedTools', 'AskUserQuestion', ...(options.resume ? ['--resume', options.resume] : [])]);
+		super(options, ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--replay-user-messages',
+			'--permission-prompt-tool', 'stdio', ...(options.resume ? ['--resume', options.resume] : [])]);
 		this.sessionId = options.resume;
 	}
 
@@ -217,6 +291,8 @@ export class ClaudeAgent extends JsonLinesAgent implements ChatAgent {
 		const mode = str(info.current_permission_mode);
 		if (this.sessionId) { await this.replay(this.sessionId); }
 		this.applied = { model: current?.id, effort: str(settings.effort) || undefined, mode: mode === 'default' ? 'manual' : mode };
+		// Um Claude Code antigo recusa o pedido e fica sem a barra.
+		this.call('ui_attach', { ...SURFACE, viewport: VIEWPORT, answers: ['ui_copy'] }).then(() => this.drawBand()).catch(() => undefined);
 		return {
 			models: models.map(({ resolved, ...model }) => model.id === 'default' && resolved ? { ...model, label: resolved } : model),
 			commands: list(info.commands).filter((command) => str(command.name)).map((command) => ({ text: '/' + str(command.name), description: str(command.description) })),
@@ -230,15 +306,31 @@ export class ClaudeAgent extends JsonLinesAgent implements ChatAgent {
 		for (const line of (await readTranscript(this.cwd, id)).map(object)) {
 			if (line.isSidechain === true || line.isMeta === true || line.isCompactSummary === true || (line.type !== 'user' && line.type !== 'assistant')) { continue; }
 			const text = line.type === 'user' ? typedText(object(line.message).content) : '';
-			if (text) { this.emit({ type: 'user', text }); }
+			// O `/clear` que abriu a conversa e a marca de uma resposta interrompida são gravados como se a pessoa os tivesse escrito.
+			if (text && !/^(?:\/clear$|\[Request interrupted by user)/.test(text)) { this.emit({ type: 'user', text }); }
 			this.receive(line);
 		}
 	}
 
-	async send({ text, files, openFile, context }: Parameters<ChatAgent['send']>[0], choice: ChatChoice): Promise<void> {
+	private async drawBand(): Promise<void> {
+		const { tree, drawn_by: drawnBy } = await this.call('ui_render', BAND), plugins = strings(drawnBy);
+		this.emit({ type: 'band', band: plugins.length ? { plugins, tree } : undefined });
+	}
+
+	/** O botão pode começar um turno: ele roda com o modelo e o modo que a página mostra, não com os da partida do processo. */
+	async press(plugin: string, handle: number, choice: ChatChoice): Promise<undefined> {
+		await this.apply(choice);
+		await this.call('ui_press', { ...SURFACE, plugin, handle });
+	}
+
+	private async apply(choice: ChatChoice): Promise<void> {
 		if (choice.model && choice.model !== this.applied.model) { await this.call('set_model', { model: choice.model }); this.applied.model = choice.model; }
 		if (choice.effort && choice.effort !== this.applied.effort) { await this.call('apply_flag_settings', { settings: { effortLevel: choice.effort } }); this.applied.effort = choice.effort; }
 		if (choice.mode !== this.applied.mode) { await this.setMode(choice.mode); }
+	}
+
+	async send({ text, files, openFile, context }: Parameters<ChatAgent['send']>[0], choice: ChatChoice): Promise<void> {
+		await this.apply(choice);
 		const content: Json[] = [], mentions: string[] = [];
 		for (const file of files) {
 			const type = imageType(file);
@@ -262,17 +354,21 @@ export class ClaudeAgent extends JsonLinesAgent implements ChatAgent {
 		this.applied.mode = mode;
 	}
 
-	answer(id: string, decision: Decision): void {
+	answer(id: string, decision: Decision, answers: ChatAnswers = {}): void {
 		const ask = this.asks.get(id);
 		if (!ask) { return; }
 		this.asks.delete(id);
+		const reply = (response: Json) => this.write({ type: 'control_response', response: { subtype: 'success', request_id: id, response } });
+		if (ask.subtype === 'elicitation') { reply(mcpReply(ask.mode, object(ask.requested_schema), decision, answers)); return; }
 		// "Nesta conversa": a regra que o Claude sugere vale só para a sessão, sem ir para o settings do projeto.
 		const rules = decision === 'always' ? rememberable(ask) : [];
 		// Aprovar o plano volta ao modo manual; a pessoa libera mais no seletor, se quiser.
 		const updates = ask.tool_name === 'ExitPlanMode' ? [{ type: 'setMode', mode: 'default', destination: 'session' }] : rules;
-		this.write({ type: 'control_response', response: { subtype: 'success', request_id: id, response: decision === 'deny'
-			? { behavior: 'deny', message: 'The user declined this action. Ask what they would like instead.' }
-			: { behavior: 'allow', updatedInput: ask.input, ...(updates.length ? { updatedPermissions: updates } : {}) } } });
+		// O Claude espera cada resposta pelo texto da pergunta, com as várias escolhas numa frase só.
+		const input = ask.tool_name === 'AskUserQuestion'
+			? { ...object(ask.input), answers: Object.fromEntries(list(object(ask.input).questions).map((question, index) => [str(question.question), (answers[index] ?? []).join(', ')])) } : ask.input;
+		reply(decision === 'deny' ? { behavior: 'deny', message: 'The user declined this action. Ask what they would like instead.' }
+			: { behavior: 'allow', updatedInput: input, ...(updates.length ? { updatedPermissions: updates } : {}) });
 	}
 
 	interrupt(): void { this.stopping = true; this.call('interrupt').catch(() => undefined); }
@@ -289,11 +385,14 @@ export class ClaudeAgent extends JsonLinesAgent implements ChatAgent {
 			case 'control_request': this.ask(str(message.request_id), object(message.request)); return;
 			case 'control_cancel_request': this.asks.delete(str(message.request_id)); this.emit({ type: 'askClosed', id: str(message.request_id) }); return;
 			case 'system': {
+				if (message.subtype === 'ui_invalidate' && (!Array.isArray(message.instances) || list(message.instances).some((item) => item.component === BAND.component))) { this.drawBand().catch(() => undefined); }
+				if ((message.subtype === 'ui_toast' || message.subtype === 'ui_status') && str(message.text)) { this.emit({ type: 'notice', text: str(message.text) }); }
 				if (message.subtype === 'init') { this.sessionId = str(message.session_id) || this.sessionId; }
 				const raw = str(message.permissionMode), mode = CHAT_MODES.find((known) => known === (raw === 'default' ? 'manual' : raw));
 				if (mode && mode !== this.applied.mode) { this.applied.mode = mode; this.emit({ type: 'mode', mode }); }
 				return;
 			}
+			case 'conversation_reset': this.sessionId = undefined; this.emit({ type: 'reset' }); return;
 			case 'stream_event': {
 				const event = object(message.event), delta = object(event.delta);
 				if (nested) { return; }
@@ -315,6 +414,8 @@ export class ClaudeAgent extends JsonLinesAgent implements ChatAgent {
 			}
 			case 'user': {
 				if (nested) { return; }
+				// O eco das mensagens da pessoa não interessa: elas já estão na tela.
+				if (message.isReplay === true && object(message.origin).kind === 'plugin') { this.emit({ type: 'user', text: typedText(object(message.message).content) }); }
 				for (const block of list(object(message.message).content)) {
 					if (block.type !== 'tool_result') { continue; }
 					const output = typeof block.content === 'string' ? block.content : list(block.content).map((part) => str(part.text)).filter(Boolean).join('\n');
@@ -327,13 +428,24 @@ export class ClaudeAgent extends JsonLinesAgent implements ChatAgent {
 	}
 
 	private ask(id: string, request: Json): void {
-		if (request.subtype !== 'can_use_tool') {
+		if (request.subtype === 'ui_copy') {
+			this.emit({ type: 'copy', text: str(request.text) });
+			this.write({ type: 'control_response', response: { subtype: 'success', request_id: id, response: { copied: true } } });
+			return;
+		}
+		const name = str(request.tool_name), input = object(request.input);
+		const ask = request.subtype === 'elicitation' ? mcpAsk(str(request.mcp_server_name), request, object(request.requested_schema), strings(request.property_order))
+			: request.subtype !== 'can_use_tool' ? undefined
+				: name === 'AskUserQuestion' ? { name: 'Claude Code', detail: '', reason: '', canRemember: false, fields: list(input.questions).map((question, index) => ({
+					id: String(index), title: str(question.question), options: choices(question.options), multiple: question.multiSelect === true, other: true, required: true })) }
+					: { name, detail: toolDetail(name, input), reason: str(request.description), canRemember: rememberable(request).length > 0 };
+		if (!ask) {
 			this.write({ type: 'control_response', response: { subtype: 'error', request_id: id, error: 'Not supported by this host' } });
+			this.emit({ type: 'refused', request: str(request.subtype) });
 			return;
 		}
 		this.asks.set(id, request);
-		const name = str(request.tool_name);
-		this.emit({ type: 'ask', id, name, detail: toolDetail(name, object(request.input)), reason: str(request.description), canRemember: rememberable(request).length > 0 });
+		this.emit({ type: 'ask', id, ...ask });
 	}
 
 	private tool(block: Json): void {
@@ -375,15 +487,31 @@ export function codexPolicy(mode: ChatMode): Json {
 	};
 }
 
+const LEVELS = ['off', 'lite', 'full', 'ultra'];
+/** Na ordem, o `handle` de cada botão da barra. */
+const BUTTONS = [...LEVELS, 'review', 'audit', 'board', 'details'];
+/** O comando do ponytail que troca o nível. Como o hook dele só o reconhece no começo do texto, vai sozinho na mensagem. */
+export const PONYTAIL_COMMAND = /^\$ponytail(?::ponytail)?(?=\s|$)(?:\s+(off|lite|full|ultra)\b)?/i;
+/** O quadro de tarefas que o ponytail grava a partir do Claude Code. */
+const boardFile = (): string => path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config'), 'ponytail', 'band', 'board.html');
+const elapsed = (ms: number): string => { const seconds = Math.round(ms / 1000); return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`; };
+const compact = (value: number): string => new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 }).format(value);
+
 export class CodexAgent extends JsonLinesAgent implements ChatAgent {
 	sessionId: string | undefined;
 	private thread = '';
 	private turn = '';
 	private failure = '';
-	private readonly asks = new Map<string, unknown>();
+	private readonly asks = new Map<string, { id: unknown; method: string; params: Json }>();
 	/** O pedido para editar não traz o diff: ele veio antes, no item. */
 	private readonly edits = new Map<string, string>();
 	private readonly streamed = new Set<string>();
+	/** Começo do nome das skills do ponytail; vazio sem elas, e então não há barra. */
+	private ponytail = '';
+	/** Fica desconhecido até o hook do ponytail dizer, a pessoa escolher ou o primeiro turno acabar sem nenhum dos dois. */
+	private level: string | undefined;
+	private readonly usage = { tokens: 0, turns: 0, ms: 0 };
+	private details = false;
 
 	constructor(private readonly options: AgentOptions) { super(options, ['app-server']); }
 
@@ -392,6 +520,8 @@ export class CodexAgent extends JsonLinesAgent implements ChatAgent {
 	async start(): Promise<ChatStart> {
 		await this.call('initialize', { clientInfo: { name: 'launcher-for-claude-code', title: 'Launcher for Claude Code & Codex', version: '1' }, capabilities: null });
 		this.write({ method: 'initialized' });
+		// O uso de tokens de uma conversa retomada pode chegar colado na resposta, antes de `opened`.
+		this.thread = this.options.resume ?? '';
 		const [listed, skills, opened] = await Promise.all([
 			this.call('model/list'), this.call('skills/list', { cwds: [this.cwd] }).catch((): Json => ({})),
 			this.options.resume ? this.call('thread/resume', { threadId: this.options.resume, cwd: this.cwd }) : this.call('thread/start', { cwd: this.cwd }),
@@ -404,24 +534,56 @@ export class CodexAgent extends JsonLinesAgent implements ChatAgent {
 			efforts: list(model.supportedReasoningEfforts).map((effort) => str(effort.reasoningEffort)).filter(Boolean), defaultEffort: str(model.defaultReasoningEffort) || undefined, auto: true, extra: false,
 		}));
 		const current = models.find((model) => model.id === opened.model);
+		const commands = list(skills.data).flatMap((entry) => list(entry.skills)).filter((skill) => skill.enabled !== false && str(skill.name))
+			.map((skill) => ({ text: '$' + str(skill.name), description: str(skill.shortDescription) || str(skill.description) }));
+		this.ponytail = ['$ponytail:', '$'].find((prefix) => commands.some((command) => command.text === prefix + 'ponytail')) ?? '';
+		// Depois que quem chamou `start` já assumiu o agente.
+		setImmediate(() => this.drawBand());
 		return {
-			models, choice: { model: str(opened.model) || undefined, effort: str(opened.reasoningEffort) || current?.defaultEffort, mode: 'manual' },
-			commands: list(skills.data).flatMap((entry) => list(entry.skills)).filter((skill) => skill.enabled !== false && str(skill.name))
-				.map((skill) => ({ text: '$' + str(skill.name), description: str(skill.shortDescription) || str(skill.description) })),
+			commands, models, choice: { model: str(opened.model) || undefined, effort: str(opened.reasoningEffort) || current?.defaultEffort, mode: 'manual' },
 		};
+	}
+
+	/** A barra que o ponytail desenha no Claude Code, com os mesmos textos dele, em inglês. O Codex não informa o custo: no lugar vão os tokens. */
+	private drawBand(): void {
+		if (!this.ponytail) { return; }
+		const { tokens, turns, ms } = this.usage, level = this.level ?? 'level';
+		const button = (key: string, label: string, extra: Json = {}) => ({ type: 'Button', props: { key, label, ...extra }, press: { plugin: 'ponytail', handle: BUTTONS.indexOf(key) } });
+		const text = (value: string, props: Json = {}) => ({ type: 'Text', props, children: [value] });
+		const box = (props: Json, children: Json[] = []) => ({ type: 'Box', props, children });
+		const board = fs.existsSync(boardFile()) ? [button('board', 'Board')] : [];
+		const actions = [box({ flexGrow: 1 }), button('review', 'Review'), button('audit', 'Audit'), ...board, button('details', this.details ? 'Compact' : 'Details')];
+		const column = (label: string, value: string, sub: string) => box({ flexDirection: 'column', flexGrow: 1 }, [text(label, { dimColor: true }), text(value, { bold: true }), text(sub, { dimColor: true })]);
+		const tree = this.details
+			? box({ flexDirection: 'column' }, [
+				box({ gap: 1 }, [...LEVELS.map((key) => button(key, key, key === this.level ? { variant: 'primary' } : {})), ...actions]),
+				box({ gap: 2 }, [column('tokens', compact(tokens), `${turns} ${turns === 1 ? 'turn' : 'turns'}`), column('agent time', elapsed(ms), turns ? `⌀ ${elapsed(ms / turns)} / turn` : '')]),
+			])
+			: box({ gap: 2, alignItems: 'center' }, [{ ...button('details', level, { key: 'level' }), children: [text('●', { color: LEVELS.indexOf(level) > 0 ? 'suggestion' : 'inactive' }), ` ${level}`] },
+				text(`${compact(tokens)} tokens`), text(elapsed(ms), { dimColor: true }), ...actions]);
+		this.emit({ type: 'band', band: { plugins: ['ponytail'], tree } });
+	}
+
+	async press(_plugin: string, handle: number): Promise<string | undefined> {
+		const key = BUTTONS[handle];
+		if (key === 'details') { this.details = !this.details; this.drawBand(); return undefined; }
+		if (key === 'board') { this.emit({ type: 'open', file: boardFile() }); return undefined; }
+		return key && this.ponytail + (LEVELS.includes(key) ? `ponytail ${key}` : `ponytail-${key}`);
 	}
 
 	private async replay(): Promise<void> {
 		const { thread } = await this.call('thread/read', { threadId: this.thread, includeTurns: true }).catch((): Json => ({}));
+		for (const turn of list(object(thread).turns)) { this.countTurn(turn); }
 		for (const item of list(object(thread).turns).flatMap((turn) => list(turn.items))) {
 			const text = item.type === 'userMessage' ? list(item.content).map((part) => str(part.text)).filter(Boolean).join('\n\n').split(REQUEST_HEADING).at(-1) : '';
-			if (text) { this.emit({ type: 'user', text }); }
+			if (text) { this.noteLevel(text); this.emit({ type: 'user', text }); }
 			// A busca na web já é anunciada ao terminar.
 			for (const method of item.type === 'webSearch' ? ['item/completed'] : ['item/started', 'item/completed']) { this.receive({ method, params: { threadId: this.thread, item } }); }
 		}
 	}
 
 	async send({ text, files, openFile, context }: Parameters<ChatAgent['send']>[0], choice: ChatChoice): Promise<void> {
+		this.noteLevel(text);
 		const images = files.filter(imageType), others = files.filter((file) => !imageType(file));
 		const setup = [openFile && `## Active file: ${this.relative(openFile)}`, context && `## Earlier in this conversation:\n${context}`].filter(Boolean).join('\n\n');
 		const preamble = setup ? `# Context from my IDE setup:\n\n${setup}\n\n${REQUEST_HEADING}` : '';
@@ -434,10 +596,15 @@ export class CodexAgent extends JsonLinesAgent implements ChatAgent {
 		this.sessionId = this.thread;
 	}
 
-	answer(id: string, decision: Decision): void {
-		if (!this.asks.has(id)) { return; }
-		this.write({ id: this.asks.get(id), result: { decision: decision === 'allow' ? 'accept' : decision === 'always' ? 'acceptForSession' : 'decline' } });
+	answer(id: string, decision: Decision, answers: ChatAnswers = {}): void {
+		const ask = this.asks.get(id);
+		if (!ask) { return; }
 		this.asks.delete(id);
+		const { method, params } = ask;
+		this.write({ id: ask.id, result: method === 'item/tool/requestUserInput' ? { answers: Object.fromEntries(Object.entries(answers).map(([question, value]) => [question, { answers: value }])) }
+			: method === 'item/permissions/requestApproval' ? { permissions: decision === 'deny' ? {} : extraAccess(params), scope: decision === 'always' ? 'session' : 'turn' }
+				: method === 'mcpServer/elicitation/request' ? { content: null, _meta: decision === 'always' ? { persist: 'session' } : null, ...mcpReply(params.mode, object(params.requestedSchema), decision, answers) }
+					: { decision: decision === 'allow' ? 'accept' : decision === 'always' ? 'acceptForSession' : 'decline' } });
 	}
 
 	interrupt(): void { this.call('turn/interrupt', { threadId: this.thread, turnId: this.turn }).catch(() => undefined); }
@@ -453,6 +620,14 @@ export class CodexAgent extends JsonLinesAgent implements ChatAgent {
 		if (params.threadId !== this.thread) { return; }
 		const item = object(params.item), id = str(item.id);
 		switch (method) {
+			case 'thread/tokenUsage/updated': this.usage.tokens = Number(object(object(params.tokenUsage).total).totalTokens) || 0; this.drawBand(); return;
+			case 'hook/completed':
+				// O que o hook do ponytail diz ao modelo é o nível que vale, inclusive o de partida.
+				for (const entry of list(object(params.run).entries)) {
+					const said = entry.kind === 'context' ? /^PONYTAIL MODE (?:OFF|(?:ACTIVE|CHANGED) — level: (\w+))/.exec(str(entry.text)) : null;
+					if (said) { this.level = said[1] ?? 'off'; this.drawBand(); }
+				}
+				return;
 			case 'turn/started': this.turn = str(object(params.turn).id); return;
 			case 'item/agentMessage/delta': this.streamed.add(str(params.itemId)); this.emit({ type: 'delta', id: str(params.itemId), text: str(params.delta) }); return;
 			case 'item/started': this.item(item, id); return;
@@ -474,11 +649,15 @@ export class CodexAgent extends JsonLinesAgent implements ChatAgent {
 			case 'turn/completed': {
 				const turn = object(params.turn);
 				this.streamed.clear();
+				this.countTurn(turn); this.level ??= 'off'; this.drawBand();
 				this.emit({ type: 'done', error: turn.status === 'failed' ? str(object(turn.error).message) || this.failure || 'failed' : undefined });
 				return;
 			}
 		}
 	}
+
+	private noteLevel(text: string): void { this.level = PONYTAIL_COMMAND.exec(text)?.[1]?.toLowerCase() ?? this.level; }
+	private countTurn(turn: Json): void { this.usage.turns += 1; this.usage.ms += Number(turn.durationMs) || 0; }
 
 	private item(item: Json, id: string): void {
 		if (!TOOL_ITEMS.has(str(item.type))) { return; }
@@ -493,16 +672,36 @@ export class CodexAgent extends JsonLinesAgent implements ChatAgent {
 	}
 
 	private ask(id: unknown, method: string, params: Json): void {
-		const command = method === 'item/commandExecution/requestApproval';
-		if (!command && method !== 'item/fileChange/requestApproval') {
+		const ask = this.describe(method, params);
+		if (!ask) {
 			this.write({ id, error: { code: -32601, message: 'Not supported by this client' } });
+			this.emit({ type: 'refused', request: method });
 			return;
 		}
-		this.asks.set(String(id), id);
-		const network = object(params.networkApprovalContext);
-		const detail = command ? [str(params.command), str(network.host)].filter(Boolean).join('\n') : [this.edits.get(str(params.itemId)), str(params.grantRoot)].filter(Boolean).join('\n\n');
-		this.emit({ type: 'ask', id: String(id), name: command ? 'Bash' : 'Edit', detail, reason: str(params.reason), canRemember: true });
+		this.asks.set(String(id), { id, method, params });
+		this.emit({ type: 'ask', id: String(id), ...ask });
+	}
+
+	private describe(method: string, params: Json): Ask | undefined {
+		const approval = { reason: str(params.reason), canRemember: true };
+		switch (method) {
+			case 'item/commandExecution/requestApproval': return { ...approval, name: 'Bash', detail: [str(params.command), str(object(params.networkApprovalContext).host)].filter(Boolean).join('\n') };
+			case 'item/fileChange/requestApproval': return { ...approval, name: 'Edit', detail: [this.edits.get(str(params.itemId)), str(params.grantRoot)].filter(Boolean).join('\n\n') };
+			case 'item/permissions/requestApproval': return { ...approval, name: t('acesso extra'), detail: JSON.stringify(extraAccess(params), null, 2) };
+			case 'item/tool/requestUserInput': return { name: 'Codex', detail: '', reason: '', canRemember: false, fields: list(params.questions).map((question) => ({
+				id: str(question.id), title: str(question.question), options: choices(question.options), other: question.isOther === true, secret: question.isSecret === true, required: true })) };
+			case 'mcpServer/elicitation/request': {
+				const meta = object(params._meta), server = str(params.serverName), kind = meta.codex_approval_kind;
+				// É por aqui, e não por um pedido próprio, que o Codex pergunta se pode usar a ferramenta de um servidor MCP.
+				return kind === 'mcp_tool_call' ? { name: `${server}.${str(meta.tool_name)}`, detail: JSON.stringify(meta.tool_params ?? {}, null, 2), reason: str(meta.tool_description), canRemember: strings(meta.persist).includes('session') }
+					: kind === undefined ? mcpAsk(server, params, object(params.requestedSchema)) : undefined;
+			}
+		}
+		return undefined;
 	}
 }
+
+/** Rede e pastas além do sandbox: só o que foi pedido, sem os campos vazios. */
+const extraAccess = (params: Json): Json => Object.fromEntries(Object.entries(object(params.permissions)).filter(([, value]) => value !== null));
 
 const TOOL_ITEMS = new Set(['commandExecution', 'fileChange', 'mcpToolCall', 'webSearch']);

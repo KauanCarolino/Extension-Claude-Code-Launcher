@@ -482,7 +482,7 @@ export class OrchestraController implements vscode.Disposable {
 	}
 
 	/** Planeja e conta à página se um job nasceu do pedido: sem job (árvore suja, lock, CLI ausente), o texto continua lá. */
-	private async plan(provider: OrchestraProvider | undefined, text: string): Promise<void> {
+	private async plan(provider: OrchestraProvider | 'team' | undefined, text: string): Promise<void> {
 		const folder = this.folder();
 		const before = new Set(this.jobs.map((j) => j.id));
 		const context = [...this.contextFiles];
@@ -516,7 +516,7 @@ export class OrchestraController implements vscode.Disposable {
 					if (!validRequest(text) || this.running) { return; }
 					const provider = PROVIDERS.includes(key as OrchestraProvider) ? key as OrchestraProvider : undefined;
 					// O texto do pedido vai pelo stdin: nada dele chega à linha de comando.
-					void this.plan(provider, text);
+					void this.plan(key === 'team' ? 'team' : provider, text);
 					return;
 				}
 				case 'orchestra.replan': if (job && !job.planConfirmed && validRequest(text)) {
