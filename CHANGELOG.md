@@ -7,6 +7,7 @@ The project follows [Semantic Versioning](https://semver.org/) from 1.0.0 on. [V
 - Chat restores interrupted and queued requests paused. Each tab can have its own folder and title. Use @ to add context and Ctrl+F or Cmd+F to find messages.
 - Under **Model**, choose **Team · Claude → Codex → Claude** for Claude to plan and Codex to implement after confirmation. Once tests pass, the agent that did not write most steps reviews the diff. If quota or access runs out, the available agent can take over planning or implementation. Without a cross review of the tested commit, the automatic PR waits for you to check **View diff**. This choice applies only to this job, including on resume, and enables review even if the project has `review: false`.
 - Chat shows questions from Claude, Codex and MCP servers as a form, and asks for permission when Codex wants to use an MCP tool. `/clear` empties the tab. If a tab's conversation was deleted from the computer, the tab says so and continues as a new one.
+- On Windows, accepting or rejecting a change while the list was refreshing did nothing. The decision now goes through.
 
 ## 1.6.0 — 2026-12-22
 

@@ -132,7 +132,7 @@ export class ChangesController implements
 	readonly capture: CaptureSetup;
 	/** Explicação e pedido de cada edição, lidos do transcript. */
 	private readonly meta: ChangeMetadata;
-	private readonly resourceAliases = new Map<string, string>();
+	private resourceAliases = new Map<string, string>();
 	private readonly ambiguousResources = new Set<string>();
 	private refreshing: Promise<void> | undefined;
 	private refreshAgain = false;
@@ -1234,7 +1234,9 @@ export class ChangesController implements
 		for (const key of this.captureEvidence.keys()) { if (!currentFolders.has(key)) { this.captureEvidence.delete(key); this.captureHealthStates.delete(key); this.captureWarnings.delete(key); } }
 		for (const key of [...this.runtimeWarnings.keys(), ...this.nextHousekeeping.keys()]) { if (!currentFolders.has(key)) { this.runtimeWarnings.delete(key); this.nextHousekeeping.delete(key); } }
 		for (const [key, store] of this.stores) { if (!currentFolders.has(key)) { await store.close(); this.stores.delete(key); } }
-		this.entryFolder.clear(); this.ordinals.clear(); this.resourceAliases.clear(); this.coverageMessage = null;
+		this.entryFolder.clear(); this.ordinals.clear(); this.coverageMessage = null;
+		// Só substitui o mapa em uso quando estiver completo: no Windows, uma decisão tomada durante esta leitura acha a revisão por ele.
+		const aliases = new Map<string, string>();
 		const collisions = new Set<string>(); const blobs = new Map<string, string>();
 		for (const folder of folders) {
 			if (folder.uri.scheme !== 'file') { this.coverageMessage = t('Revisão em provider não validado: somente leitura.'); continue; }
@@ -1254,8 +1256,8 @@ export class ChangesController implements
 			for (const raw of cache.entries) {
 				const canonical = await canonicalResource(raw.file, folder.uri.fsPath);
 				if (!canonical) { this.coverageMessage = t('Recursos fora das raízes autorizadas permanecem somente leitura.'); continue; }
-				this.resourceAliases.set(raw.file, canonical);
-				this.resourceAliases.set(vscode.Uri.file(canonical).fsPath, canonical);
+				aliases.set(raw.file, canonical);
+				aliases.set(vscode.Uri.file(canonical).fsPath, canonical);
 				entries.push({ ...raw, file: canonical, before: raw.before && { ...raw.before }, after: raw.after && { ...raw.after } });
 			}
 			await this.resolveBlobs(folder.uri, entries, blobs);
@@ -1286,7 +1288,7 @@ export class ChangesController implements
 			}
 		}
 		if (collisions.size) { this.coverageMessage = t('IDs de histórico ambíguos entre pastas foram isolados.'); }
-		this.blobCache = blobs;
+		this.blobCache = blobs; this.resourceAliases = aliases;
 		this.synchronizeViews();
 		return all.filter((entry) => !collisions.has(entry.id)).sort((a, b) => b.time.localeCompare(a.time) || (this.ordinals.get(b.id) ?? 0) - (this.ordinals.get(a.id) ?? 0));
 	}

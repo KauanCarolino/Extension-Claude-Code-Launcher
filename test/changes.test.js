@@ -55,6 +55,23 @@ test('Windows URI drive aliases resolve persisted reviews without new entries an
 	assert.deepEqual(Object.keys(store.state.reviews), [canonical]);
 });
 
+test('a decision made while the list refreshes still finds its review through the Windows alias', async t => {
+	const f = windowsProjection(t), canonical = String.raw`D:\Fixture\workspace\crlf.txt`, document = String.raw`d:\Fixture\workspace\crlf.txt`;
+	const store = projectedStore(f.windowsRoot, canonical);
+	f.controller.stores.set(f.folder.uri.toString(), store); f.controller.synchronizeViews();
+	let content = { kind: 'text', text: 'after\r\n' }, during;
+	f.controller.resourceAdapter = () => ({ read: async () => content, readPersisted: async () => content, write: async (_file, target) => { content = target; } });
+	// The refresh reads each folder asynchronously; the editor can call either of these in the meantime.
+	f.controller.loadCaptureHealth = async () => {
+		during = f.controller.getSharedReview(document);
+		await f.controller.executeReviewDecision(document, { action: 'reject' });
+	};
+	await f.controller.loadEntries();
+	assert.equal(during?.file, canonical, 'an undefined review makes the editor command return without a word');
+	assert.equal(content.text, 'before\r\n');
+	assert.equal(store.state.statuses['windows-entry'], 'rejected');
+});
+
 test('Windows URI aliases preserve directory and filename case and reject unrelated resources', async t => {
 	const f = windowsProjection(t), upper = String.raw`D:\Fixture\workspace\Case\File.txt`, lower = String.raw`D:\Fixture\workspace\case\file.txt`;
 	const store = projectedStore(f.windowsRoot, upper, 'upper');

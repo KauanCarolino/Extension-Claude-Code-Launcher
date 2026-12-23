@@ -7,6 +7,7 @@ O projeto segue [Versionamento Semântico](https://semver.org/lang/pt-BR/) a par
 - O chat recupera pedidos interrompidos e a fila em pausa. Cada aba pode ter sua pasta e seu título. Use @ para adicionar contexto e Ctrl+F ou Cmd+F para buscar na conversa.
 - Em **Modelo**, escolha **Equipe · Claude → Codex → Claude** para o Claude planejar e o Codex implementar após a confirmação. Depois dos testes, o agente que não fez a maioria dos passos revisa o diff. Se faltar cota ou acesso, o agente disponível pode assumir o planejamento ou a execução. Sem revisão cruzada do commit testado, o PR automático fica retido para você conferir em **Ver diff**. A escolha vale só para a tarefa, inclusive ao retomá-la, e ativa a revisão mesmo se o projeto tiver `review: false`.
 - O chat mostra num formulário as perguntas do Claude, do Codex e dos servidores MCP, e pede permissão quando o Codex quer usar uma ferramenta MCP. `/clear` esvazia a aba. Se a conversa de uma aba foi apagada do computador, a aba avisa e segue como uma conversa nova.
+- No Windows, aceitar ou recusar uma mudança enquanto a lista se atualizava não fazia nada. Agora a decisão é aplicada.
 
 ## 1.6.0 — 2026-12-22
 
