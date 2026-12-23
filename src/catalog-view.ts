@@ -7,11 +7,13 @@ import {
 	PROJECT_MCP_FILE, validServerName, type McpServer,
 } from './mcp';
 import { findClaude, parseAvailable, parsePlugins, pluginDocument, runPluginCommand, withDescription, type PluginInfo } from './plugins';
-import { createRule, MEMORY_FILE, parsePathsInput, PROJECT_MEMORY, RULES_DIR, scanMemory, scanRules, type RuleInfo } from './rules';
+import { CODEX_MEMORY, createRule, MEMORY_FILE, parsePathsInput, PROJECT_MEMORY, RULES_DIR, scanMemory, scanRules, type RuleInfo } from './rules';
 import {
 	loadHooks, loadPermissions, permissionKindLabel, PERMISSION_KINDS, planAddPermission, planRemovePermission, settingsSources, validPermissionRule,
 	type HookHandlerInfo, type PermissionKind, type PermissionRule, type SettingsSource,
 } from './settings-catalog';
+import { loadCodexMcp } from './codex-mcp';
+import { localCodexHome } from './codex-sessions';
 import { m, t } from './i18n';
 import { deleteToTrash, revealPath } from './remote';
 
@@ -144,11 +146,13 @@ export const rulesSource: Source<RuleInfo & Item> = {
 		const project = await Promise.all(folders.map(async (folder, position) => fromFolder([
 			...await scanMemory(folder.root, PROJECT_MEMORY, 'project'),
 			...await scanRules(path.join(folder.root, '.claude', RULES_DIR), 'project'),
+			...await scanMemory(folder.root, CODEX_MEMORY, 'codex'),
 		], folder, position, folders.length)));
 		const parts = await Promise.all([
 			scanMemory(config, [MEMORY_FILE], 'global'),
 			scanRules(path.join(config, RULES_DIR), 'global'),
 			scanMemory(managedDir(), [MEMORY_FILE], 'managed'),
+			scanMemory(localCodexHome(), CODEX_MEMORY, 'codexGlobal'),
 		]);
 		return { items: [...project.flat(), ...parts.flat()] };
 	},
@@ -176,7 +180,8 @@ export const rulesSource: Source<RuleInfo & Item> = {
 	watch() {
 		return [
 			{ base: configDir(), pattern: `{${MEMORY_FILE}*,${RULES_DIR}/**}` },
-			...projectFolders().map((folder) => ({ base: folder.root, pattern: `{CLAUDE.md*,CLAUDE.local.md*,.claude/CLAUDE.md*,.claude/${RULES_DIR}/**}` })),
+			{ base: localCodexHome(), pattern: 'AGENTS*.md*' },
+			...projectFolders().map((folder) => ({ base: folder.root, pattern: `{CLAUDE.md*,CLAUDE.local.md*,AGENTS*.md*,.claude/CLAUDE.md*,.claude/${RULES_DIR}/**}` })),
 		];
 	},
 };
@@ -318,9 +323,14 @@ export const mcpSource: Source<McpServer & Item> = {
 	async load() {
 		const folders = projectFolders();
 		const shared = { globalConfig: globalConfigFile(), userSettings: path.join(configDir(), 'settings.json'), managed: path.join(managedDir(), 'managed-mcp.json') };
+		// Os do Codex vêm à parte: não disputam nome com os do Claude Code, que é outro programa.
+		const codexItems = Promise.all([
+			...folders.map(async (folder, position) => fromFolder(await loadCodexMcp(path.join(folder.root, '.codex', 'config.toml'), 'codex'), folder, position, folders.length)),
+			loadCodexMcp(path.join(localCodexHome(), 'config.toml'), 'codexGlobal'),
+		]).then((lists) => lists.flat());
 		if (!folders.length) {
 			const listing = await loadMcp({ ...shared, project: undefined });
-			return { items: listing.servers, extra: { problems: listing.problems, managedPolicy: listing.managedPolicy } };
+			return { items: [...listing.servers, ...await codexItems], extra: { problems: listing.problems, managedPolicy: listing.managedPolicy } };
 		}
 		// Uma leitura por pasta: os escopos local e projeto são dela; usuário e organização vêm uma vez só.
 		const listings = await Promise.all(folders.map((folder) => loadMcp({ ...shared, project: folder.root })));
@@ -332,12 +342,12 @@ export const mcpSource: Source<McpServer & Item> = {
 		const everywhere = (problem: string) => listings.every((listing) => listing.problems.includes(problem));
 		const problems = [...new Set(listings.flatMap((listing, position) => listing.problems.map((problem) =>
 			folders.length > 1 && !everywhere(problem) ? `${folders[position].name}: ${problem}` : problem)))];
-		return { items, extra: { problems, managedPolicy: listings.some((listing) => listing.managedPolicy) } };
+		return { items: [...items, ...await codexItems], extra: { problems, managedPolicy: listings.some((listing) => listing.managedPolicy) } };
 	},
 	view: ({ id, name, scope, state, transport, target, note, shadowedBy, canToggle }) => ({
 		id, name, scope, state, transport, target, note, shadowed: Boolean(shadowedBy), canToggle, canDelete: scope === 'project',
 	}),
-	open: async (server) => { await openMcpEntry(server.file, server.keyPath); },
+	open: async (server) => { await (server.line === undefined ? openMcpEntry(server.file, server.keyPath) : openFile(server.file, { line: server.line, character: 0 })); },
 	reveal: async (server) => { await reveal(server.file); },
 	async toggle(server) {
 		const project = server.projectRoot;
@@ -374,7 +384,8 @@ export const mcpSource: Source<McpServer & Item> = {
 		return [
 			{ base: path.dirname(global), pattern: path.basename(global) },
 			{ base: configDir(), pattern: 'settings.json' },
-			...projectFolders().map((folder) => ({ base: folder.root, pattern: `{${PROJECT_MCP_FILE},.claude/settings.json,.claude/settings.local.json}` })),
+			{ base: localCodexHome(), pattern: 'config.toml' },
+			...projectFolders().map((folder) => ({ base: folder.root, pattern: `{${PROJECT_MCP_FILE},.claude/settings.json,.claude/settings.local.json,.codex/config.toml}` })),
 		];
 	},
 };

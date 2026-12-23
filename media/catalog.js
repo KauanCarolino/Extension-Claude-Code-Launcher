@@ -19,7 +19,11 @@
 		rules: {
 			count: (n) => plural(n, '{0} regra', '{0} regras'), search: t('Buscar regras…'), all: t('Todas'), add: t('+ Nova'),
 			disabled: t('desativada'), empty: t('Nenhum CLAUDE.md ou regra encontrado.'),
-			scopes: { project: t('Projeto'), global: t('Global'), managed: t('Organização') },
+			scopes: { project: t('Projeto'), global: t('Global'), managed: t('Organização'), codex: t('Codex: projeto'), codexGlobal: t('Codex: global') },
+			hints: {
+				codex: t('AGENTS.md na raiz da pasta, lido pelo Codex.'),
+				codexGlobal: t('AGENTS.md em ~/.codex (ou CODEX_HOME): todos os seus projetos no Codex.'),
+			},
 			creatable: ['project', 'global'], open: t('Abrir arquivo'),
 		},
 		agents: {
@@ -31,8 +35,10 @@
 		mcp: {
 			count: (n) => plural(n, '{0} servidor', '{0} servidores'), search: t('Buscar servidores MCP…'), all: t('Todos'), add: t('+ Novo'),
 			disabled: t('desativado'), empty: t('Nenhum servidor MCP configurado.'),
-			scopes: { local: t('Local'), project: t('Projeto'), user: t('Usuário'), managed: t('Organização') },
+			scopes: { local: t('Local'), project: t('Projeto'), user: t('Usuário'), managed: t('Organização'), codex: t('Codex: projeto'), codexGlobal: t('Codex: global') },
 			hints: {
+				codex: t('.codex/config.toml do projeto; o Codex só o lê em pastas confiáveis. Somente leitura aqui.'),
+				codexGlobal: t('config.toml em ~/.codex (ou CODEX_HOME). Somente leitura aqui; gerencie por codex mcp.'),
 				local: t('Só você, neste projeto (~/.claude.json). Gerencie pelo /mcp ou por claude mcp.'),
 				project: t('Compartilhado pelo repositório (.mcp.json).'),
 				user: t('Todos os seus projetos (~/.claude.json). Gerencie pelo /mcp ou por claude mcp.'),

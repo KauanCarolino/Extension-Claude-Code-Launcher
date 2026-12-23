@@ -1,4 +1,4 @@
-# Launcher for Claude Code reference
+# Launcher for Claude Code & Codex reference
 
 Full description of the behavior, the local data and the validation. For a quick overview, see the [README](../README.md). [Versão em português](REFERENCIA.md).
 
@@ -24,7 +24,7 @@ Full description of the behavior, the local data and the validation. For a quick
 ## Requirements and compatibility
 
 - Visual Studio Code **1.94.0 or later**. In Cursor, the editor API must be compatible; the verified targets are in the table below.
-- The official Claude Code extension, needed to open conversations. It is installed only through the explicit **Install** action.
+- The official Claude Code (`anthropic.claude-code`) or Codex (`openai.chatgpt`) extension to open its chat.
 - A trusted workspace and local files, needed for review and capture. The launcher stays disabled in Restricted Mode.
 - Node.js **22 or later** on the `PATH` of the machine where the workspace is (in a remote window, the remote one), both for development and for running the hook. The Node embedded in the Extension Host is independent from the terminal's Node. When the change log is configured and the `node` command is not found on the window's `PATH`, the **Changes** panel shows a warning, which goes away as soon as a capture event is observed.
 - In virtual workspaces, review and the change log are unavailable, because they require folders on the local disk. Opening the chat depends on the official extension's support for that kind of workspace, which has not been verified.
@@ -43,26 +43,55 @@ The scope of the tests, what they do not prove and the hook verification are in 
 
 1. In **Extensions**, open the `…` menu and select **Install from VSIX**.
 2. Select the `launcher-for-claude-code-<version>.vsix` file.
-3. Open the project folder and run a command from the **Launcher for Claude Code** category.
-4. To record new changes, run **Turn On Change Log** and start a new Claude conversation.
+3. Open the project folder and run a command from the **Launcher for Claude Code & Codex** category.
+4. To record changes, turn on the change log and start a new conversation. In Codex, approve the hooks in `/hooks`.
 
 Updating the package does not publish the extension or send the history to an external service. The local data may contain code and parts of conversations; the storage policy is described in [Hooks and local data](#hooks-and-local-data).
 
 ## Getting started and language
 
-The **Get started with Launcher for Claude Code** walkthrough (command **Open the Walkthrough**, or the `…` menu of the launcher view) goes through five steps: install Claude Code, open the project folder, turn on the change log, start a new conversation and review. Each step is checked off when the action happens. The editor opens the walkthrough by itself on the first installation, unless `workbench.welcomePage.walkthroughs.openOnInstall` is off.
+The **Get started with Launcher for Claude Code & Codex** walkthrough (command **Open the Walkthrough**, or the `…` menu of the launcher view) goes through five steps: install Claude Code or Codex, open the project folder, turn on the change log, start a new conversation and review. Each step is checked off when the action happens. The editor opens the walkthrough by itself on the first installation, unless `workbench.welcomePage.walkthroughs.openOnInstall` is off.
 
 When the change log is on but no hook event has been observed, the **Changes** panel replaces the empty state with **Change log on: start a new conversation**, with a **New conversation** button: conversations opened before turning it on do not load the hook.
 
 The interface follows the editor's language: Portuguese when the editor is in Portuguese, English otherwise. The `claudeCodeLauncher.language` setting (`auto`, `en` or `pt-br`) pins a language; the change fully applies after reloading the window. Command and setting titles and the walkthrough come from the manifest and always follow the editor's language.
 
+## Launcher Chat
+
+The **Launcher Chat** view sits in the secondary sidebar, next to Claude Code and Codex. Where the editor does not accept extensions in that sidebar (older VS Code and Cursor), it gets its own icon in the activity bar. It keeps conversations in tabs, where Claude Code and Codex can take turns, with each tab tied to a local workspace folder. Behind it runs the program that ships with the official extension (or the `claude`/`codex` on the `PATH`), with the sign-in already done there: `claude -p` in `stream-json` and `codex app-server`.
+
+- **Sign-in:** when `claude auth status` or `codex login status` answers that there is no sign-in, the view and the Conversations tab show **Sign in**, which runs `claude auth login` or `codex login` in a terminal. The button does not block sending; if the CLI fails or does not answer, it is not shown. After signing in, the tab's agent is reopened.
+- **Tabs:** the new conversation button opens another tab. Each tab has its own agent, model, mode, draft and queue, and keeps working while another one is in view: its icon spins while the agent works and becomes a bell when it waits for your answer. Each open tab keeps one agent process running. When the window reloads, tabs with a conversation come back, each with its agent, model and mode; the process and the earlier messages are only loaded when the tab is viewed. A tab where both agents talked comes back with the last one that replied and shows only its part. Closing a tab that is working or has queued messages asks for confirmation.
+- **History:** the clock button lists the folder's Claude Code and Codex conversations and opens the one you pick in another tab, with its earlier messages. For Claude, the last 4 MiB of the conversation are read, including parts abandoned by a rewind.
+- **Starting over:** in Claude Code, `/clear` empties the tab and starts another conversation; the previous one stays in the history. The queue, the model and the mode are kept. If a tab's conversation is no longer on the computer (Claude Code deletes old ones after 30 days by default), the tab says so and continues as a new conversation.
+- **Settings:** the gear opens the launcher's Settings tab.
+- **Folder and title.** The first conversation starts in the first local folder. In a multi-root workspace, click the folder name in the message box to open another tab in the project you choose. History and links follow that folder. Double-click a tab or press F2 while it has focus to rename it.
+- **Context and search.** Type `@` at the start or after a space to choose a file from up to 5,000 results in the folder. With text selected in the editor, `@selection` inserts it into the box. If the folder has diagnostics, `@problems` inserts up to 50 errors and warnings. Check the text before sending. Use Ctrl+F or Cmd+F in chat to search loaded messages in the tab. Search is also in the `/` menu.
+- **Recovery.** Local workspace state stores pending and in-progress requests as text and attachment names. They return paused after reload. Check the history before releasing an interrupted request because the agent may already have done some work. Use the pencil to move a queued request to the empty box and reattach files. The pencil on an earlier message copies its text for a new request and preserves history.
+- **Queue:** a message sent while the agent works waits its turn, above the box. Each one can be moved up, paused or cancelled; a paused one stays where it is and the others go past it. **Stop** and a turn that ends in an error pause the whole queue, until you release each message. The open file is the one from when you sent the message; the model and mode are the ones in place when it leaves the queue.
+- **Agent, model and effort** share one menu. The list of models and levels comes from the agent itself. The effort stays fixed at the bottom of the menu while the models scroll.
+- **Reply label:** each reply shows the agent, model and effort used for that message, such as `Codex - GPT (Medium)`. Replies resumed from the history show only the agent.
+- **Mentioned files:** a link to a file in a reply, or a snippet like `src/a.ts:10`, opens the file in the editor at that line. Only files inside the project folder open.
+- **Copying:** on hover, each reply and each code block show a copy button. Replies are copied as Markdown.
+- **Switching agents:** Claude Code and Codex continue the same conversation, in the same tab. The one coming in gets, along with your next message, what it missed: the messages, the replies, the plans and a summary of the tools used, without their output, up to 60,000 characters. Longer transfers keep the first 12,000 characters and the end with a marker for the omitted part. This counts toward the usage of the agent that receives it. Each one keeps its own model, effort and mode in the tab. The switch waits for the current reply to finish and ends the process of the agent going out, along with anything it left running in the background and what you released with **Allow in this conversation**; when it comes back, it resumes its own session. A Claude `/` command goes alone, and the context waits for the next message. In the history, each agent keeps only its own part: they are two conversations.
+- **Plugin bar:** what a Claude Code plugin draws above the box in the official extension shows up here too, with the plugin's name. With ponytail, that is the level, the conversation's cost and time, and the **Review**, **Audit**, **Board** and **Details** buttons. A button that sends a command, such as **Review**, starts a reply with the model and mode chosen in the chat, and the command shows in the conversation. The buttons wait for the current reply to finish. An older Claude Code without support for it works as before. Text and buttons are drawn; plugin charts, fields and panes are not.
+- **Ponytail bar in Codex:** Codex does not draw plugin bars, so the chat builds one like ponytail's when its skills are enabled in Codex. Instead of the cost, which Codex does not report, it shows the conversation's tokens. **Review**, **Audit** and the levels send the matching skill, such as `$ponytail:ponytail-review`; a level change goes alone in the message. **Board** opens the board ponytail writes from Claude Code, when there is one; Codex conversations are not in it. The level comes from ponytail's hooks, which Codex only runs once approved in `/hooks`. Without them, the last level chosen in the conversation applies; before the first turn the bar shows `level`.
+- **Commands:** the button next to `+`, or `/` in the empty box, lists the agent's commands and skills. In Codex, skills are inserted as `$name`.
+- **Files:** `+` attaches up to 20 per message. PNG, JPEG, GIF and WebP images are sent as images (up to 5 MB in Claude); the others, by path. A file open in the editor within the tab's folder is also mentioned by path; the `×` on its chip removes it.
+- **Pasting:** `Ctrl+V` (`Cmd+V`) in the box accepts text, images and files copied in the system's file manager, up to 20 MB each. The editor does not reveal where a pasted file came from, so the agent gets a temporary copy, deleted when you close the tab or the window; to have it edit the original, use `+`. Text beyond 400,000 characters becomes an attached file.
+- **Questions:** when Claude Code, Codex or an MCP server asks something, the view shows a form with the options or fields it wants. For Claude Code's questions you can also write another answer. What you have filled in stays when you switch tabs or panels, except passwords, which do not show in the conversation either. An MCP server can also ask to open a link: it is shown in full and only opens in the browser if you accept. A request the view cannot show is declined, with a note in the conversation.
+- **Permission mode:** **Manual**, **Accept edits**, **Plan** and **Auto**. In Codex they become the approval policy and the sandbox: read-only in Plan, writing in the project folder without network in the others. No mode skips permissions. **Allow in this conversation** does not save a rule in the project settings. Codex's requests to use an MCP server's tool show up like the others.
+
+Agent, model, effort and mode are remembered and apply from the next message on. Conversations keep going with the view closed, but reloading the window interrupts the reply in progress and pauses the queues. Conversations can also be reopened from the view's history or, in the official extension, from the **Conversations** tab. The change log works as in official conversations. The view has no dictation and no rewind.
+
 ## Conversations
 
-The chat bubble icon in the editor title and the **Claude** item in the status bar open the official sidebar. The **New Conversation in Tab** and **Open Chat in New Tab** commands use Claude's conversation editor. `claudeCodeLauncher.showStatusBarItem` hides the status bar item.
+Under **Settings → General → Default chat**, choose `codex`, `claude` or `auto`. With `auto`, the launcher uses Claude Code when available and Codex when only Codex is installed. The editor title icon and the status bar open the selected sidebar. New tab commands use the same chat. This choice is independent of the Orchestrator model. Saved conversations reopen in their original extension.
 
-The **Launcher for Claude Code** container, in the activity bar, holds the view of the same name, which has a tab bar at the top: **Conversations**, **Skills** (see [Skills management](#skills-management)), **Plugins** (see [Plugins](#plugins)), **Rules**, **Agents**, **MCP** (see [Rules, agents and MCP](#rules-agents-and-mcp)), **Permissions** and **Hooks** (see [Permissions and hooks](#permissions-and-hooks)), **Orchestrator** and, last, **Settings** (see [Launcher settings](#launcher-settings)). The active tab shows its name; the others, only the icon. The **Conversations** tab shows:
+The **Launcher for Claude Code & Codex** container, in the activity bar, holds the view of the same name, which has a tab bar at the top: **Conversations**, **Skills** (see [Skills management](#skills-management)), **Plugins** (see [Plugins](#plugins)), **Rules**, **Agents**, **MCP** (see [Rules, agents and MCP](#rules-agents-and-mcp)), **Permissions** and **Hooks** (see [Permissions and hooks](#permissions-and-hooks)), **Orchestrator** and, last, **Settings** (see [Launcher settings](#launcher-settings)). The active tab shows its name; the others, only the icon. The **Conversations** tab shows:
 
-- **New conversation**, which starts a new conversation in the official sidebar (in a tab where the editor would show that sidebar inside the Explorer, as in Cursor);
+- **New Claude Code conversation**, which starts a new conversation in the official sidebar (in a tab where the editor would show that sidebar inside the Explorer, as in Cursor);
+- **New Codex conversation**, shown when OpenAI's Codex extension (`openai.chatgpt`) is installed, which opens a new Codex agent in a tab (`chatgpt.newCodexPanel`);
 - a list of conversations, one row per item, with the time on the right:
   - **Open**: conversations open in a tab, with a filled dot on the active tab and a hollow one on the others. Clicking moves the focus to the tab; the **×** button, shown on hover, closes it;
   - **Today**, **Yesterday**, **This week**, **This month** and **Older**: up to 15 recent conversations from the workspace's local folders, excluding those already open. Clicking resumes the conversation in a tab;
@@ -70,7 +99,7 @@ The **Launcher for Claude Code** container, in the activity bar, holds the view 
 
 The view title offers the **New conversation** and **Refresh conversations** actions. The view keeps the selected tab, and the **Show Conversations and Changes**, **Show Skills**, **Show Rules**, **Show Agents** and **Show MCP Servers** commands also switch between them. The list can be used with the keyboard: `Tab` moves the focus to it and the up and down arrows go through the rows.
 
-Titles come from `~/.claude/projects/` or from `CLAUDE_CONFIG_DIR`, when set. Reading is asynchronous, uses a bounded cache and says when the list is partial. Results for a view that has already closed are discarded.
+Titles come from `~/.claude/projects/` or from `CLAUDE_CONFIG_DIR`, when set. The list also brings the Codex conversations started in the same folders, with a **Codex** tag: they come from `~/.codex/sessions/` (or `CODEX_HOME`), named by `session_index.jsonl` or, without a name there, by the first message. A click opens them in the Codex extension (`openai.chatgpt`) through the `/local/<id>` address. Orchestrator runs (`codex exec`) and subagents are left out, and only the start of the 256 most recently changed Codex files is read. Reading is asynchronous, uses a bounded cache and says when the list is partial. Results for a view that has already closed are discarded.
 
 The launcher says when the official extension is missing, when activation takes longer than expected, when the command is not available and when the opening of the tab is not confirmed. Authentication errors reported by Claude point the user to sign in. The launcher has no public API to query the sign-in state, and an open tab does not prove that a new conversation started. When needed, the opening address uses the protocol of the editor in use, including `cursor://`.
 
@@ -87,6 +116,8 @@ The **Skills** tab lists Claude Code skills, with search and these filters:
 | **Project** | `.claude/skills/` of each local workspace folder |
 | **Global** | `~/.claude/skills/`, or `$CLAUDE_CONFIG_DIR/skills/` when the variable is set |
 | **claude.ai** | Synced skills; read-only |
+| **Codex: project** | `.agents/skills/` of each local workspace folder |
+| **Codex: global** | `~/.agents/skills/` and `~/.codex/skills/` (or `$CODEX_HOME/skills/`); folders starting with a dot, such as Codex's `.system`, are left out |
 
 While any tab other than **Conversations** is active, the **Changes** view stays hidden, and it shows again when **Conversations** is selected.
 
@@ -135,6 +166,8 @@ The tab lists the instructions Claude Code loads in conversations:
 | **Project** | `CLAUDE.md`, `.claude/CLAUDE.md` and `CLAUDE.local.md` of each local workspace folder, and `.claude/rules/**/*.md` |
 | **Global** | `~/.claude/CLAUDE.md` and `~/.claude/rules/**/*.md`, or the same paths in `$CLAUDE_CONFIG_DIR` |
 | **Organization** | Managed `CLAUDE.md` (`/etc/claude-code/`, `/Library/Application Support/ClaudeCode/` or `C:\Program Files\ClaudeCode\`); read-only, shown only when it exists |
+| **Codex: project** | `AGENTS.override.md` and `AGENTS.md` at the root of each local workspace folder, which Codex reads |
+| **Codex: global** | `AGENTS.override.md` and `AGENTS.md` in `~/.codex/` or `$CODEX_HOME` |
 
 Each row shows the file's first heading or first line. A rule with `paths` in the frontmatter shows the globs under **Applies to**; without `paths`, the rule always applies. `CLAUDE.md` files in subfolders, which Claude Code loads on demand, are not listed.
 
@@ -158,8 +191,12 @@ The tab lists MCP servers by scope, in Claude Code's priority order:
 | **Project** | the folder's `.mcp.json` | Approval, creation and removal |
 | **User** | `~/.claude.json`, in `mcpServers` | Nothing |
 | **Organization** | `managed-mcp.json` in the managed folder | Nothing |
+| **Codex: project** | `[mcp_servers.<name>]` tables of the folder's `.codex/config.toml`, which Codex reads only in trusted folders | Nothing |
+| **Codex: global** | `[mcp_servers.<name>]` tables of `~/.codex/config.toml` or `$CODEX_HOME/config.toml` | Nothing |
 
 With `CLAUDE_CONFIG_DIR` set, the file read is `$CLAUDE_CONFIG_DIR/.claude.json`. Each row shows the transport (`stdio`, `http` or `sse`) and the command or URL. Arguments that look like secrets, credentials and URL query strings are hidden, and environment variables and headers are not shown. A server with the same name in a higher-priority scope makes the other one **overridden**, and entries that cannot work, such as a `url` without `"type": "http"`, appear **with an error** and the reason.
+
+Codex servers are read-only and do not override Claude Code ones, because each program reads its own list. A server with `enabled = false` appears **disabled**; one with `url` is `http`. Clicking the name opens `config.toml` at the server's table; change them through the file or the `codex mcp` command. Servers written as inline tables (`mcp_servers.x = { ... }`) are not listed.
 
 The state comes from Claude Code's configuration:
 
@@ -294,6 +331,10 @@ The hook runs nothing from the project (not even `git`): it only reads files. It
 
 Turning on the change log configures the launcher's own handlers in `.claude/settings.local.json` (`PreToolUse` and `PostToolUse` for edits and, with command capture, `UserPromptSubmit` and `Stop`) and copies the script to `.claude/launcher-changes/`. The hook command uses a separate executable and arguments. Mixed groups keep third-party handlers; invalid JSON or a concurrent change block the configuration update.
 
+With only the Codex extension installed and `hookExecutionMode` set to `auto`, the change log uses only `.codex/hooks.json` for hooks and keeps history in `.claude/launcher-changes/`.
+
+With the Codex extension or its data folder (`~/.codex` or `CODEX_HOME`) and command capture on, turning on the log also writes `UserPromptSubmit` and `Stop` to `.codex/hooks.json`, with the same script, as the line `node "<script>" turn-start` (Codex only accepts a shell line; a path with quotes, `$`, a backtick or `%` blocks the write). Codex edits through `apply_patch`, with no file path in its input, so its changes come in through turn capture, as **Changed by a command**, without request or explanation. Codex only runs these hooks in trusted folders and after they are approved in its `/hooks`; the approval covers the exact command text, which does not change between updates. A Codex session may start in a subfolder: the script finds the root from where it was installed. Repair, when the extension starts, only keeps in step the Codex handlers that turning on the log installed: it never creates `.codex/hooks.json`. Turning the log off removes these handlers and keeps third-party ones; an invalid `.codex/hooks.json` is left as it is and only produces a warning, without undoing the Claude registration. Unlike `settings.local.json`, `.codex/hooks.json` is not ignored by git: do not commit it, because the script path belongs to this machine.
+
 `auto` mode requires a capability proven in the schema. `exec` mode is an explicit choice, meant for a harness whose compatibility with that format has been verified. `disabled` mode turns off the managed hooks. There is no automatic fallback through a shell. The hook only observes the edit: a capture failure neither authorizes nor prevents Claude's original operation.
 
 When the extension updates, the script of already configured hooks is repaired automatically, when the capability, the policy and write ownership allow it. A paused capture stays paused. Blocks are reported; to turn the change log back on, use **Turn On Change Log** and start a new conversation, so Claude loads the configuration.
@@ -327,7 +368,8 @@ The history holds local copies in plain text, without encryption of its own. The
 | --- | --- | --- |
 | `claudeCodeLauncher.inlineChanges` | `true` | Shows the review marks |
 | `claudeCodeLauncher.manageEditorGroups` | `false` | Turns on group and preference management |
-| `claudeCodeLauncher.showStatusBarItem` | `true` | Shows the **Claude** status bar item, which opens the chat |
+| `claudeCodeLauncher.defaultChat` | `auto` | Chat for shortcuts and new tabs |
+| `claudeCodeLauncher.showStatusBarItem` | `true` | Shows the default chat in the status bar |
 | `claudeCodeLauncher.hookExecutionMode` | `auto` | `auto`, `exec` or `disabled`. Machine setting: a project's `settings.json` does not change it |
 | `claudeCodeLauncher.historyExcludedPatterns` | Sensitive file patterns | Exclusions for new copies; accepts `*`, `**` and `?`. Patterns from a project's `settings.json` add to the user's and do not replace them |
 | `claudeCodeLauncher.historyRetentionDays` | `30` | Retention of the reviewed history; `0` turns off cleanup by age |
@@ -411,7 +453,9 @@ What was verified and what was not is in [VERIFICATION.md](VERIFICATION.md#remot
 
 The **Orchestrator** tab of the launcher view (**Show Orchestrator**) sends a request to the `orquestra` CLI and shows its jobs. The CLI does all the work: it plans, routes each step to Claude Code or Codex, commits, runs the project test and opens the PR. The models only edit the files of the step they are handed. The extension never runs `git` or `gh`, and the request goes to the CLI through standard input, never on a command line or through a shell. The commands, the job file and every safety check are in the [orchestrator README](../orchestrator/README.md).
 
-1. Pick the folder (in a multi-root workspace) and the **Model** of the job, type the request and press **Plan**. The model plans and runs the steps; if it hits its quota, the other one takes over. The planner reads the project with no write tool and replies with a plan: a goal and steps, each with the files it may edit, the references it only reads, when it is done, a confidence and a risk. The typed request leaves the box only once the job exists, and the draft stays there if you close the view.
+Under **Model**, choose **Team · Claude → Codex → Claude** for Claude to plan and Codex to implement after confirmation. Once tests pass, the agent that did not write most steps reviews the diff. If quota or access runs out, the available agent can take over planning or implementation. Without a cross review of the tested commit, the automatic PR waits for you to check **View diff**. This choice applies only to this job, including on resume, and enables review even if the project has `review: false`.
+
+1. Pick the folder (in a multi-root workspace) and the **Model** of the job, type the request and press **Plan**. Outside Team mode, the selected model plans and runs the steps. If it hits its quota, the other one takes over. The planner reads the project with no write tool and replies with a plan: a goal and steps, each with the files it may edit, the references it only reads, when it is done, a confidence and a risk. The typed request leaves the box only once the job exists, and the draft stays there if you close the view.
 2. When the request is not enough to plan, the planner replies with up to three questions. **Answer and plan** sends your answer, and it plans with it. **Plan without answering** lets it go on with its best assumptions, written in the plan.
 3. The plan shows up as a card, with the path and the turn cap of each step and the total. Nothing is edited yet and no branch exists. Right after planning, the CLI runs the project test on the starting commit (**Base test**), so you learn before any edit whether it already fails or leaves files in the working tree. **Ask for changes** sends a comment ("drop step 6"), and the planner redoes the plan from the previous one. The trash icon of a step removes it from the plan. **Confirm and run** creates the `orquestra/<id>-<slug>` branch, runs each step and commits it, then runs the project test. With **Open a PR at the end** checked on the card, it also pushes the branch and opens the PR with `gh`. The card says where the PR goes: into the base branch when the job started from a commit already in it, otherwise into the branch the job started from, so the PR never carries commits that are not the job's. **Discard plan** deletes the job.
 4. While a command runs, the tab shows the live log, with each tool the model uses and the turn it is on, and **Stop**. Stop ends the CLI, and the CLI ends the model and the test it started.
@@ -419,7 +463,7 @@ The **Orchestrator** tab of the launcher view (**Show Orchestrator**) sends a re
    - **Try with more turns**, when a step ran out of turns (each new attempt gets twice as many, up to 40);
    - **Try with codex** (or claude) and **Skip step**;
    - **Resume** and **Resume, discarding leftovers**, which first drops the half-done edit of an interrupted step;
-   - **Continue in chat**, which copies the job context (the request, the step, where it stopped and the end of the test output) and opens a new Claude Code conversation;
+   - **Continue in chat**, which copies the job context (the request, the step, where it stopped and the end of the test output) and opens a conversation in the default chat;
    - **Archive**, which takes the job off the list without touching its branch.
 
 A red test gets up to two repairs, the second one on the other model. When a model hits its quota, the step goes to the other one; with neither available, the job pauses (**paused: quota**) until you resume it. A step that touches a denied file, edits files outside its list or commits by itself stops the job (**needs you**), and nothing of it is committed. The working tree is the one you edit in: before it discards an attempt, the CLI copies its files to `.orquestra/jobs/<id>.runs/discarded-…/` (except those on the deny list), so a file you saved during the step is not lost. If the checkout moves to another branch in the middle of a step, the job stops and discards nothing. Only one job at a time uses the working tree: two windows, or the terminal and the tab, never plan or run at once in the same repository (the lock is `.git/orquestra.lock`). A job whose branch was deleted after steps were committed on it stops instead of quietly redoing them. A repair changes only the files of the plan, and the `.orquestra/` folder is out of the models' reach, so none of them can swap the test command it is judged by. With Claude, the deny list is also a permission rule: it does not even read a denied file.
@@ -447,7 +491,7 @@ The models run with the login of the person at the editor: `ANTHROPIC_API_KEY`, 
 
 ## Operational commands
 
-All commands are in the **Launcher for Claude Code** category of the palette, in addition to the actions in the views.
+All commands are in the **Launcher for Claude Code & Codex** category of the palette, in addition to the actions in the views.
 
 | Command | Purpose |
 | --- | --- |
@@ -455,18 +499,18 @@ All commands are in the **Launcher for Claude Code** category of the palette, in
 | New Conversation in Tab | Request a new conversation |
 | Install Claude Code | Install the official extension, through an explicit action |
 | Show Conversations and Changes / Skills / Plugins / Rules / Agents / MCP Servers / Permissions / Hooks / Orchestrator / Settings | Switch the tabs of the launcher view |
-| Show Claude's Changes | Open the larger panel |
+| Show AI Changes | Open the larger panel |
 | Refresh Changes | Read the history and review state again |
 | Turn On / Turn Off Change Log | Manage the launcher's own hooks |
 | Clear Reviewed History | Clear the eligible history, keeping recovery |
 | Delete All Local Review Data | Coordinated full cleanup, with confirmation |
 | Release Review to Another Window | End the local ownership of the review |
 | Recover Locked Review | Take over a released review or recover from an owner proven to have ended |
-| Accept / Reject All Pending Changes by Claude | Review the admitted batch |
+| Accept / Reject All Pending AI Changes | Review the admitted batch |
 | Undo Last Reject | Recover the last batch, keeping the items that cannot be restored |
 | Toggle Change Markers in Code | Change the inline presentation |
-| Next / Previous Change by Claude | Navigate through the hunks |
-| Accept / Reject Claude's Hunk at Cursor | Decide the hunk under the cursor, with the lens's signature |
+| Next / Previous AI Change | Navigate through the hunks |
+| Accept / Reject the AI's Hunk at Cursor | Decide the hunk under the cursor, with the lens's signature |
 | Copy Changes Summary (Markdown) | Copy the visible changes, by request, for a PR description |
 | Open the Walkthrough | Open the getting started guide |
 

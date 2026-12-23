@@ -66,7 +66,7 @@ export default tseslint.config(
 		languageOptions: {
 			ecmaVersion: 2022,
 			sourceType: 'script',
-			globals: readonly(['window', 'document', 'acquireVsCodeApi', 'setInterval', 'clearInterval', 'setTimeout', 'clearTimeout', 'Event', 'console']),
+			globals: readonly(['window', 'document', 'acquireVsCodeApi', 'setInterval', 'clearInterval', 'setTimeout', 'clearTimeout', 'Event', 'Node', 'HTMLDetailsElement', 'requestAnimationFrame', 'console']),
 		},
 		rules: javascriptRules,
 	},

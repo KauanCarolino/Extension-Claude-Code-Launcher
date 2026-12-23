@@ -1,6 +1,8 @@
+import * as os from 'node:os';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { createSkill, DISABLED_FILE, globalSkillsRoot, scanSkills, scanSynced, setSkillEnabled, SKILL_FILE, validSkillName, type SkillInfo, type SkillScope } from './skills';
+import { localCodexHome } from './codex-sessions';
 import { t } from './i18n';
 import { deleteToTrash, revealPath } from './remote';
 
@@ -10,19 +12,30 @@ const projectRoots = (): Array<{ root: string; name: string }> => (vscode.worksp
 	.filter((folder) => folder.uri.scheme === undefined || folder.uri.scheme === 'file')
 	.map((folder) => ({ root: path.join(folder.uri.fsPath, '.claude', 'skills'), name: folder.name || path.basename(folder.uri.fsPath) }));
 
+/** `.agents/skills` ao lado do `.claude/skills` da mesma pasta. */
+const codexProjectRoot = (claudeRoot: string): string => path.join(claudeRoot, '..', '..', '.agents', 'skills');
+/** Skills do usuário no Codex: a pasta atual e a antiga, que ele ainda lê. */
+const codexGlobalRoots = (): string[] => [path.join(os.homedir(), '.agents', 'skills'), path.join(localCodexHome(), 'skills')];
+
 type ListedSkill = SkillInfo & { folder?: string };
 
 async function loadSkills(): Promise<ListedSkill[]> {
 	const projects = projectRoots();
-	const [globalSkills, synced, ...projectSkills] = await Promise.all([
+	const [globalSkills, synced, codexGlobal, ...projectSkills] = await Promise.all([
 		scanSkills(globalRoot(), 'global'),
 		scanSynced(globalRoot()),
+		// A posição no id separa as duas pastas globais do Codex, que podem ter skills de mesmo nome.
+		Promise.all(codexGlobalRoots().map(async (root, position) => (await scanSkills(root, 'codexGlobal'))
+			.map((skill): ListedSkill => ({ ...skill, id: `${skill.id}@${position}` })))),
 		// A primeira pasta mantém os ids de sempre; as outras recebem um sufixo.
-		...projects.map(async (project, position) => (await scanSkills(project.root, 'project')).map((skill): ListedSkill => ({
+		...projects.map(async (project, position) => [
+			...await scanSkills(project.root, 'project'),
+			...await scanSkills(codexProjectRoot(project.root), 'codex'),
+		].map((skill): ListedSkill => ({
 			...skill, id: position === 0 ? skill.id : `${skill.id}@${position}`, folder: projects.length > 1 ? project.name : undefined,
 		}))),
 	]);
-	return [...projectSkills.flat(), ...globalSkills, ...synced];
+	return [...projectSkills.flat(), ...globalSkills, ...synced, ...codexGlobal.flat()];
 }
 
 /** Pasta de skills onde criar: a única aberta ou a que o usuário escolher. */
@@ -103,7 +116,7 @@ export function registerSkills(context: vscode.ExtensionContext, postToView: (me
 	let watchers: vscode.Disposable[] = [];
 	const rewatch = () => {
 		watchers.forEach((w) => w.dispose());
-		watchers = [globalRoot(), ...projectRoots().map((project) => project.root)].map((root) => {
+		watchers = [globalRoot(), ...codexGlobalRoots(), ...projectRoots().flatMap((project) => [project.root, codexProjectRoot(project.root)])].map((root) => {
 			const w = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(root), '**'));
 			w.onDidCreate(() => controller.refresh()); w.onDidDelete(() => controller.refresh()); w.onDidChange(() => controller.refresh());
 			return w;

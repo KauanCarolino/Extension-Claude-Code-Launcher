@@ -1,7 +1,7 @@
-# Uma pasta de projeto
+# Organização por projeto
 
-As conversas do Claude Code ficam indexadas pela pasta em que foram abertas, e a revisão guarda seus dados dentro dela, em `.claude/launcher-changes/`.
+As conversas são associadas à pasta em que foram iniciadas, e os dados da revisão ficam dentro dela, em `.claude/launcher-changes/`.
 
-Essa pasta recebe um `.gitignore` próprio: nada dela vai para o repositório.
+Esse diretório tem um `.gitignore` próprio: nada dele é enviado ao repositório.
 
-Workspaces com várias pastas funcionam: cada pasta tem o seu registro e as suas skills, regras e servidores MCP.
+Em workspaces com várias pastas, cada uma mantém o próprio registro, além de skills, regras e servidores MCP.

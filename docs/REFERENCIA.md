@@ -1,4 +1,4 @@
-# Referência do Launcher for Claude Code
+# Referência do Launcher for Claude Code & Codex
 
 Descrição completa do comportamento, dos dados locais e da validação. Para uma visão rápida, veja o [README](../README.pt-BR.md). [English version](REFERENCE.md).
 
@@ -24,7 +24,7 @@ Descrição completa do comportamento, dos dados locais e da validação. Para u
 ## Requisitos e compatibilidade
 
 - Visual Studio Code **1.94.0 ou superior**. No Cursor, a API do editor deve ser compatível; os alvos verificados constam na tabela abaixo.
-- Extensão oficial Claude Code, necessária para abrir conversas. Sua instalação ocorre somente mediante a ação explícita **Instalar**.
+- A extensão oficial do Claude Code (`anthropic.claude-code`) ou do Codex (`openai.chatgpt`) para abrir o respectivo chat.
 - Workspace confiável e arquivos locais, necessários para a revisão e a captura. O launcher permanece desabilitado no Restricted Mode.
 - Node.js **22 ou superior** no `PATH` da máquina onde está o workspace (numa janela remota, a remota), tanto para o fluxo de desenvolvimento quanto para a execução do hook. O Node embutido no Extension Host é independente do Node do terminal. Quando o registro está configurado e o comando `node` não é localizado no `PATH` da janela, o painel **Mudanças** emite um aviso, que cessa assim que um evento de captura é observado.
 - Em workspaces virtuais, a revisão e o registro ficam indisponíveis, pois exigem pastas no disco local. A abertura do chat depende do suporte da extensão oficial a esse tipo de workspace, o que não foi verificado.
@@ -43,26 +43,55 @@ A abrangência dos testes, o que eles não comprovam e a verificação de hooks 
 
 1. Em **Extensions**, abrir o menu `…` e selecionar **Install from VSIX**.
 2. Selecionar o arquivo `launcher-for-claude-code-<versão>.vsix`.
-3. Abrir a pasta do projeto e executar um comando da categoria **Launcher for Claude Code**.
-4. Para registrar novas mudanças, executar **Ativar registro de mudanças** e iniciar uma nova conversa do Claude.
+3. Abrir a pasta do projeto e executar um comando da categoria **Launcher for Claude Code & Codex**.
+4. Para registrar mudanças, ative o registro e inicie uma nova conversa. No Codex, aprove os hooks em `/hooks`.
 
 A atualização do pacote não publica a extensão nem envia o histórico a serviço externo. Os dados locais podem conter código e trechos de conversas; a política de armazenamento é descrita na seção [Hooks e dados locais](#hooks-e-dados-locais).
 
 ## Primeiros passos e idioma
 
-O guia **Primeiros passos com o Launcher for Claude Code** (comando **Abrir o passo a passo**, ou o menu `…` da view do launcher) percorre as cinco etapas: instalar o Claude Code, abrir a pasta do projeto, ativar o registro, começar uma conversa nova e revisar. Cada etapa é marcada como concluída quando a ação acontece. O editor abre o guia sozinho na primeira instalação, salvo se `workbench.welcomePage.walkthroughs.openOnInstall` estiver desligado.
+O guia **Primeiros passos com o Launcher for Claude Code & Codex** (comando **Abrir o passo a passo**, ou o menu `…` da view do launcher) percorre as cinco etapas: instalar o Claude Code ou o Codex, abrir a pasta do projeto, ativar o registro, começar uma conversa nova e revisar. Cada etapa é marcada como concluída quando a ação acontece. O editor abre o guia sozinho na primeira instalação, salvo se `workbench.welcomePage.walkthroughs.openOnInstall` estiver desligado.
 
 Quando o registro está ativo mas nenhum evento do hook foi observado, o painel **Mudanças** troca o estado vazio por **Registro ativado: falta uma conversa nova**, com o botão **Nova conversa**: as conversas abertas antes da ativação não carregam o hook.
 
 A interface segue o idioma do editor: português quando ele está em português, inglês nos demais. A opção `claudeCodeLauncher.language` (`auto`, `en` ou `pt-br`) fixa um idioma; a troca vale por completo depois de recarregar a janela. Títulos de comandos, configurações e o guia vêm do manifesto e sempre seguem o idioma do editor.
 
+## Chat do Launcher
+
+A view **Chat do Launcher** fica na barra lateral secundária, ao lado do Claude Code e do Codex. Onde o editor não aceita extensões nessa barra (VS Code antigo e Cursor), ela ganha um ícone próprio na barra de atividades. Ela mantém conversas em abas, em que o Claude Code e o Codex podem se revezar, cada aba vinculada a uma pasta local do workspace. Por trás, executa o programa que vem na extensão oficial (ou o `claude`/`codex` do `PATH`), com o login já feito lá: `claude -p` em `stream-json` e `codex app-server`.
+
+- **Login:** quando o `claude auth status` ou o `codex login status` responde que não há login, a view e a aba Conversas mostram **Fazer login**, que roda `claude auth login` ou `codex login` num terminal. O botão não bloqueia o envio; se a CLI falhar ou não responder, ele não aparece. Depois do login, o agente da aba é reaberto.
+- **Abas:** o botão de nova conversa abre outra aba. Cada aba tem o próprio agente, modelo, modo, rascunho e fila, e continua trabalhando quando outra está à vista: o ícone dela gira enquanto o agente trabalha e vira um sino quando ele espera uma resposta sua. Cada aba aberta mantém um processo do agente. Ao recarregar a janela, as abas com conversa voltam, com o agente, o modelo e o modo de cada uma; o processo e as mensagens anteriores só são carregados quando a aba é vista. Uma aba em que os dois agentes conversaram volta com o último que respondeu e mostra só a parte dele. Fechar uma aba que está trabalhando ou tem mensagens na fila pede confirmação.
+- **Histórico:** o botão do relógio lista as conversas do Claude Code e do Codex na pasta e abre a escolhida em outra aba, com as mensagens anteriores. No Claude, são lidos os últimos 4 MiB da conversa, inclusive trechos abandonados ao voltar no tempo.
+- **Recomeçar:** no Claude Code, `/clear` esvazia a aba e começa outra conversa; a anterior continua no histórico. A fila, o modelo e o modo ficam. Se a conversa de uma aba não estiver mais no computador (o Claude Code apaga as antigas, por padrão, após 30 dias), a aba avisa e segue como uma conversa nova.
+- **Configurações:** a engrenagem abre a aba Configurações do launcher.
+- **Pasta e título.** A primeira conversa começa na primeira pasta local. Em um workspace com várias pastas, clique no nome da pasta na caixa de mensagem para abrir outra aba no projeto escolhido. O histórico e os links seguem essa pasta. Clique duas vezes na aba ou pressione F2 com ela em foco para renomeá-la.
+- **Contexto e busca.** Digite `@` no início ou depois de um espaço para escolher um arquivo entre até 5.000 resultados da pasta. Com texto selecionado no editor, `@selection` insere o trecho na caixa. Com problemas na pasta, `@problems` insere até 50 erros e avisos. Confira o texto antes de enviar. Use Ctrl+F ou Cmd+F no chat para buscar entre as mensagens carregadas da aba. A busca também está no menu `/`.
+- **Recuperação.** O estado local do workspace guarda o texto dos pedidos pendentes e em andamento e os nomes dos anexos. Ao recarregar, eles voltam pausados. Confira o histórico antes de liberar um pedido interrompido, pois o agente pode já ter feito parte do trabalho. Use o lápis para mover um pedido da fila para a caixa vazia e anexar novamente os arquivos. O lápis numa mensagem anterior copia o texto para um novo envio e preserva o histórico.
+- **Fila:** uma mensagem enviada enquanto o agente trabalha espera a vez, acima da caixa. Cada uma pode subir na fila, ser pausada ou ser cancelada; a pausada fica onde está e as outras passam por ela. **Parar** e um turno que termina em erro pausam a fila inteira, até você liberar cada mensagem. O arquivo aberto vale o do momento do envio; o modelo e o modo, os do momento em que a mensagem sai da fila.
+- **Agente, modelo e intensidade** ficam no mesmo menu. A lista de modelos e de níveis vem do próprio agente. A intensidade fica fixa no pé do menu enquanto os modelos rolam.
+- **Etiqueta da resposta:** cada resposta mostra o agente, o modelo e a intensidade usados no envio, como `Codex - GPT (Média)`. Nas respostas retomadas do histórico aparece só o agente.
+- **Arquivos citados:** um link para arquivo na resposta, ou um trecho como `src/a.ts:10`, abre o arquivo no editor, na linha citada. Só abrem arquivos dentro da pasta do projeto.
+- **Copiar:** ao passar o mouse, cada resposta e cada bloco de código mostram um botão de copiar. A resposta é copiada em Markdown.
+- **Troca de agente:** o Claude Code e o Codex continuam a mesma conversa, na mesma aba. Quem entra recebe, junto da sua próxima mensagem, o que perdeu: as mensagens, as respostas, os planos e um resumo das ferramentas usadas, sem a saída delas, até 60.000 caracteres. Acima disso, os primeiros 12.000 e o final são preservados, com uma marca no trecho omitido. Isso conta no uso do agente que recebe. Cada um mantém nesta aba o próprio modelo, intensidade e modo. A troca espera a resposta em andamento terminar e encerra o processo do agente que sai, com o que ele deixou rodando em segundo plano e o que foi liberado com **Permitir nesta conversa**; ao voltar, ele retoma a própria sessão. Um comando `/` do Claude vai sozinho, e o contexto espera a mensagem seguinte. No histórico, cada agente guarda só a parte dele: são duas conversas.
+- **Barra dos plugins:** o que um plugin do Claude Code desenha acima da caixa na extensão oficial aparece também aqui, com o nome do plugin. Com o ponytail são o nível, o custo e o tempo da conversa e os botões **Review**, **Audit**, **Board** e **Details**. Um botão que envia um comando, como o **Review**, começa uma resposta com o modelo e o modo escolhidos no chat, e o comando aparece na conversa. Os botões esperam a resposta em andamento terminar. Um Claude Code antigo, sem suporte a ela, funciona como antes. São desenhados textos e botões; gráficos, campos e painéis de plugins ficam de fora.
+- **Barra do ponytail no Codex:** o Codex não desenha barras de plugins, então o chat monta uma igual à do ponytail quando as skills dele estão ativas no Codex. No lugar do custo, que o Codex não informa, ela mostra os tokens da conversa. **Review**, **Audit** e os níveis enviam a skill correspondente, como `$ponytail:ponytail-review`; a troca de nível vai sozinha na mensagem. **Board** abre o quadro que o ponytail grava a partir do Claude Code, quando ele existe; as conversas do Codex não entram nele. O nível vem dos hooks do ponytail, que o Codex só roda depois de aprovados no `/hooks`. Sem eles, vale o último nível escolhido na conversa; antes do primeiro turno a barra mostra `level`.
+- **Comandos:** o botão ao lado do `+`, ou `/` na caixa vazia, lista os comandos e as skills do agente. No Codex, as skills entram como `$nome`.
+- **Arquivos:** o `+` anexa até 20 por mensagem. Imagens PNG, JPEG, GIF e WebP vão como imagem (no Claude, até 5 MB); os outros, pelo caminho. O arquivo aberto no editor dentro da pasta da aba também é citado pelo caminho; o `×` da etiqueta o retira.
+- **Colar:** `Ctrl+V` (`Cmd+V`) na caixa aceita texto, imagens e arquivos copiados no gerenciador de arquivos do sistema, até 20 MB cada. O editor não revela de onde veio um arquivo colado, então o agente recebe uma cópia temporária, apagada ao fechar a aba ou a janela; para ele editar o original, use o `+`. Texto além de 400.000 caracteres vira um arquivo anexado.
+- **Perguntas:** quando o Claude Code, o Codex ou um servidor MCP pergunta algo, a view mostra um formulário com as opções ou os campos pedidos. Nas perguntas do Claude Code, você também pode escrever outra resposta. O que você já preencheu continua lá ao trocar de aba ou de painel, menos as senhas, que também não aparecem na conversa. Um servidor MCP pode ainda pedir para abrir um endereço: ele aparece por inteiro e só abre no navegador se você aceitar. Um pedido que a view não sabe mostrar é recusado, com um aviso na conversa.
+- **Modo de permissão:** **Manual**, **Aceitar edições**, **Plano** e **Automático**. No Codex, eles viram a política de aprovação e o sandbox: só leitura no Plano, escrita na pasta do projeto e sem rede nos demais. Nenhum modo ignora as permissões. **Permitir nesta conversa** não grava regra nas configurações do projeto. Os pedidos do Codex para usar uma ferramenta de um servidor MCP aparecem como os outros.
+
+Agente, modelo, intensidade e modo ficam guardados e valem a partir da próxima mensagem. As conversas continuam com a view fechada, mas recarregar a janela interrompe a resposta em andamento e pausa as filas. As conversas também podem ser reabertas pelo histórico da view ou, na extensão oficial, pela aba **Conversas**. O registro de mudanças funciona como nas conversas oficiais. A view não tem ditado nem voltar no tempo.
+
 ## Conversas
 
-O ícone de balão no título do editor e o item **Claude** na barra de status abrem a barra lateral oficial. Os comandos **Nova conversa em aba** e **Abrir chat em nova aba** utilizam o editor de conversas do Claude. A opção `claudeCodeLauncher.showStatusBarItem` esconde o item da barra de status.
+Em **Configurações → Geral → Chat padrão**, escolha `codex`, `claude` ou `auto`. Em `auto`, o launcher usa o Claude Code quando disponível e o Codex quando só ele está instalado. O ícone no título do editor e a barra de status abrem a lateral do chat escolhido. Os comandos de nova aba usam o mesmo chat. A escolha independe do modelo do Orquestrador e cada conversa salva reabre na extensão de origem.
 
-O contêiner **Launcher for Claude Code**, na barra de atividades, contém a view homônima, que apresenta uma barra de abas no topo: **Conversas**, **Skills** (consulte [Gerenciamento de skills](#gerenciamento-de-skills)), **Plugins** (consulte [Plugins](#plugins)), **Regras**, **Agentes**, **MCP** (consulte [Regras, agentes e MCP](#regras-agentes-e-mcp)), **Permissões** e **Hooks** (consulte [Permissões e hooks](#permissões-e-hooks)), **Orquestrador** e, por último, **Configurações** (consulte [Configurações do launcher](#configurações-do-launcher)). A aba ativa mostra o nome; as demais, só o ícone. A aba **Conversas** exibe:
+O contêiner **Launcher for Claude Code & Codex**, na barra de atividades, contém a view homônima, que apresenta uma barra de abas no topo: **Conversas**, **Skills** (consulte [Gerenciamento de skills](#gerenciamento-de-skills)), **Plugins** (consulte [Plugins](#plugins)), **Regras**, **Agentes**, **MCP** (consulte [Regras, agentes e MCP](#regras-agentes-e-mcp)), **Permissões** e **Hooks** (consulte [Permissões e hooks](#permissões-e-hooks)), **Orquestrador** e, por último, **Configurações** (consulte [Configurações do launcher](#configurações-do-launcher)). A aba ativa mostra o nome; as demais, só o ícone. A aba **Conversas** exibe:
 
-- **Nova conversa**, que começa uma conversa nova na barra lateral oficial (em aba, onde o editor mostraria essa barra dentro do Explorer, como no Cursor);
+- **Nova conversa no Claude Code**, que começa uma conversa nova na barra lateral oficial (em aba, onde o editor mostraria essa barra dentro do Explorer, como no Cursor);
+- **Nova conversa no Codex**, exibido quando a extensão do Codex da OpenAI (`openai.chatgpt`) está instalada, que abre um agente novo do Codex numa aba (`chatgpt.newCodexPanel`);
 - uma lista de conversas, com uma linha por item e o tempo à direita:
   - **Abertas**: conversas abertas em aba, com ponto cheio na aba ativa e vazado nas demais. O clique move o foco para a aba; o botão **×**, exibido ao passar o ponteiro, fecha-a;
   - **Hoje**, **Ontem**, **Esta semana**, **Este mês** e **Mais antigas**: até 15 conversas recentes das pastas locais do workspace, excluídas as já abertas. O clique retoma a conversa em uma aba;
@@ -70,7 +99,7 @@ O contêiner **Launcher for Claude Code**, na barra de atividades, contém a vie
 
 O título da view oferece as ações **Nova conversa** e **Atualizar conversas**. A aba selecionada é preservada pela view, e os comandos **Mostrar conversas e mudanças**, **Mostrar skills**, **Mostrar regras**, **Mostrar agentes** e **Mostrar servidores MCP** também alternam entre elas. A lista é operável por teclado: `Tab` move o foco para ela e as setas para cima e para baixo percorrem as linhas.
 
-Os títulos são obtidos de `~/.claude/projects/` ou de `CLAUDE_CONFIG_DIR`, quando definido. A leitura é assíncrona, utiliza cache limitado e sinaliza quando a lista é parcial. Resultados de uma view já fechada são descartados.
+Os títulos são obtidos de `~/.claude/projects/` ou de `CLAUDE_CONFIG_DIR`, quando definido. A lista também traz as conversas do Codex iniciadas nas mesmas pastas, com a etiqueta **Codex**: elas vêm de `~/.codex/sessions/` (ou `CODEX_HOME`), com o nome do `session_index.jsonl` ou, sem nome lá, a primeira mensagem. O clique as abre na extensão do Codex (`openai.chatgpt`) pelo endereço `/local/<id>`. Execuções do orquestrador (`codex exec`) e subagentes ficam de fora, e só o começo dos 256 arquivos do Codex mudados mais recentemente é lido. A leitura é assíncrona, utiliza cache limitado e sinaliza quando a lista é parcial. Resultados de uma view já fechada são descartados.
 
 O launcher informa quando a extensão oficial está ausente, quando a ativação excede o tempo esperado, quando o comando não está disponível e quando a abertura da aba não é confirmada. Erros de autenticação informados pelo Claude orientam o usuário a efetuar login. O launcher não dispõe de API pública para consultar o estado de login, e a existência de uma aba aberta não comprova que uma nova conversa foi iniciada. Quando necessário, o endereço de abertura utiliza o protocolo do editor em uso, inclusive `cursor://`.
 
@@ -87,6 +116,8 @@ A aba **Skills** lista as skills do Claude Code, com busca e os seguintes filtro
 | **Projeto** | `.claude/skills/` de cada pasta local do workspace |
 | **Global** | `~/.claude/skills/`, ou `$CLAUDE_CONFIG_DIR/skills/` quando a variável está definida |
 | **claude.ai** | Skills sincronizadas; somente leitura |
+| **Codex: projeto** | `.agents/skills/` de cada pasta local do workspace |
+| **Codex: global** | `~/.agents/skills/` e `~/.codex/skills/` (ou `$CODEX_HOME/skills/`); pastas que começam com ponto, como a `.system` do Codex, ficam de fora |
 
 Enquanto qualquer aba diferente de **Conversas** está ativa, a view **Mudanças** permanece oculta, sendo exibida novamente ao se selecionar **Conversas**.
 
@@ -135,6 +166,8 @@ A aba lista as instruções que o Claude Code carrega nas conversas:
 | **Projeto** | `CLAUDE.md`, `.claude/CLAUDE.md` e `CLAUDE.local.md` de cada pasta local do workspace, e `.claude/rules/**/*.md` |
 | **Global** | `~/.claude/CLAUDE.md` e `~/.claude/rules/**/*.md`, ou os mesmos caminhos em `$CLAUDE_CONFIG_DIR` |
 | **Organização** | `CLAUDE.md` gerenciado (`/etc/claude-code/`, `/Library/Application Support/ClaudeCode/` ou `C:\Program Files\ClaudeCode\`); somente leitura, exibido só quando existe |
+| **Codex: projeto** | `AGENTS.override.md` e `AGENTS.md` na raiz de cada pasta local do workspace, que o Codex lê |
+| **Codex: global** | `AGENTS.override.md` e `AGENTS.md` em `~/.codex/` ou `$CODEX_HOME` |
 
 Cada linha mostra o primeiro título ou a primeira linha do arquivo. Uma regra com `paths` no frontmatter exibe os globs em **Aplica-se a**; sem `paths`, a regra vale sempre. Os `CLAUDE.md` de subpastas, carregados sob demanda pelo Claude Code, não são listados.
 
@@ -158,8 +191,12 @@ A aba lista os servidores MCP por escopo, na ordem de prioridade do Claude Code:
 | **Projeto** | `.mcp.json` da pasta | Aprovação, criação e remoção |
 | **Usuário** | `~/.claude.json`, em `mcpServers` | Nada |
 | **Organização** | `managed-mcp.json` na pasta gerenciada | Nada |
+| **Codex: projeto** | tabelas `[mcp_servers.<nome>]` do `.codex/config.toml` da pasta, que o Codex só lê em pastas confiáveis | Nada |
+| **Codex: global** | tabelas `[mcp_servers.<nome>]` do `~/.codex/config.toml` ou `$CODEX_HOME/config.toml` | Nada |
 
 Com `CLAUDE_CONFIG_DIR` definido, o arquivo lido é `$CLAUDE_CONFIG_DIR/.claude.json`. Cada linha mostra o transporte (`stdio`, `http` ou `sse`) e o comando ou a URL. Argumentos com aparência de segredo, credenciais e query strings de URLs são ocultados, e variáveis de ambiente e cabeçalhos não são exibidos. Um servidor de mesmo nome em escopo de prioridade maior torna o outro **sobreposto**, e entradas que não podem funcionar, como uma `url` sem `"type": "http"`, aparecem **com erro** e o motivo.
+
+Os servidores do Codex são somente leitura e não sobrepõem os do Claude Code, porque cada programa lê a própria lista. Um servidor com `enabled = false` aparece **desativado**; um com `url` é `http`. O clique no nome abre o `config.toml` na tabela do servidor; mude-os pelo arquivo ou pelo comando `codex mcp`. Servidores escritos como tabelas em linha (`mcp_servers.x = { ... }`) não são listados.
 
 O estado vem da configuração do Claude Code:
 
@@ -294,6 +331,10 @@ O hook não executa nada do projeto (nem `git`): só lê arquivos. Ele não escr
 
 A ativação do registro configura handlers próprios em `.claude/settings.local.json` (`PreToolUse` e `PostToolUse` para as edições e, com a captura por comando, `UserPromptSubmit` e `Stop`) e copia o script para `.claude/launcher-changes/`. O comando do hook utiliza executável e argumentos separados. Grupos mistos preservam os handlers de terceiros; JSON inválido ou alteração concorrente bloqueiam a atualização da configuração.
 
+Com apenas a extensão do Codex instalada e `hookExecutionMode` em `auto`, o registro usa somente `.codex/hooks.json` para os hooks e mantém o histórico em `.claude/launcher-changes/`.
+
+Com a extensão do Codex ou a pasta de dados dele (`~/.codex` ou `CODEX_HOME`) e a captura por comando ligada, a ativação também grava `UserPromptSubmit` e `Stop` em `.codex/hooks.json`, com o mesmo script, como a linha `node "<script>" turn-start` (o Codex só aceita uma linha de shell; um caminho com aspas, `$`, crase ou `%` bloqueia a gravação). O Codex edita por `apply_patch`, sem caminho de arquivo na entrada, então as mudanças dele entram pela captura do turno, como **Mudou por comando**, sem pedido nem explicação. O Codex só roda esses hooks em pastas confiáveis e depois de aprovados no `/hooks` dele; a aprovação vale para o texto exato do comando, que não muda entre atualizações. A sessão do Codex pode começar numa subpasta: o script acha a raiz pelo lugar onde foi instalado. O reparo, quando a extensão inicia, só acompanha os handlers do Codex que a ativação instalou: nunca cria o `.codex/hooks.json`. Desativar o registro tira esses handlers e preserva os de terceiros; um `.codex/hooks.json` inválido fica como está e só gera aviso, sem desfazer o registro do Claude. Diferente do `settings.local.json`, o `.codex/hooks.json` não é ignorado pelo git: não o envie, porque o caminho do script é desta máquina.
+
 O modo `auto` exige capacidade comprovada no schema. O modo `exec` é uma escolha explícita, destinada a harness cuja compatibilidade com esse formato tenha sido verificada. O modo `disabled` desliga os hooks geridos. Não existe fallback automático por shell. O hook apenas observa a edição: uma falha de captura não autoriza nem impede a operação original do Claude.
 
 Na atualização da extensão, o script dos hooks já configurados é reparado automaticamente, quando a capacidade, a política e a propriedade da escrita o permitem. Uma captura pausada permanece pausada. Os bloqueios são informados; para reativar o registro, utiliza-se **Ativar registro de mudanças** e inicia-se uma nova conversa, a fim de que o Claude carregue a configuração.
@@ -327,7 +368,8 @@ O histórico contém cópias locais em texto, sem criptografia própria. As excl
 | --- | --- | --- |
 | `claudeCodeLauncher.inlineChanges` | `true` | Exibe as marcas de revisão |
 | `claudeCodeLauncher.manageEditorGroups` | `false` | Habilita a gestão de grupos e preferências |
-| `claudeCodeLauncher.showStatusBarItem` | `true` | Mostra o item **Claude** da barra de status, que abre o chat |
+| `claudeCodeLauncher.defaultChat` | `auto` | Chat dos atalhos e das novas abas |
+| `claudeCodeLauncher.showStatusBarItem` | `true` | Mostra o chat padrão na barra de status |
 | `claudeCodeLauncher.hookExecutionMode` | `auto` | `auto`, `exec` ou `disabled`. Opção da máquina: o `settings.json` de um projeto não a altera |
 | `claudeCodeLauncher.historyExcludedPatterns` | Padrões de arquivos sensíveis | Exclusões de novas cópias; aceita `*`, `**` e `?`. Os padrões do `settings.json` de um projeto somam-se aos do usuário e não os substituem |
 | `claudeCodeLauncher.historyRetentionDays` | `30` | Retenção do histórico revisado; `0` desabilita a limpeza por idade |
@@ -411,7 +453,9 @@ O que foi verificado e o que não foi está em [VERIFICACAO.md](VERIFICACAO.md#a
 
 A aba **Orquestrador** da view do launcher (**Mostrar orquestrador**) envia um pedido à CLI `orquestra` e mostra os jobs dela. Quem faz o trabalho é a CLI: ela planeja, distribui cada passo entre o Claude Code e o Codex, faz os commits, roda o teste do projeto e abre o PR. Os modelos só editam os arquivos do passo que recebem. A extensão nunca roda `git` nem `gh`, e o pedido chega à CLI pela entrada padrão, nunca numa linha de comando nem por um shell. Os comandos, o arquivo do job e cada verificação de segurança estão no [README do orquestrador](../orchestrator/README.md) (em inglês).
 
-1. Escolha a pasta (num workspace com várias pastas) e o **Modelo** da tarefa, escreva o pedido e clique em **Planejar**. O modelo planeja e executa os passos; se ele bater na cota, o outro assume. O planner lê o projeto sem nenhuma ferramenta de escrita e responde com um plano: um objetivo e os passos, cada um com os arquivos que pode editar, as referências que só lê, quando ele está pronto, uma confiança e um risco. O pedido digitado só sai da caixa quando o job é criado, e o rascunho continua lá se você fechar a view.
+Em **Modelo**, escolha **Equipe · Claude → Codex → Claude** para o Claude planejar e o Codex implementar após a confirmação. Depois dos testes, o agente que não fez a maioria dos passos revisa o diff. Se faltar cota ou acesso, o agente disponível pode assumir o planejamento ou a execução. Sem revisão cruzada do commit testado, o PR automático fica retido para você conferir em **Ver diff**. A escolha vale só para a tarefa, inclusive ao retomá-la, e ativa a revisão mesmo se o projeto tiver `review: false`.
+
+1. Escolha a pasta (num workspace com várias pastas) e o **Modelo** da tarefa, escreva o pedido e clique em **Planejar**. Fora do modo Equipe, o modelo escolhido planeja e executa os passos. Se ele bater na cota, o outro assume. O planner lê o projeto sem nenhuma ferramenta de escrita e responde com um plano: um objetivo e os passos, cada um com os arquivos que pode editar, as referências que só lê, quando ele está pronto, uma confiança e um risco. O pedido digitado só sai da caixa quando o job é criado, e o rascunho continua lá se você fechar a view.
 2. Se o pedido não basta para planejar, o planner responde com até três perguntas. **Responder e planejar** manda a resposta, e ele faz o plano com ela. **Planejar sem responder** deixa que ele siga com as melhores suposições, escritas no plano.
 3. O plano aparece como um card, com o caminho e o teto de turnos de cada passo e o total. Nada foi editado ainda e não existe branch. Logo depois do plano, a CLI roda o teste do projeto no commit de partida (**Teste na base**), para avisar antes de qualquer edição se ele já falha ou se deixa arquivos na árvore. **Pedir mudanças** manda um comentário ("tire o passo 6"), e o planner refaz o plano a partir do anterior. A lixeira de um passo o tira do plano. **Confirmar e executar** cria o branch `orquestra/<id>-<slug>`, executa e commita cada passo e depois roda o teste do projeto. Com **Abrir PR no final** marcado no card, também envia o branch e abre o PR com o `gh`. O card diz para onde o PR vai: para o branch base quando a tarefa partiu de um commit que já está nele, senão para o branch de onde ela partiu, para o PR não levar commits que não são da tarefa. **Descartar plano** apaga o job.
 4. Enquanto um comando roda, a aba mostra o log ao vivo, com cada ferramenta que o modelo usa e o turno em que ele está, e o botão **Parar**. Parar encerra a CLI, e a CLI encerra o modelo e o teste que tinha iniciado.
@@ -419,7 +463,7 @@ A aba **Orquestrador** da view do launcher (**Mostrar orquestrador**) envia um p
    - **Tentar com mais turnos**, quando um passo acabou no teto de turnos (cada nova tentativa ganha o dobro, até 40);
    - **Tentar com codex** (ou claude) e **Pular o passo**;
    - **Retomar** e **Retomar descartando sobras**, que antes apaga a edição pela metade de um passo interrompido;
-   - **Continuar no chat**, que copia o contexto da tarefa (o pedido, o passo, onde parou e o fim do teste) e abre uma conversa nova do Claude Code;
+   - **Continuar no chat**, que copia o contexto da tarefa (o pedido, o passo, onde parou e o fim do teste) e abre uma conversa no chat padrão;
    - **Arquivar**, que tira a tarefa da lista sem mexer no branch.
 
 Um teste vermelho ganha até dois reparos, o segundo no outro modelo. Quando um modelo atinge a cota, o passo vai para o outro; sem nenhum disponível, o job pausa (**pausado: cota**) até você retomar. Um passo que mexe num arquivo bloqueado, edita arquivos fora da sua lista ou faz commit sozinho para o job (**precisa de você**), e nada dele é commitado. A árvore de trabalho é a mesma em que você edita: antes de descartar uma tentativa, a CLI copia os arquivos dela para `.orquestra/jobs/<id>.runs/discarded-…/` (menos os da lista de bloqueio), então um arquivo que você salvou durante o passo não se perde. Se o checkout trocar de branch no meio de um passo, a tarefa para sem descartar nada. Só um job por vez usa a árvore: duas janelas, ou o terminal e a aba, não planejam nem executam ao mesmo tempo no mesmo repositório (o lock fica em `.git/orquestra.lock`). Um job cujo branch foi apagado depois de ter passos commitados para em vez de refazê-los calado. Um reparo só muda os arquivos do plano, e a pasta `.orquestra/` fica fora do alcance dos modelos, para nenhum deles trocar o comando de teste pelo qual é julgado. Com o Claude, a lista de bloqueio também vira regra de permissão: ele nem lê um arquivo bloqueado.
@@ -447,7 +491,7 @@ Os modelos rodam com o login de quem está no editor: `ANTHROPIC_API_KEY`, `OPEN
 
 ## Comandos operacionais
 
-Todos os comandos constam na categoria **Launcher for Claude Code** da paleta, além das ações disponíveis nas views.
+Todos os comandos constam na categoria **Launcher for Claude Code & Codex** da paleta, além das ações disponíveis nas views.
 
 | Comando | Finalidade |
 | --- | --- |
@@ -455,18 +499,18 @@ Todos os comandos constam na categoria **Launcher for Claude Code** da paleta, a
 | Nova conversa em aba | Solicitar nova conversa |
 | Instalar Claude Code | Instalar a extensão oficial, por ação explícita |
 | Mostrar conversas e mudanças / skills / plugins / regras / agentes / servidores MCP / permissões / hooks / orquestrador / configurações | Alternar as abas da view do launcher |
-| Mostrar mudanças do Claude | Abrir o painel maior |
+| Mostrar mudanças da IA | Abrir o painel maior |
 | Atualizar mudanças | Reler o histórico e o estado da revisão |
 | Ativar / Desligar registro de mudanças | Gerir os hooks próprios |
 | Limpar histórico revisado | Limpar o histórico elegível, mantendo a recuperação |
 | Apagar todos os dados locais de revisão | Limpeza completa coordenada, com confirmação |
 | Liberar revisão para outra janela | Encerrar a propriedade local da revisão |
 | Recuperar revisão bloqueada | Assumir uma revisão liberada ou recuperar proprietário comprovadamente encerrado |
-| Aceitar / Recusar todas as mudanças pendentes do Claude | Revisar o lote admitido |
+| Aceitar / Recusar todas as mudanças pendentes da IA | Revisar o lote admitido |
 | Desfazer a última recusa | Recuperar o último lote, mantendo os itens que não puderem ser restaurados |
 | Ligar/desligar marcas das mudanças no código | Alterar a apresentação inline |
-| Próxima / Mudança anterior do Claude | Navegar pelos trechos |
-| Aceitar / Recusar o trecho do Claude no cursor | Decidir o trecho sob o cursor, com a assinatura da lente |
+| Próxima / Mudança anterior da IA | Navegar pelos trechos |
+| Aceitar / Recusar o trecho da IA no cursor | Decidir o trecho sob o cursor, com a assinatura da lente |
 | Copiar resumo das mudanças (markdown) | Copiar as mudanças visíveis, por pedido, para a descrição de um PR |
 | Abrir o passo a passo | Abrir o guia de primeiros passos |
 

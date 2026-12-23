@@ -87,7 +87,7 @@ export function changesSummary(items: readonly SummaryItem[]): string {
 		if (reason && !group.reasons.includes(reason)) { group.reasons.push(reason); }
 	}
 	const status = (value: ReviewResolution | null) => value === 'accepted' ? t('aceita') : value === 'rejected' ? t('recusada') : value === 'mixed' ? t('em partes') : t('pendente');
-	const lines = [`## ${t('Mudanças do Claude')}`, ''];
+	const lines = [`## ${t('Mudanças da IA')}`, ''];
 	for (const group of groups.values()) {
 		lines.push(`### ${group.request ? t('Pedido: {0}', oneLine(group.request, 160)) : t('Outras mudanças')}`, '');
 		for (const [path, file] of group.files) {
@@ -245,7 +245,7 @@ export function excludedPatterns(config: vscode.WorkspaceConfiguration): string[
 
 /** Explicação para o usuário; o código interno só aparece quando não há texto para ele. */
 export function explain(error: unknown): string { return describeReason(errorCode(error)); }
-export const NODE_MISSING = m('O hook de captura é executado com o comando "node", que não foi encontrado no PATH desta janela. Instale o Node.js e reinicie o editor; sem ele nenhuma mudança do Claude é registrada.');
+export const NODE_MISSING = m('O hook de captura é executado com o comando "node", que não foi encontrado no PATH desta janela. Instale o Node.js e reinicie o editor; sem ele nenhuma mudança da IA é registrada.');
 export const HOOK_SCRIPT_DIFFERS = m('O script de captura em .claude/launcher-changes está ausente ou diferente do distribuído pela extensão e não pôde ser restaurado nesta janela. A captura pode não ser confiável.');
 export const HOOK_SCRIPT_RESTORED = m('O script de captura em .claude/launcher-changes estava diferente do distribuído pela extensão e foi restaurado. Se você não o alterou, confira o que mais mudou na pasta .claude.');
 

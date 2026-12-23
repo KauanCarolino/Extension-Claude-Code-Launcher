@@ -63,6 +63,8 @@ export function captureHealth(configuration: CaptureConfiguration, capability: H
 	if (capability.status === 'unsupported') { capabilityLabel = t('Execução de hooks desabilitada ou não admitida.'); }
 	else if (capability.status === 'confirmed' && capability.harness === 'operator-selected-exec') {
 		capabilityLabel = t('Exec selecionado pelo usuário; isso não comprova execução pelo Claude.');
+	} else if (capability.status === 'confirmed' && capability.harness === 'codex') {
+		capabilityLabel = t('Hooks do Codex configurados. Confira a aprovação em /hooks no Codex.');
 	} else if (capability.status === 'confirmed' && capability.harness === 'anthropic.claude-code') {
 		capabilityLabel = t('Schema instalado declara executável e argumentos separados; execução é uma evidência distinta.');
 	}

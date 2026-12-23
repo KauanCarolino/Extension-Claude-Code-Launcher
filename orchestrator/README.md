@@ -107,9 +107,9 @@ npm run compile                    # from the root: also builds dist/orchestrato
 
 ```
 orquestra providers [--json]
-orquestra plan "<request>" [--provider claude|codex] [--context <file>]...
+orquestra plan "<request>" [--provider claude|codex | --team] [--context <file>]...
 orquestra replan <id> "<answers or changes>" [--context <file>]...
-orquestra run "<request>" [--yes] [--pr] [--provider claude|codex] [--context <file>]...
+orquestra run "<request>" [--yes] [--pr] [--provider claude|codex | --team] [--context <file>]...
 orquestra status [id] [--json]
 orquestra diff <id>
 orquestra resume [id] [--yes] [--discard] [--pr | --no-pr] [--provider claude|codex] [--skip <step>] [--wait]
@@ -123,6 +123,7 @@ orquestra --version
 - `--version` prints the version of the CLI. The CLI follows semver on its own, apart from the extension that carries it, and stays at 0.x while the job format and the options may still change. Its changes go in the extension's CHANGELOG, under "Orchestrator". The copy inside the `.vsix` has the version built in, since the package does not carry this folder's `package.json`.
 - `ORQUESTRA_DEBUG=1` prints, as `orquestra debug:` lines on stderr, the failures the CLI does not stop for: a temporary file that would not go away, a process that had already exited, a calibration file it could not read. A lock file it cannot remove is always reported, as an `orquestra warning:` line with the path to delete by hand.
 
+- `--team` on `plan` or `run` prefers Claude for planning and Codex for execution. The other provider relative to the majority of completed steps reviews the tested diff, even with project review disabled. Planning and execution can fall back to an available provider. Missing cross review holds automatic PRs until an explicit `resume <id> --pr`. The choice persists with the job. On resume, `--provider` overrides the planner before a plan exists and the worker thereafter.
 - `--stdin` makes `plan` and `run` read the request, and `replan` the reply, from standard input instead of the arguments. The tab always uses it, so long text, quotes and line breaks reach the planner intact.
 - `--context <file>` attaches a file the planner reads before planning (specs, examples, notes); repeat it for more files, up to 10 per job. A file of the repository goes by its path: the planner reads it and lists it in the `context` of the steps that need it. A text file from outside the repository goes in full into the planner prompt (up to 60,000 characters each, 120,000 in all), since the models only read inside the repository; the planner is told to copy into `doneWhen` what the steps need from it. External PNG, JPEG, GIF and WebP images are sent as visual input to Claude or Codex (up to 5 MB each, 20 MB in all), with a snapshot saved in the job for resume and replan. The planner describes the visual requirements in `doneWhen` for workers. Files on the deny list, inside `.git` and other binary files from outside are refused before any job is created. `replan --context` adds files to a plan that is not confirmed yet. In the tab, **Attach files** opens the file picker; the page only sees the names.
 - `resume --provider` changes the preferred model of the job from there on. `resume --skip <step>` skips a step that was not committed, then resumes. `resume --no-pr` drops a pull request the job asked for before. `resume --wait` waits for the first known quota reset. Providers with a later reset stay blocked.

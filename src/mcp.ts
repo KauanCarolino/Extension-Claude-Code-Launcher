@@ -13,7 +13,8 @@ import { m, t } from './i18n';
  * O launcher só lê `~/.claude.json`: o Claude Code reescreve esse arquivo o tempo todo.
  * As únicas escritas são no `.mcp.json` e na aprovação local (`.claude/settings.local.json`).
  */
-export type McpScope = 'local' | 'project' | 'user' | 'managed';
+/** `codex` e `codexGlobal`: servidores do Codex (`.codex/config.toml` e `$CODEX_HOME/config.toml`), só para leitura. */
+export type McpScope = 'local' | 'project' | 'user' | 'managed' | 'codex' | 'codexGlobal';
 export type McpState = 'active' | 'disabled' | 'pending' | 'broken';
 
 export interface McpServer {
@@ -33,6 +34,8 @@ export interface McpServer {
 	canToggle: boolean;
 	file: string;
 	keyPath: string[];
+	/** Linha da entrada, quando o arquivo não é JSON (`config.toml` do Codex). */
+	line?: number;
 }
 
 export interface McpLocations {
@@ -62,7 +65,7 @@ const MAX_GLOBAL_CONFIG = 64 * 1024 * 1024;
 const MAX_SMALL = 2 * 1024 * 1024;
 /** Ordem de prioridade documentada quando o mesmo nome aparece em mais de um escopo. */
 const PRECEDENCE: McpScope[] = ['local', 'project', 'user'];
-const SCOPE_LABEL: Record<McpScope, string> = { local: m('local'), project: m('projeto'), user: m('usuário'), managed: m('organização') };
+const SCOPE_LABEL: Record<McpScope, string> = { local: m('local'), project: m('projeto'), user: m('usuário'), managed: m('organização'), codex: m('Codex: projeto'), codexGlobal: m('Codex: global') };
 
 /** `$CLAUDE_CONFIG_DIR/.claude.json` quando definido, senão `~/.claude.json`. */
 export function globalConfigFile(env: NodeJS.ProcessEnv = process.env, home = os.homedir()): string {

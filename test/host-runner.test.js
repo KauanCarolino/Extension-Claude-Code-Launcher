@@ -47,6 +47,7 @@ test('hook Node is external >=22 and isolated host environment clears stale auth
   };
   const env = hostEnvironment(directory, path.join(directory, 'workspace'), path.join(directory, 'report.json'), inherited);
   assert.equal(env.CLAUDE_CONFIG_DIR, path.join(directory, 'claude'));
+  assert.equal(env.CODEX_HOME, path.join(directory, 'codex'));
   assert.equal(env.LAUNCHER_HOST_HOOK_NODE, process.execPath);
   assert.equal(env.LAUNCHER_HOST_HOOK_NODE_VERSION, process.version);
   for (const name of ['ELECTRON_RUN_AS_NODE', 'NODE_OPTIONS', 'VSCODE_IPC_HOOK_CLI',
@@ -70,7 +71,16 @@ test('official provision receives exact target and external cache; failures neve
     return executable;
   }), executable);
   assert.equal(attempts, 1);
-  await assert.rejects(provisionEditor(options, directory, async () => { throw new Error('offline fixture'); }), /offline fixture/);
+  attempts = 0;
+  await assert.rejects(provisionEditor(options, directory, async () => { attempts += 1; throw new Error('offline fixture'); }, 0), /offline fixture/);
+  assert.equal(attempts, 3);
+  attempts = 0;
+  assert.equal(await provisionEditor(options, directory, async () => {
+    attempts += 1;
+    if (attempts === 1) throw Object.assign(new AggregateError([]), { code: 'ETIMEDOUT' });
+    return executable;
+  }, 0), executable);
+  assert.equal(attempts, 2);
 });
 
 test('CLI JS layouts remain explicit on all OSes without spawning Windows command shells', () => {

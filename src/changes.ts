@@ -8,6 +8,7 @@ import { withCaptureMaintenance, recoverCaptureMaintenance } from './maintenance
 import { acceptTogether, executeDecisionDetailed, ResourceAdapter, undoItemDetailed } from './reversal';
 import { inspectHookConfiguration } from './hooks';
 import { CaptureSetup, LOG_DIR } from './capture-setup';
+import { localCodexHome } from './codex-sessions';
 import { collectLogBlobs, housekeep, MAX_LOG_ENTRIES, pruneReviewedLog } from './housekeeping';
 import { writeOwnedFile } from './owned-file';
 import { PURGE_STATE_FILE, resourceAdapter as reviewResourceAdapter } from './review-resource';
@@ -131,7 +132,7 @@ export class ChangesController implements
 	readonly capture: CaptureSetup;
 	/** Explicação e pedido de cada edição, lidos do transcript. */
 	private readonly meta: ChangeMetadata;
-	private readonly resourceAliases = new Map<string, string>();
+	private resourceAliases = new Map<string, string>();
 	private readonly ambiguousResources = new Set<string>();
 	private refreshing: Promise<void> | undefined;
 	private refreshAgain = false;
@@ -177,12 +178,13 @@ export class ChangesController implements
 			queueStateWrite: () => this.queueStateWrite(),
 		});
 		this.statusItem = vscode.window.createStatusBarItem('claude-code-launcher.pending', vscode.StatusBarAlignment.Right, 99);
-		this.statusItem.name = t('Mudanças do Claude');
+		this.statusItem.name = t('Mudanças da IA');
 		this.statusItem.command = 'claude-code-launcher.showChanges';
 
 		const watcher = vscode.workspace.createFileSystemWatcher(
 			'**/.claude/{launcher-changes/log.jsonl,launcher-changes/status.json,launcher-changes/review-state.v1.json,launcher-changes/capture-status.json,settings.local.json}',
 		);
+		const codexWatcher = vscode.workspace.createFileSystemWatcher('**/.codex/hooks.json');
 		const diagnosticWatcher = vscode.workspace.createFileSystemWatcher('**/.claude/launcher-changes/capture-diagnostics/v2/**/*.json');
 		const schedule = () => this.scheduleRefresh();
 		this.disposables.push(
@@ -193,6 +195,7 @@ export class ChangesController implements
 			watcher.onDidCreate(schedule),
 			watcher.onDidChange(schedule),
 			watcher.onDidDelete(schedule),
+			codexWatcher, codexWatcher.onDidCreate(schedule), codexWatcher.onDidChange(schedule), codexWatcher.onDidDelete(schedule),
 			diagnosticWatcher,
 			diagnosticWatcher.onDidCreate(schedule),
 			diagnosticWatcher.onDidChange(schedule),
@@ -482,7 +485,7 @@ export class ChangesController implements
 		}
 		this.panel = vscode.window.createWebviewPanel(
 			'claude-code-launcher.changesPanel',
-			t('Mudanças do Claude'),
+			t('Mudanças da IA'),
 			vscode.ViewColumn.Active,
 			{ enableScripts: true, localResourceRoots: [this.mediaUri()] },
 		);
@@ -508,7 +511,7 @@ export class ChangesController implements
 		}
 		return {
 			badge: 'C',
-			tooltip: t('Mudanças do Claude para revisar'),
+			tooltip: t('Mudanças da IA para revisar'),
 			color: new vscode.ThemeColor('claudeCodeLauncher.pendingChangeForeground'),
 		};
 	}
@@ -518,23 +521,44 @@ export class ChangesController implements
 	async setEnabled(enable: boolean): Promise<void> { return this.background(() => this.configureHooks(enable)); }
 	private async configureHooks(enable: boolean): Promise<void> {
 		const folders = vscode.workspace.workspaceFolders ?? [];
-		if (!folders.length) { void vscode.window.showWarningMessage(t('Abra uma pasta de projeto para registrar as mudanças do Claude.')); return; }
+		if (!folders.length) { void vscode.window.showWarningMessage(t('Abra uma pasta de projeto para registrar as mudanças da IA.')); return; }
 		const failed: string[] = [];
+		let codexReady = false;
+		// Sem Codex na máquina, não cria `.codex/` no projeto; desligar sempre tira os handlers próprios.
+		const codexExtension = vscode.extensions.getExtension('openai.chatgpt');
+		const codexInstalled = enable && (codexExtension || await existsLocal(localCodexHome()).catch(() => false));
+		const config = vscode.workspace.getConfiguration('claudeCodeLauncher');
+		const codexOnly = enable && codexExtension && !vscode.extensions.getExtension('anthropic.claude-code')
+			&& config.get<string>('hookExecutionMode', 'auto') === 'auto';
+		if (codexOnly && !config.get<boolean>('captureCommandChanges', true)) {
+			void vscode.window.showWarningMessage(t('Para registrar mudanças do Codex, ative a captura por comando nas configurações do launcher.'));
+			return;
+		}
+		const target = codexOnly ? 'codex' : 'claude';
 		for (const folder of folders) {
 			try {
 				if (folder.uri.scheme !== 'file') { throw new ReviewError('unsupportedStore'); }
-				const plan = await this.capture.prepareHookPlan(folder, enable);
+				const plan = await this.capture.prepareHookPlan(folder, enable, target);
 				if (plan.kind !== 'ready') { throw new ReviewError(plan.code || 'hookPlanBlocked'); }
 				await this.ensureStore(folder);
 				await this.capture.readCapturePolicy(folder);
 				await this.capture.writeCapturePolicy(folder, !enable);
 				if (enable) { await this.capture.installHookScript(folder); }
-				await this.capture.writeHooks(folder, enable, plan); this.hookWarnings.delete(folder.uri.toString());
-			} catch (error) { failed.push(`${folder.name}: ${explain(error)}.`); }
+				await this.capture.writeHooks(folder, enable, plan, target); this.hookWarnings.delete(folder.uri.toString());
+			} catch (error) { failed.push(`${folder.name}: ${explain(error)}.`); continue; }
+			if (codexOnly) { codexReady = true; continue; }
+			if (enable && !codexInstalled) { continue; }
+			// Um `.codex/hooks.json` alheio e inválido não desfaz o registro do Claude: só entra no aviso.
+			try {
+				const plan = await this.capture.prepareHookPlan(folder, enable, 'codex');
+				await this.capture.writeHooks(folder, enable, plan, 'codex');
+				codexReady ||= enable && plan.active;
+			} catch (error) { failed.push(`${folder.name} (Codex): ${explain(error)}.`); }
 		}
 		await this.refresh();
 		if (failed.length) { void vscode.window.showWarningMessage(t('Registro não concluído. {0}', failed.join(' '))); }
 		else { void vscode.window.showInformationMessage(enable ? t('Registro ativado para novas conversas, com política de cópias locais aplicada.') : t('Hooks próprios desligados; configurações alheias preservadas.')); }
+		if (codexReady) { void vscode.window.showInformationMessage(t('Para registrar as mudanças do Codex, aprove os hooks do launcher no /hooks do Codex. Ele só os roda em pastas confiáveis.')); }
 		if (enable && !failed.length && !this.disposed && !(await this.capture.nodeAvailable())) { void vscode.window.showWarningMessage(t(NODE_MISSING)); }
 	}
 
@@ -545,15 +569,21 @@ export class ChangesController implements
 			try {
 				const read = await this.capture.readSettings(folder);
 				const own = inspectHookConfiguration(read, this.capture.scriptPath(folder), this.capture.knownHookPaths());
-				if (!own.valid || !own.active) { continue; }
+				const codex = await this.capture.prepareHookPlan(folder, false, 'codex');
+				const hasCodex = codex.kind === 'ready' && codex.changed;
+				if (!own.active && !hasCodex) { continue; }
 				await this.ensureStore(folder);
 				const disabled = vscode.workspace.getConfiguration('claudeCodeLauncher').get<string>('hookExecutionMode', 'auto') === 'disabled';
 				const prior = await this.capture.readCapturePolicy(folder);
-				const plan = await this.capture.prepareHookPlan(folder, !disabled);
+				const target = own.active ? 'claude' : 'codex';
+				const plan = await this.capture.prepareHookPlan(folder, !disabled, target);
 				if (plan.kind !== 'ready') { throw new ReviewError(plan.code || 'hookPlanBlocked'); }
 				await this.capture.writeCapturePolicy(folder, disabled || prior?.paused === true);
 				if (!disabled) { await this.capture.installHookScript(folder); }
-				await this.capture.writeHooks(folder, !disabled, plan); this.hookWarnings.delete(folder.uri.toString());
+				await this.capture.writeHooks(folder, !disabled, plan, target); this.hookWarnings.delete(folder.uri.toString());
+				// O reparo só acompanha hooks do Codex que a ativação instalou (a remoção mudaria o arquivo):
+				// nunca cria `.codex/hooks.json` num projeto que não pediu, nem num que só tem hooks alheios.
+				if (own.active && hasCodex) { await this.capture.writeHooks(folder, !disabled, undefined, 'codex'); }
 			} catch (error) { this.hookWarnings.set(folder.uri.toString(), t('Hooks de {0}: {1}.', folder.name, explain(error))); }
 		}
 	}
@@ -712,8 +742,8 @@ export class ChangesController implements
 			return;
 		}
 		const ok = await confirm(
-			t('Recusar as mudanças do Claude em {0}?', countFiles(groups.length)),
-			t('Cada arquivo volta a ser como era antes do Claude editar: arquivos que ele criou vão para a lixeira e os que ele apagou são recriados. Dá para desfazer logo depois.') + commandWarning(groups),
+			t('Recusar as mudanças da IA em {0}?', countFiles(groups.length)),
+			t('Cada arquivo volta a ser como era antes da edição da IA: arquivos criados vão para a lixeira e os apagados são recriados. Dá para desfazer logo depois.') + commandWarning(groups),
 			t('Recusar todas'),
 		);
 		if (ok) {
@@ -1021,7 +1051,7 @@ export class ChangesController implements
 
 		if (groups.length > 0) {
 			this.statusItem.text = `$(sparkle) ${groups.length}`;
-			this.statusItem.tooltip = plural(groups.length, '{0} arquivo com mudanças do Claude para revisar', '{0} arquivos com mudanças do Claude para revisar');
+			this.statusItem.tooltip = plural(groups.length, '{0} arquivo com mudanças da IA para revisar', '{0} arquivos com mudanças da IA para revisar');
 			this.statusItem.show();
 		} else {
 			this.statusItem.hide();
@@ -1058,7 +1088,7 @@ export class ChangesController implements
 		}
 		this.view.description = description;
 		this.view.badge = pending > 0
-			? { value: pending, tooltip: plural(pending, '{0} arquivo com mudanças do Claude para revisar', '{0} arquivos com mudanças do Claude para revisar') }
+			? { value: pending, tooltip: plural(pending, '{0} arquivo com mudanças da IA para revisar', '{0} arquivos com mudanças da IA para revisar') }
 			: undefined;
 	}
 
@@ -1204,7 +1234,9 @@ export class ChangesController implements
 		for (const key of this.captureEvidence.keys()) { if (!currentFolders.has(key)) { this.captureEvidence.delete(key); this.captureHealthStates.delete(key); this.captureWarnings.delete(key); } }
 		for (const key of [...this.runtimeWarnings.keys(), ...this.nextHousekeeping.keys()]) { if (!currentFolders.has(key)) { this.runtimeWarnings.delete(key); this.nextHousekeeping.delete(key); } }
 		for (const [key, store] of this.stores) { if (!currentFolders.has(key)) { await store.close(); this.stores.delete(key); } }
-		this.entryFolder.clear(); this.ordinals.clear(); this.resourceAliases.clear(); this.coverageMessage = null;
+		this.entryFolder.clear(); this.ordinals.clear(); this.coverageMessage = null;
+		// Só substitui o mapa em uso quando estiver completo: no Windows, uma decisão tomada durante esta leitura acha a revisão por ele.
+		const aliases = new Map<string, string>();
 		const collisions = new Set<string>(); const blobs = new Map<string, string>();
 		for (const folder of folders) {
 			if (folder.uri.scheme !== 'file') { this.coverageMessage = t('Revisão em provider não validado: somente leitura.'); continue; }
@@ -1224,8 +1256,8 @@ export class ChangesController implements
 			for (const raw of cache.entries) {
 				const canonical = await canonicalResource(raw.file, folder.uri.fsPath);
 				if (!canonical) { this.coverageMessage = t('Recursos fora das raízes autorizadas permanecem somente leitura.'); continue; }
-				this.resourceAliases.set(raw.file, canonical);
-				this.resourceAliases.set(vscode.Uri.file(canonical).fsPath, canonical);
+				aliases.set(raw.file, canonical);
+				aliases.set(vscode.Uri.file(canonical).fsPath, canonical);
 				entries.push({ ...raw, file: canonical, before: raw.before && { ...raw.before }, after: raw.after && { ...raw.after } });
 			}
 			await this.resolveBlobs(folder.uri, entries, blobs);
@@ -1256,7 +1288,7 @@ export class ChangesController implements
 			}
 		}
 		if (collisions.size) { this.coverageMessage = t('IDs de histórico ambíguos entre pastas foram isolados.'); }
-		this.blobCache = blobs;
+		this.blobCache = blobs; this.resourceAliases = aliases;
 		this.synchronizeViews();
 		return all.filter((entry) => !collisions.has(entry.id)).sort((a, b) => b.time.localeCompare(a.time) || (this.ordinals.get(b.id) ?? 0) - (this.ordinals.get(a.id) ?? 0));
 	}
@@ -1447,11 +1479,20 @@ export class ChangesController implements
 	}
 
 
+	private async inspectCapture(folder: vscode.WorkspaceFolder) {
+		const claude = inspectHookConfiguration(await this.capture.readSettings(folder), this.capture.scriptPath(folder), this.capture.knownHookPaths());
+		const capability = await this.capture.hookCapability();
+		if (!claude.active && capability.status !== 'unsupported') {
+			const codex = inspectHookConfiguration(await this.capture.readSettings(folder, 'codex'), this.capture.scriptPath(folder), this.capture.knownHookPaths(), 'codex');
+			if (codex.active) { return { inspected: codex, capability: { status: 'confirmed' as const, harness: 'codex' } }; }
+		}
+		return { inspected: claude, capability };
+	}
+
 	private async loadCaptureHealth(folder: vscode.WorkspaceFolder): Promise<void> {
 		const epoch = this.metaEpoch, key = folder.uri.toString();
 		const diagnostic = await readCaptureDiagnostics(nodePath.join(folder.uri.fsPath, ...LOG_DIR), folder.uri.fsPath);
-		const capability = await this.capture.hookCapability();
-		const inspected = inspectHookConfiguration(await this.capture.readSettings(folder), this.capture.scriptPath(folder), this.capture.knownHookPaths());
+		const { inspected, capability } = await this.inspectCapture(folder);
 		const active = inspected.valid && inspected.active && capability.status !== 'unsupported';
 		const script = active ? await this.capture.verifyHookScript(folder) : 'ok';
 		const nodeFound = !active || await this.capture.nodeAvailable();
@@ -1480,9 +1521,9 @@ export class ChangesController implements
 		if (vscode.workspace.getConfiguration('claudeCodeLauncher').get<string>('hookExecutionMode', 'auto') === 'disabled') { return false; }
 		for (const folder of vscode.workspace.workspaceFolders ?? []) {
 			if (folder.uri.scheme !== 'file') { continue; }
-			const read = await this.capture.readSettings(folder);
-			if (inspectHookConfiguration(read, this.capture.scriptPath(folder), this.capture.knownHookPaths()).active) {
-				try { const policy = await this.capture.readCapturePolicy(folder); if (policy?.paused || this.captureWarnings.has(folder.uri.toString())) { continue; } const capability = await this.capture.hookCapability(); if (capability.status !== 'confirmed') { this.hookWarnings.set(folder.uri.toString(), t('Capacidade de hooks não confirmada; revisão do histórico continua disponível.')); continue; } return true; }
+			const { inspected, capability } = await this.inspectCapture(folder);
+			if (inspected.active) {
+				try { const policy = await this.capture.readCapturePolicy(folder); if (policy?.paused || this.captureWarnings.has(folder.uri.toString())) { continue; } if (capability.status !== 'confirmed') { this.hookWarnings.set(folder.uri.toString(), t('Capacidade de hooks não confirmada; revisão do histórico continua disponível.')); continue; } return true; }
 				catch { this.hookWarnings.set(folder.uri.toString(), t('Política de captura incompatível preservada.')); }
 			}
 		}
@@ -1526,7 +1567,7 @@ export class ChangesController implements
 	<link rel="stylesheet" href="${codicons}" />
 	<link rel="stylesheet" href="${base}" />
 	<link rel="stylesheet" href="${style}" />
-	<title>${t('Mudanças do Claude')}</title>
+	<title>${t('Mudanças da IA')}</title>
 </head>
 <body>
 	<div id="root"><p class="loading muted"><span class="codicon codicon-loading codicon-modifier-spin"></span> ${t('Carregando…')}</p></div>

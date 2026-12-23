@@ -1,0 +1,714 @@
+/* View Chat: abas no topo, conversa rolável no meio, fila e caixa de mensagem presas embaixo, menus logo acima delas. */
+
+:root {
+	--chat-accent: var(--accent);
+	--input-bg: var(--vscode-input-background);
+	--menu-bg: var(--vscode-menu-background, var(--vscode-editorWidget-background, #252526));
+}
+
+.tab[data-provider='claude'] {
+	--chat-accent: var(--accent);
+}
+
+body[data-provider='codex'],
+.tab[data-provider='codex'] {
+	--chat-accent: var(--vscode-textLink-foreground);
+}
+
+html,
+body {
+	height: 100%;
+}
+
+body {
+	padding: 0;
+}
+
+#root {
+	display: flex;
+	flex-direction: column;
+	height: 100%;
+}
+
+.top {
+	display: flex;
+	align-items: center;
+	gap: 2px;
+	padding: var(--space-1) var(--space-2);
+	border-bottom: 1px solid var(--border-subtle);
+}
+
+.top > .tool {
+	flex: none;
+}
+
+.top > .tool .codicon {
+	font-size: 16px;
+}
+
+.top svg {
+	width: 16px;
+	height: 18px;
+	fill: none;
+	stroke: currentColor;
+	stroke-linejoin: round;
+}
+
+.tabs {
+	display: flex;
+	flex: 1;
+	gap: 2px;
+	min-width: 0;
+	overflow-x: auto;
+	scrollbar-width: none;
+}
+
+.tab {
+	display: flex;
+	flex: 0 1 150px;
+	align-items: center;
+	min-width: 96px;
+	border-bottom: 2px solid transparent;
+	border-radius: var(--radius) var(--radius) 0 0;
+	color: var(--muted);
+}
+
+.tab:hover {
+	background: var(--hover);
+}
+
+.tab:has([aria-current]) {
+	border-bottom-color: var(--chat-accent);
+	background: var(--surface-strong);
+	color: var(--vscode-foreground);
+}
+
+.tab-open {
+	flex: 1;
+	justify-content: flex-start;
+	min-width: 0;
+	padding: 3px 0 3px 6px;
+	border-color: transparent;
+}
+
+.tab-open .codicon {
+	color: var(--chat-accent);
+}
+
+.tab-name,
+.queue-text {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.tab .tool {
+	flex: none;
+	padding: 3px;
+}
+
+.log {
+	flex: 1;
+	min-height: 0;
+	padding: var(--space-3);
+	overflow-y: auto;
+	overflow-wrap: anywhere;
+}
+
+.log > .match {
+	outline: 2px solid var(--vscode-focusBorder);
+	outline-offset: 2px;
+}
+
+.log > * {
+	margin-bottom: var(--space-3);
+}
+
+pre {
+	margin: 0 0 var(--space-2);
+	padding: var(--space-2);
+	overflow-x: auto;
+	border-radius: var(--radius);
+	background: var(--vscode-textCodeBlock-background, var(--surface-strong));
+	font-family: var(--vscode-editor-font-family, monospace);
+	font-size: var(--text-sm);
+}
+
+code {
+	padding: 1px 4px;
+	border-radius: var(--radius-sm);
+	background: var(--vscode-textCodeBlock-background, var(--surface-strong));
+	font-family: var(--vscode-editor-font-family, monospace);
+	font-size: 0.92em;
+}
+
+a,
+.file-link {
+	color: var(--vscode-textLink-foreground);
+}
+
+.file-link {
+	display: inline;
+	padding: 0;
+	border: 0;
+	font: inherit;
+	text-align: left;
+	white-space: inherit;
+}
+
+.file-link:hover {
+	text-decoration: underline;
+}
+
+.assistant,
+.user,
+.code {
+	position: relative;
+}
+
+.copy {
+	position: absolute;
+	top: 0;
+	right: 0;
+	background: var(--vscode-editorWidget-background, var(--surface-strong));
+	opacity: 0;
+}
+
+/* O realce comum dos botões é translúcido e deixaria ver o texto por trás. */
+.copy.tool:hover:not(:disabled) {
+	background: var(--vscode-editorWidget-background, var(--surface-strong));
+}
+
+.code > .copy {
+	top: 2px;
+	right: 2px;
+}
+
+.assistant:hover > .copy,
+.user:hover > .copy,
+.code:hover > .copy,
+.copy:focus-visible {
+	opacity: 1;
+}
+
+/* Sem mouse não há como passar por cima. */
+@media (hover: none) {
+	.copy {
+		opacity: 1;
+	}
+}
+
+.chat-warning {
+	margin: var(--space-2);
+	color: var(--vscode-editorWarning-foreground);
+	font-size: var(--text-sm);
+}
+
+.user {
+	padding: var(--space-2) var(--space-3);
+	border: 1px solid var(--border-subtle);
+	border-radius: var(--radius-lg);
+	background: var(--input-bg);
+	white-space: pre-wrap;
+}
+
+/* Onde a conversa passou de um agente para o outro. */
+[data-handoff] {
+	position: relative;
+	margin-top: 40px;
+}
+
+[data-handoff]::before {
+	position: absolute;
+	top: -30px;
+	right: 0;
+	left: 0;
+	color: var(--muted);
+	font-size: var(--text-sm);
+	text-align: center;
+	content: attr(data-handoff);
+}
+
+.files {
+	margin-top: var(--space-1);
+	font-size: var(--text-sm);
+}
+
+.assistant .by {
+	display: block;
+	margin-bottom: var(--space-1);
+	font-size: var(--text-sm);
+}
+
+.assistant p {
+	white-space: pre-wrap;
+}
+
+.assistant ul,
+.assistant ol,
+.plan ul,
+.plan ol {
+	margin: 0 0 var(--space-2);
+	padding-left: 20px;
+}
+
+li {
+	margin-bottom: 2px;
+	white-space: pre-wrap;
+}
+
+li.nested {
+	margin-left: var(--space-4);
+}
+
+.md-heading {
+	margin-top: var(--space-3);
+	font-weight: 600;
+}
+
+.call summary {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	color: var(--muted);
+	cursor: pointer;
+	font-size: var(--text-sm);
+}
+
+.call strong {
+	/* Sem isto, o overflow-wrap herdado de .log deixa o flex quebrar o nome letra por letra. */
+	flex: none;
+	max-width: 60%;
+	color: var(--vscode-foreground);
+	font-weight: 500;
+}
+
+.call-summary {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.call pre {
+	max-height: 240px;
+	margin: var(--space-1) 0 0;
+	overflow: auto;
+}
+
+.call.failed .codicon,
+.error .codicon {
+	color: var(--vscode-errorForeground);
+}
+
+.ask {
+	padding: var(--space-3);
+	border: 1px solid var(--chat-accent);
+	border-radius: var(--radius-lg);
+}
+
+.ask.answered {
+	border-color: var(--border-subtle);
+}
+
+.ask pre,
+.plan {
+	max-height: 45vh;
+	overflow: auto;
+}
+
+.ask pre {
+	white-space: pre-wrap;
+}
+
+.ask-title {
+	font-weight: 600;
+}
+
+.ask > :last-child {
+	margin-bottom: 0;
+}
+
+.ask fieldset {
+	min-width: 0;
+	margin: 0 0 var(--space-3);
+	padding: 0;
+	border: 0;
+}
+
+.ask legend {
+	margin-bottom: var(--space-1);
+	padding: 0;
+	font-weight: 500;
+}
+
+.ask label {
+	display: flex;
+	align-items: flex-start;
+	gap: var(--space-2);
+	padding: 2px 0;
+	cursor: pointer;
+}
+
+.ask label .muted {
+	-webkit-line-clamp: none;
+}
+
+.ask input {
+	flex: none;
+	accent-color: var(--chat-accent);
+}
+
+.ask fieldset > input {
+	margin-top: var(--space-1);
+}
+
+.answered-field {
+	margin-bottom: 0;
+}
+
+.actions {
+	display: flex;
+	flex-wrap: wrap;
+	gap: var(--space-2);
+}
+
+.error,
+.working {
+	display: flex;
+	gap: 6px;
+	align-items: baseline;
+}
+
+.error span:last-child {
+	white-space: pre-wrap;
+}
+
+.empty {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	gap: var(--space-3);
+	height: 100%;
+	margin: 0;
+	text-align: center;
+}
+
+.empty .title {
+	margin: 0;
+	color: var(--chat-accent);
+	font-size: 22px;
+	font-weight: 500;
+}
+
+/* ---- Caixa de mensagem ------------------------------------------------------------- */
+
+.dock {
+	position: relative;
+	padding: 0 var(--space-3) var(--space-3);
+}
+
+.queue {
+	max-height: 25vh;
+	margin: 0 0 var(--space-1);
+	padding: 2px 6px;
+	overflow-y: auto;
+	border: 1px solid var(--border-subtle);
+	border-radius: var(--radius-lg);
+	font-size: var(--text-sm);
+	list-style: none;
+}
+
+.queue li {
+	display: flex;
+	align-items: center;
+	gap: 2px;
+	margin: 0;
+}
+
+.queue-text {
+	flex: 1;
+	margin-left: var(--space-1);
+}
+
+.queue .paused .queue-text {
+	opacity: 0.6;
+}
+
+.queue .tool {
+	flex: none;
+}
+
+/* O que os plugins do Claude Code desenham; a direção e os espaços vêm da árvore deles. */
+.band {
+	margin-bottom: var(--space-1);
+	padding: 2px var(--space-2) var(--space-1);
+	border: 1px solid var(--border-subtle);
+	border-radius: var(--radius-lg);
+	font-size: var(--text-sm);
+}
+
+.band div {
+	display: flex;
+	min-width: 0;
+}
+
+.band span {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.band button {
+	padding: 0 2px;
+	font-size: inherit;
+}
+
+.band .btn-primary {
+	background: var(--chat-accent);
+}
+
+.band button:not(.btn-primary) {
+	border-color: transparent;
+	text-decoration: underline;
+	text-underline-offset: 3px;
+}
+
+.composer {
+	border: 1px solid var(--vscode-input-border, var(--border));
+	border-radius: var(--radius-lg);
+	background: var(--input-bg);
+}
+
+.composer:focus-within {
+	border-color: var(--chat-accent);
+}
+
+textarea {
+	display: block;
+	width: 100%;
+	min-height: 40px;
+	max-height: 40vh;
+	padding: 10px var(--space-3) var(--space-1);
+	border: 0;
+	outline: none;
+	background: none;
+	color: var(--vscode-input-foreground);
+	field-sizing: content;
+	font: inherit;
+	resize: none;
+}
+
+textarea:focus-visible {
+	outline: none;
+}
+
+textarea::placeholder {
+	color: var(--vscode-input-placeholderForeground);
+}
+
+.bar {
+	display: flex;
+	align-items: center;
+	gap: 2px;
+	padding: var(--space-1) 6px 6px;
+}
+
+.spacer {
+	flex: 1;
+}
+
+.tool {
+	min-width: 0;
+	padding: 3px 5px;
+	border-color: transparent;
+	border-radius: var(--radius);
+}
+
+.tool:hover:not(:disabled),
+.tool[aria-expanded='true'] {
+	background: var(--vscode-toolbar-hoverBackground, var(--hover));
+}
+
+.model-name {
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+/* Na largura mínima da barra lateral, o modo fica só com o ícone (o nome continua no rótulo do botão). */
+@media (max-width: 320px) {
+	.mode span:last-child {
+		display: none;
+	}
+}
+
+.submit {
+	flex: none;
+	margin-left: 2px;
+	background: var(--chat-accent);
+	color: var(--vscode-sideBar-background, #1b1b1b);
+}
+
+.submit:hover:not(:disabled) {
+	background: color-mix(in srgb, var(--chat-accent) 85%, var(--vscode-foreground));
+}
+
+.chips {
+	display: flex;
+	flex-wrap: wrap;
+	gap: var(--space-1);
+	padding: var(--space-2) var(--space-2) 0;
+}
+
+.chips:empty {
+	display: none;
+}
+
+.chip {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--space-1);
+	max-width: 100%;
+	padding: 0 2px 0 6px;
+	border-radius: var(--radius);
+	background: var(--surface-strong);
+	font-size: var(--text-sm);
+	font-weight: normal;
+}
+
+.chip-name {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+/* ---- Menus --------------------------------------------------------------------------- */
+
+.popup {
+	position: absolute;
+	right: var(--space-3);
+	bottom: calc(100% + var(--space-1));
+	left: var(--space-3);
+	z-index: 1;
+	max-height: min(420px, 70vh);
+	padding: var(--space-2);
+	overflow-y: auto;
+	border: 1px solid var(--vscode-menu-border, var(--border));
+	border-radius: var(--radius-lg);
+	background: var(--menu-bg);
+	color: var(--vscode-menu-foreground, var(--vscode-foreground));
+	/* A opção em foco não fica escondida atrás da intensidade fixa. */
+	scroll-padding-bottom: 48px;
+	box-shadow: 0 2px 12px var(--vscode-widget-shadow, transparent);
+}
+
+.heading {
+	margin: var(--space-1) 6px;
+	color: var(--muted);
+	font-size: var(--text-sm);
+	font-weight: 600;
+}
+
+.note {
+	margin: var(--space-1) 6px;
+	font-size: var(--text-sm);
+}
+
+.option {
+	display: flex;
+	justify-content: flex-start;
+	gap: var(--space-2);
+	width: 100%;
+	padding: 5px 6px;
+	border: 1px solid transparent;
+	border-radius: var(--radius);
+	text-align: left;
+	white-space: normal;
+}
+
+.option:hover,
+.option:focus {
+	background: var(--hover);
+}
+
+.option[aria-checked='true'] {
+	border-color: var(--chat-accent);
+	background: var(--surface-strong);
+}
+
+.option-body {
+	display: flex;
+	flex: 1;
+	flex-direction: column;
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+
+.option-body .muted {
+	display: -webkit-box;
+	overflow: hidden;
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 2;
+	font-size: var(--text-xs);
+}
+
+.popup details summary {
+	padding: 5px 6px;
+	color: var(--muted);
+	cursor: pointer;
+	font-size: var(--text-sm);
+}
+
+.popup input[type='text'] {
+	position: sticky;
+	top: 0;
+	z-index: 1;
+	margin-bottom: var(--space-1);
+}
+
+.popup input[type='text'],
+.ask fieldset > input {
+	width: 100%;
+	padding: 5px 6px;
+	border: 1px solid var(--vscode-input-border, var(--border));
+	border-radius: var(--radius);
+	background: var(--input-bg);
+	color: var(--vscode-input-foreground);
+	font: inherit;
+}
+
+/* Fixa no pé do menu, cobrindo também o respiro de baixo dele: só a lista de modelos rola. */
+.effort {
+	position: sticky;
+	bottom: calc(-1 * var(--space-2));
+	z-index: 1;
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	margin: var(--space-2) 0 calc(-1 * var(--space-2));
+	padding: var(--space-2) 6px;
+	background: var(--menu-bg);
+	border-top: 1px solid var(--border-subtle);
+}
+
+.effort input {
+	width: 110px;
+	margin-left: auto;
+	accent-color: var(--chat-accent);
+}
+
+.switch {
+	display: inline-flex;
+	padding: 2px;
+	border: 1px solid var(--border);
+	border-radius: var(--radius);
+}
+
+.switch [aria-checked='true'] {
+	background: var(--surface-strong);
+	box-shadow: inset 0 0 0 1px var(--chat-accent);
+}
+
+.popup .switch {
+	margin: 0 6px var(--space-1);
+}

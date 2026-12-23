@@ -5,10 +5,13 @@ import * as vscode from 'vscode';
 import { ChangesController, registerChanges } from './changes';
 import { registerInline } from './inline';
 import { listSessionsAsync, sessionsDir, type SessionInfo } from './sessions';
+import { CODEX_SESSION_PREFIX, codexSessionsDir, listCodexSessionsAsync, localCodexHome } from './codex-sessions';
 import { matchChatSessions, sessionsForTabLabel } from './logic';
 import { ManagedPreference, PreferenceManager } from './preferences';
 import { validateMessage } from './history';
 import { SettingsController } from './settings-view';
+import { ChatController } from './chat';
+import { LoginController } from './login';
 import { configureLanguage, htmlLanguage, resolveLanguage, t, webviewDictionaryScript } from './i18n';
 
 import { randomBytes } from 'crypto';
@@ -28,7 +31,7 @@ class LauncherViewProvider implements vscode.WebviewViewProvider, vscode.Disposa
 	private disposed = false;
 	private viewSubscriptions: vscode.Disposable[] = [];
 
-	constructor(private readonly context: vscode.ExtensionContext) {}
+	constructor(private readonly context: vscode.ExtensionContext, private readonly logins: LoginController) {}
 
 	resolveWebviewView(webviewView: vscode.WebviewView): void {
 		if (this.disposed) { return; }
@@ -39,6 +42,7 @@ class LauncherViewProvider implements vscode.WebviewViewProvider, vscode.Disposa
 		webviewView.webview.html = this.html(webviewView.webview, media);
 		this.viewSubscriptions.push(webviewView.onDidChangeVisibility(() => {
 			if (webviewView.visible) {
+				void this.logins.refresh();
 				void this.postState();
 			}
 		}), webviewView.onDidDispose(() => {
@@ -53,14 +57,26 @@ class LauncherViewProvider implements vscode.WebviewViewProvider, vscode.Disposa
 			if (!message || this.disposed || this.view !== webviewView) { return; }
 			try {
 				switch (message.command) {
+					case 'ready':
+						void this.logins.refresh();
+						break;
+					case 'login':
+						if (message.key === 'claude' || message.key === 'codex') { await this.logins.signIn(message.key); }
+						break;
 					case 'openSidebar':
-						await openClaude('sidebar');
+						await openDefaultChat('sidebar');
 						break;
 					case 'newTab':
-						await openClaude('tab');
+						await openDefaultChat('tab');
 						break;
 					case 'newSidebar':
 						await openClaude('sidebar', undefined, true);
+						break;
+					case 'codexStore':
+						await showCodexStore();
+						break;
+					case 'newCodex':
+						await openCodex('tab');
 						break;
 					case 'openSession':
 						await openSession(message.id);
@@ -132,7 +148,10 @@ class LauncherViewProvider implements vscode.WebviewViewProvider, vscode.Disposa
 		const generation = ++this.generation;
 		const view = this.view;
 		const cancelled = () => this.disposed || this.generation !== generation || this.view !== view;
-		const results = await Promise.allSettled(folders.map((folder) => listSessionsAsync(folder, RECENT_SESSIONS, cancelled)));
+		const results = await Promise.allSettled([
+			...folders.map((folder) => listSessionsAsync(folder, RECENT_SESSIONS, cancelled)),
+			listCodexSessionsAsync(localCodexHome(), folders, RECENT_SESSIONS, cancelled),
+		]);
 		const listings = results.flatMap((result) => result.status === 'fulfilled' ? [result.value] : []);
 		if (cancelled() || !view) { return; }
 		const recent = listings.flatMap((listing) => listing.sessions)
@@ -146,9 +165,12 @@ class LauncherViewProvider implements vscode.WebviewViewProvider, vscode.Disposa
 				: listings.some((listing) => listing.partial) ? t('Lista parcial: o orçamento de leitura foi atingido. As conversas mais antigas podem não aparecer.') : null,
 			type: 'state',
 			installed: isClaudeInstalled(),
+			codexInstalled: isCodexInstalled(),
+			codexFirst: prefersCodex(),
 			hasFolder: folders.length > 0,
 			openTabs,
 			sessions,
+			signedOut: this.logins.signedOut,
 		});
 	}
 
@@ -227,7 +249,63 @@ async function openSession(id: string | undefined): Promise<void> {
 	if (!id) {
 		return;
 	}
+	if (id.startsWith(CODEX_SESSION_PREFIX)) {
+		await openCodexSession(id.slice(CODEX_SESSION_PREFIX.length));
+		return;
+	}
 	await openClaude('tab', id);
+}
+
+const CODEX_EXTENSION_ID = 'openai.chatgpt';
+
+function isCodexInstalled(): boolean {
+	return Boolean(vscode.extensions.getExtension(CODEX_EXTENSION_ID));
+}
+
+function prefersCodex(): boolean {
+	const choice = vscode.workspace.getConfiguration('claudeCodeLauncher').get<string>('defaultChat', 'auto');
+	return choice === 'codex' || (choice === 'auto' && !isClaudeInstalled() && isCodexInstalled());
+}
+
+function openDefaultChat(target: OpenTarget): Promise<void> {
+	return prefersCodex() ? openCodex(target) : openClaude(target);
+}
+
+function showCodexStore(): Thenable<unknown> {
+	return vscode.commands.executeCommand('workbench.extensions.search', '@id:' + CODEX_EXTENSION_ID);
+}
+
+async function ensureCodex(): Promise<boolean> {
+	if (isCodexInstalled()) { return true; }
+	const store = t('Ver na loja');
+	if (await vscode.window.showInformationMessage(t('Para abrir conversas do Codex, instale a extensão do Codex da OpenAI.'), store) === store) {
+		await showCodexStore();
+	}
+	return false;
+}
+
+async function openCodex(target: OpenTarget): Promise<void> {
+	try {
+		if (!await ensureCodex()) { return; }
+		const command = target === 'sidebar' ? 'chatgpt.openSidebar' : 'chatgpt.newCodexPanel';
+		await bounded(vscode.commands.executeCommand(command), 10000, 'commandTimeout');
+	} catch (error) {
+		void vscode.window.showErrorMessage(t('Não foi possível abrir a conversa do Codex: {0}', error instanceof Error ? error.message : String(error)));
+	}
+}
+
+/** A extensão do Codex leva a rota do endereço para a tela dela: `/local/<id>` abre a conversa. */
+async function openCodexSession(threadId: string): Promise<void> {
+	try {
+		if (!/^[0-9a-f-]{36}$/i.test(threadId)) { return; }
+		if (!await ensureCodex()) { return; }
+		const scheme = vscode.env.uriScheme;
+		if (!/^[a-z][a-z0-9+.-]*$/i.test(scheme)) { throw new LaunchError('unsupportedUri'); }
+		const opened = await bounded(vscode.env.openExternal(vscode.Uri.parse(`${scheme}://${CODEX_EXTENSION_ID}/local/${threadId}`)), 10000, 'commandTimeout');
+		if (!opened) { void vscode.window.showErrorMessage(t('O editor não aceitou a abertura do endereço do Codex.')); }
+	} catch (error) {
+		void vscode.window.showErrorMessage(t('Não foi possível abrir a conversa do Codex: {0}', error instanceof Error ? error.message : String(error)));
+	}
 }
 
 /** Abre uma aba de conversa: nova, ou retomando a conversa `sessionId`. */
@@ -270,14 +348,17 @@ export function activate(context: vscode.ExtensionContext): void {
 		write: async (section, key, value, target) => { await vscode.workspace.getConfiguration(section).update(key, value,
 			target === 'global' ? vscode.ConfigurationTarget.Global : vscode.ConfigurationTarget.Workspace); },
 	}, scope);
-	provider = new LauncherViewProvider(context);
+	const logins = new LoginController();
+	provider = new LauncherViewProvider(context, logins);
+	context.subscriptions.push(logins, logins.onDidChange(() => provider?.refresh(0)));
 	changes = registerChanges(context);
 	registerInline(context, changes);
 	scheduleActiveChat(1000);
 	skills = registerSkills(context, (message) => { void provider?.postRaw(message); });
 	orchestra = new OrchestraController(context, (message) => { void provider?.postRaw(message); }, () => provider?.isVisible() ?? false);
 	settings = new SettingsController(context.extension, (message) => { void provider?.postRaw(message); });
-	context.subscriptions.push(orchestra, settings);
+	const chat = new ChatController(context, () => prefersCodex() ? 'codex' : 'claude', logins);
+	context.subscriptions.push(orchestra, settings, chat);
 	catalogs = registerCatalogs(context, (message) => { void provider?.postRaw(message); }, (panel) => {
 		if (!orchestra) { return; }
 		const wasActive = orchestra.active;
@@ -289,12 +370,15 @@ export function activate(context: vscode.ExtensionContext): void {
 	context.subscriptions.push(
 		provider,
 		vscode.window.registerWebviewViewProvider(LauncherViewProvider.viewId, provider),
-		vscode.commands.registerCommand('claude-code-launcher.openSidebar', () => openClaude('sidebar')),
-		vscode.commands.registerCommand('claude-code-launcher.openTab', () => openClaude('tab')),
+		vscode.commands.registerCommand('claude-code-launcher.openSidebar', () => openDefaultChat('sidebar')),
+		vscode.commands.registerCommand('claude-code-launcher.openTab', () => openDefaultChat('tab')),
 		vscode.commands.registerCommand('claude-code-launcher.install', () => installClaude()),
 		vscode.commands.registerCommand('claude-code-launcher.openWalkthrough', () => vscode.commands.executeCommand('workbench.action.openWalkthrough', `${context.extension.id}#gettingStarted`, false)),
-		vscode.extensions.onDidChange(() => provider?.refresh()),
-		vscode.commands.registerCommand('claude-code-launcher.newTab', () => openClaude('tab')),
+		vscode.commands.registerCommand('claude-code-launcher.codexStore', showCodexStore),
+		vscode.commands.registerCommand('claude-code-launcher.loginClaude', () => logins.signIn('claude')),
+		vscode.commands.registerCommand('claude-code-launcher.loginCodex', () => logins.signIn('codex')),
+		vscode.commands.registerCommand('claude-code-launcher.newCodex', () => openCodex('tab')),
+		vscode.commands.registerCommand('claude-code-launcher.newTab', () => openDefaultChat('tab')),
 		vscode.commands.registerCommand('claude-code-launcher.refreshSessions', () => provider?.refresh(0)),
 		vscode.window.tabGroups.onDidChangeTabGroups(() => { provider?.refresh(); scheduleActiveChat(); }),
 		vscode.window.tabGroups.onDidChangeTabs((event) => {
@@ -327,15 +411,18 @@ export function activate(context: vscode.ExtensionContext): void {
 	}
 
 	const statusItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
-	statusItem.name = 'Launcher for Claude Code';
-	statusItem.text = '$(comment-discussion) Claude';
-	statusItem.tooltip = t('Abrir o chat do Claude Code');
+	statusItem.name = 'Launcher for Claude Code & Codex';
 	statusItem.command = 'claude-code-launcher.openSidebar';
 	const showStatusItem = () => {
+		const codex = prefersCodex();
+		statusItem.text = codex ? '$(comment-discussion) Codex' : '$(comment-discussion) Claude';
+		statusItem.tooltip = codex ? t('Abrir o chat do Codex') : t('Abrir o chat do Claude Code');
 		if (vscode.workspace.getConfiguration('claudeCodeLauncher').get<boolean>('showStatusBarItem', true)) { statusItem.show(); } else { statusItem.hide(); }
 	};
 	showStatusItem();
-	context.subscriptions.push(statusItem, vscode.workspace.onDidChangeConfiguration((event) => {
+	const refreshChat = () => { showStatusItem(); provider?.refresh(); };
+	context.subscriptions.push(statusItem, vscode.extensions.onDidChange(refreshChat), vscode.workspace.onDidChangeConfiguration((event) => {
+		if (event.affectsConfiguration('claudeCodeLauncher.defaultChat')) { refreshChat(); }
 		if (event.affectsConfiguration('claudeCodeLauncher.showStatusBarItem')) { showStatusItem(); }
 	}));
 }
@@ -810,6 +897,14 @@ function watchSessions(context: vscode.ExtensionContext): void {
 			const pattern = new vscode.RelativePattern(vscode.Uri.file(sessionsDir(folder)), '*.jsonl');
 			const watcher = vscode.workspace.createFileSystemWatcher(pattern);
 			watchers.push(watcher, watcher.onDidCreate(refresh), watcher.onDidChange(refresh), watcher.onDidDelete(refresh));
+		}
+		// Codex: as conversas ficam em pastas por data, e o nome dado a cada uma vai para o índice.
+		for (const pattern of [new vscode.RelativePattern(vscode.Uri.file(codexSessionsDir(localCodexHome())), '**/*.jsonl'),
+			new vscode.RelativePattern(vscode.Uri.file(localCodexHome()), 'session_index.jsonl')]) {
+			// O Codex grava a cada evento da conversa: só a lista muda, os transcripts do Claude não.
+			const listOnly = () => provider?.refresh(1500);
+			const watcher = vscode.workspace.createFileSystemWatcher(pattern);
+			watchers.push(watcher, watcher.onDidCreate(listOnly), watcher.onDidChange(listOnly), watcher.onDidDelete(listOnly));
 		}
 	};
 	setup();

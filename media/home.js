@@ -218,11 +218,16 @@
 		if (state.coverageMessage) {
 			root.append(renderHint('warning', state.coverageMessage, 'notice'));
 		}
-		if (!state.installed) {
-			root.append(renderNotInstalled());
-		} else {
-			root.append(renderNew());
+		if (state.installed || state.codexInstalled) {
+			for (const id of state.signedOut || []) {
+				root.append(button({ className: 'btn-primary btn-wide', icon: 'sign-in', label: t('Fazer login no {0}', id === 'codex' ? 'Codex' : 'Claude Code'), command: 'login', extra: { key: id }, title: t('Entre com a sua conta para começar. O login é concluído no terminal e no navegador.'), focusKey: 'login:' + id }));
+			}
+			if (state.codexInstalled && state.codexFirst) { root.append(renderNewCodex()); }
+			if (state.installed) { root.append(renderNew()); }
+			if (state.codexInstalled && !state.codexFirst) { root.append(renderNewCodex()); }
 			renderConversations(state);
+		} else {
+			root.append(renderNotInstalled());
 		}
 
 		window.scrollTo(0, scroll);
@@ -274,9 +279,10 @@
 	function renderNotInstalled() {
 		const box = el('div', 'empty-state');
 		box.append(icon('sparkle'));
-		box.append(el('p', 'empty-title', t('Falta a extensão oficial do Claude Code')));
-		box.append(el('p', null, t('O chat vem dela. Depois de instalar, as conversas aparecem aqui.')));
+		box.append(el('p', 'empty-title', t('Instale uma extensão de chat')));
+		box.append(el('p', null, t('O launcher trabalha com o Claude Code e o Codex. Instale um deles para iniciar e retomar conversas.')));
 		box.append(button({ className: 'btn-primary', icon: 'cloud-download', label: t('Instalar Claude Code'), command: 'install', focusKey: 'install' }));
+		box.append(button({ className: 'btn-primary', icon: 'extensions', label: t('Ver Codex na loja'), command: 'codexStore', focusKey: 'codexStore' }));
 		return box;
 	}
 
@@ -285,7 +291,7 @@
 		const node = button({
 			className: 'new-chat',
 			icon: 'add',
-			label: t('Nova conversa'),
+			label: t('Nova conversa no Claude Code'),
 			command: 'newSidebar',
 			title: t('Abre uma conversa nova na barra lateral'),
 			focusKey: 'newSidebar',
@@ -294,11 +300,25 @@
 		return node;
 	}
 
+	function renderNewCodex() {
+		const node = button({
+			className: 'new-chat',
+			icon: 'add',
+			label: t('Nova conversa no Codex'),
+			command: 'newCodex',
+			title: t('Abre uma conversa nova do Codex numa aba'),
+			focusKey: 'newCodex',
+		});
+		node.append(el('span', 'new-chat-hint', t('em aba')));
+		return node;
+	}
+
 	function renderConversations(state) {
 		const tabs = state.openTabs || [];
 		const openLabels = new Set(tabs.map((tab) => tab.label));
 		// Uma conversa aberta já aparece no grupo "Abertas": não repete na lista de recentes.
-		const recent = state.hasFolder ? state.sessions.filter((session) => !session.open && !openLabels.has(session.title)) : [];
+		// As abas listadas são do Claude: uma conversa do Codex com o mesmo título continua na lista.
+		const recent = state.hasFolder ? state.sessions.filter((session) => !session.open && (session.provider === 'codex' || !openLabels.has(session.title))) : [];
 
 		if (tabs.length + recent.length > 6 || filter) {
 			root.append(renderSearch());
@@ -317,7 +337,7 @@
 			return;
 		}
 		if (state.sessions.length === 0 && tabs.length === 0) {
-			root.append(renderHint('comment-discussion', t('Nenhuma conversa neste projeto ainda. Comece uma nova acima.')));
+			root.append(renderHint('comment-discussion', t('Este projeto ainda não tem conversas. Inicie a primeira nos botões acima.')));
 			return;
 		}
 		if (query && shownTabs.length === 0 && shownRecent.length === 0) {
@@ -391,6 +411,9 @@
 			focusKey: 'session:' + session.id,
 		});
 		main.append(el('span', 'row-title', session.title));
+		if (session.provider === 'codex') {
+			main.append(el('span', 'chip provider', 'Codex'));
+		}
 		main.append(el('span', 'row-time', shortTime(session.updated)));
 		item.append(main);
 		return item;

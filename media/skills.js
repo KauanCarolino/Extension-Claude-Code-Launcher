@@ -2,9 +2,9 @@
 // Tudo é montado com textContent: nada vindo de SKILL.md vira HTML.
 (function () {
 	const { t, plural } = window.launcherL10n;
-	const LABELS = { all: t('Todas'), project: t('Projeto'), global: t('Global'), claudeai: 'claude.ai' };
-	const TITLES = { project: t('Projeto'), global: t('Global'), claudeai: 'claude.ai' };
-	const BADGES = { project: t('projeto'), global: t('global'), claudeai: 'claude.ai' };
+	const LABELS = { all: t('Todas'), project: t('Projeto'), global: t('Global'), claudeai: 'claude.ai', codex: t('Codex: projeto'), codexGlobal: t('Codex: global') };
+	const TITLES = { project: t('Projeto'), global: t('Global'), claudeai: 'claude.ai', codex: t('Codex: projeto'), codexGlobal: t('Codex: global') };
+	const BADGES = { project: t('projeto'), global: t('global'), claudeai: 'claude.ai', codex: 'Codex', codexGlobal: 'Codex' };
 	let filter = 'all';
 	let query = '';
 
@@ -58,9 +58,9 @@
 			if (!items.length) {
 				list.appendChild(el('div', 'sk-empty', state.skills.length ? t('Nenhuma skill encontrada.') : t('Nenhuma skill instalada.')));
 			}
-			for (const scope of ['project', 'global', 'claudeai']) {
+			for (const scope of ['project', 'global', 'claudeai', 'codex', 'codexGlobal']) {
 				const group = items.filter((s) => s.scope === scope);
-				const canCreate = scope !== 'claudeai' && (scope === 'global' || state.hasProject) && (filter === 'all' || filter === scope);
+				const canCreate = (scope === 'global' || scope === 'project' && state.hasProject) && (filter === 'all' || filter === scope);
 				if (!group.length && !(canCreate && filter === scope)) { continue; }
 				const head = el('div', 'sk-group', TITLES[scope]);
 				if (canCreate) {

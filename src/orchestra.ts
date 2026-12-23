@@ -173,7 +173,7 @@ export function validRequest(text: unknown): text is string {
 }
 
 export type OrchestraAction =
-	| { kind: 'plan'; provider?: OrchestraProvider; context?: string[] }
+	| { kind: 'plan'; provider?: OrchestraProvider | 'team'; context?: string[] }
 	| { kind: 'replan'; id: string }
 	| { kind: 'confirm'; id: string; pr: boolean; dropPr?: boolean }
 	| { kind: 'resume'; id: string; discard: boolean; skip?: string; provider?: OrchestraProvider }
@@ -192,7 +192,7 @@ export type OrchestraAction =
  */
 export function actionArgs(action: OrchestraAction): string[] {
 	switch (action.kind) {
-		case 'plan': return ['plan', '--stdin', ...(action.provider ? ['--provider', action.provider] : []),
+		case 'plan': return ['plan', '--stdin', ...(action.provider === 'team' ? ['--team'] : action.provider ? ['--provider', action.provider] : []),
 			...(action.context ?? []).flatMap((file) => ['--context', file])];
 		case 'replan': return ['replan', action.id, '--stdin'];
 		case 'confirm': return ['resume', action.id, '--yes', ...(action.pr ? ['--pr'] : action.dropPr ? ['--no-pr'] : [])];
@@ -234,7 +234,7 @@ export interface JobView {
 	validationFiles: string[];
 	/** Pasta da worktree da tarefa, enquanto ela existe. */
 	worktree?: string;
-	baseBranch: string; startBranch?: string; prBase?: string; preferredProvider?: string; plannerProvider?: string; createdAt: string; updatedAt: string;
+	baseBranch: string; startBranch?: string; prBase?: string; teamPlanner?: string; preferredProvider?: string; plannerProvider?: string; createdAt: string; updatedAt: string;
 	goal?: string; planConfirmed: boolean; questions: string[]; dialog: Array<{ from: 'planner' | 'person'; text: string }>;
 	steps: JobStepView[]; repairCycles: number;
 	lastTest?: TestView & { tail: string };
@@ -346,7 +346,7 @@ export function jobView(raw: unknown): JobView | undefined {
 		validationFiles: strings(j.validationFiles, 50, 300),
 		worktree: typeof j.worktree === 'string' && j.worktree.length < 1000 && path.isAbsolute(j.worktree) ? j.worktree : undefined,
 		request: str(j.request, 8000) ?? '', branch: str(j.branch, 300) ?? '', baseBranch: str(j.baseBranch, 300) ?? '',
-		startBranch: str(j.startBranch, 300), prBase: str(j.prBase, 300), preferredProvider: str(j.preferredProvider, 16), plannerProvider: str(j.plannerProvider, 16),
+		startBranch: str(j.startBranch, 300), prBase: str(j.prBase, 300), teamPlanner: str(j.teamPlanner, 16), preferredProvider: str(j.preferredProvider, 16), plannerProvider: str(j.plannerProvider, 16),
 		createdAt: str(j.createdAt, 64) ?? '', updatedAt: str(j.updatedAt, 64) ?? '',
 		goal: str(plan.goal, 1000), planConfirmed: j.planConfirmed === true, questions: strings(j.questions, 3, 300), dialog,
 		steps, repairCycles: num(j.repairCycles),

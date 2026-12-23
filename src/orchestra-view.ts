@@ -482,7 +482,7 @@ export class OrchestraController implements vscode.Disposable {
 	}
 
 	/** Planeja e conta à página se um job nasceu do pedido: sem job (árvore suja, lock, CLI ausente), o texto continua lá. */
-	private async plan(provider: OrchestraProvider | undefined, text: string): Promise<void> {
+	private async plan(provider: OrchestraProvider | 'team' | undefined, text: string): Promise<void> {
 		const folder = this.folder();
 		const before = new Set(this.jobs.map((j) => j.id));
 		const context = [...this.contextFiles];
@@ -516,7 +516,7 @@ export class OrchestraController implements vscode.Disposable {
 					if (!validRequest(text) || this.running) { return; }
 					const provider = PROVIDERS.includes(key as OrchestraProvider) ? key as OrchestraProvider : undefined;
 					// O texto do pedido vai pelo stdin: nada dele chega à linha de comando.
-					void this.plan(provider, text);
+					void this.plan(key === 'team' ? 'team' : provider, text);
 					return;
 				}
 				case 'orchestra.replan': if (job && !job.planConfirmed && validRequest(text)) {
@@ -631,14 +631,14 @@ export class OrchestraController implements vscode.Disposable {
 	}
 
 	/**
-	 * Copia o contexto da tarefa e abre uma conversa nova do Claude Code, para a pessoa terminar com ele o
+	 * Copia o contexto da tarefa e abre uma conversa no chat padrão, para a pessoa terminar com ele o
 	 * que o orquestrador não conseguiu. O texto não é enviado sozinho: a pessoa cola e revisa antes.
 	 */
 	private async continueInChat(job: JobView): Promise<void> {
 		await vscode.env.clipboard.writeText(chatContext(job));
 		try {
 			await vscode.commands.executeCommand('claude-code-launcher.newTab');
-		} catch { /* sem a extensão do Claude Code, o texto continua na área de transferência */ }
+		} catch { /* sem a extensão de chat, o texto continua na área de transferência */ }
 		void vscode.window.showInformationMessage(t('O contexto da tarefa foi copiado. Cole na conversa nova (Ctrl+V) e revise antes de enviar.'));
 	}
 

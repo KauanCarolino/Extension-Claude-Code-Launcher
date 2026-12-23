@@ -7,7 +7,8 @@ import { t } from './i18n';
  * Instruções que o Claude Code carrega em toda conversa: os arquivos de memória (`CLAUDE.md`)
  * e as regras em `.claude/rules/`, que podem valer só para alguns caminhos (`paths` no frontmatter).
  */
-export type RuleScope = 'project' | 'global' | 'managed';
+/** `codex` e `codexGlobal`: os `AGENTS.md` que o Codex lê no projeto e em `$CODEX_HOME`. */
+export type RuleScope = 'project' | 'global' | 'managed' | 'codex' | 'codexGlobal';
 export type RuleKind = 'memory' | 'rule';
 
 export interface RuleInfo {
@@ -28,6 +29,8 @@ export interface RuleInfo {
 /** Arquivos de memória do projeto, relativos à pasta, na ordem em que o Claude Code os lê. */
 export const PROJECT_MEMORY = ['CLAUDE.md', '.claude/CLAUDE.md', 'CLAUDE.local.md'];
 export const MEMORY_FILE = 'CLAUDE.md';
+/** Instruções do Codex; o `override` substitui o `AGENTS.md` da mesma pasta. */
+export const CODEX_MEMORY = ['AGENTS.override.md', 'AGENTS.md'];
 export const RULES_DIR = 'rules';
 
 async function describe(actual: string, state: EntryState): Promise<{ description: string; paths: string[] }> {
