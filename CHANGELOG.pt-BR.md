@@ -2,8 +2,24 @@
 
 O projeto segue [Versionamento Semântico](https://semver.org/lang/pt-BR/) a partir da 1.0.0. [English version](https://github.com/KauanCarolino/Extension-Claude-Code-Launcher/blob/main/CHANGELOG.md).
 
-## Ainda não publicado
+## 1.8.0 — 2026-12-23
 
+- O botão **Agentes e tarefas** fica ao lado do seletor de modelo e continua visível quando não há tarefas em segundo plano.
+- Um anel ao lado de **Agentes e tarefas** mostra quanto do contexto está em uso. O clique abre o uso por categoria, com arquivos de memória, agentes, ferramentas MCP e skills, e o botão **Compactar**. O Codex informa só o total.
+- O chat mostra os subagentes e os comandos em segundo plano do Claude Code e do Codex, de todas as abas. Em cada um dá para ver o tempo, os tokens, as ferramentas e o resultado, abrir o transcript e parar só ele.
+- Ao recarregar a janela, a lista volta com os detalhes disponíveis e marca como parados os itens que estavam em andamento. A cópia local pode incluir saídas de comandos e é apagada ao fechar a aba.
+- Nos detalhes de um subagente do Codex, aparece a mensagem do usuário que motivou a tarefa. Se o Codex não conseguir parar um comando isolado, o chat oferece reiniciar o agente da aba, encerrando todas as tarefas em segundo plano dessa aba.
+- Trocar de agente ou fechar uma aba com algo rodando em segundo plano pede confirmação.
+- No Windows, trocar de agente, fechar a aba ou fechar a janela encerra também os comandos que o Claude deixou em segundo plano. Antes eles continuavam rodando.
+- O pedido de permissão de um subagente não expira mais quando a resposta principal termina, e mostra quem pediu.
+- O chat aparece como ocupado quando o Claude volta a trabalhar sozinho ao fim de uma tarefa em segundo plano.
+- No chat, o `+` exporta o contexto da conversa para um arquivo e importa o de outra pessoa. O agente recebe o contexto importado com a sua próxima mensagem.
+- Ao reabrir uma conversa longa do Claude, o chat mostra até 32 MB dela, em vez de 4 MB.
+
+## 1.7.0 — 2026-12-23
+
+- O chat ganha um visual mais leve, com cores para distinguir agentes, tipos de ferramenta e estados de execução. O visual acompanha os temas claro, escuro e de alto contraste do editor.
+- O Ponytail do chat compartilha nível, Details e contadores entre Claude e Codex na mesma aba, inclusive ao recarregar. Review e Audit recebem o contexto do outro agente imediatamente.
 - O chat recupera pedidos interrompidos e a fila em pausa. Cada aba pode ter sua pasta e seu título. Use @ para adicionar contexto e Ctrl+F ou Cmd+F para buscar na conversa.
 - Em **Modelo**, escolha **Equipe · Claude → Codex → Claude** para o Claude planejar e o Codex implementar após a confirmação. Depois dos testes, o agente que não fez a maioria dos passos revisa o diff. Se faltar cota ou acesso, o agente disponível pode assumir o planejamento ou a execução. Sem revisão cruzada do commit testado, o PR automático fica retido para você conferir em **Ver diff**. A escolha vale só para a tarefa, inclusive ao retomá-la, e ativa a revisão mesmo se o projeto tiver `review: false`.
 - O chat mostra num formulário as perguntas do Claude, do Codex e dos servidores MCP, e pede permissão quando o Codex quer usar uma ferramenta MCP. `/clear` esvazia a aba. Se a conversa de uma aba foi apagada do computador, a aba avisa e segue como uma conversa nova.

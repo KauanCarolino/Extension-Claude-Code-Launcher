@@ -3,7 +3,7 @@
  * (`claude -p` em stream-json, o protocolo do Agent SDK) e o Codex (`codex app-server`, o da extensão da OpenAI).
  * Uma mensagem JSON por linha nos dois sentidos. Aqui cada protocolo vira os mesmos eventos. Sem dependência do VS Code.
  */
-import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { execFile, spawn, spawnSync, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -11,8 +11,13 @@ import { isFile } from './catalog';
 import { t } from './i18n';
 import { findExecutable } from './node-runtime';
 import { readTranscript } from './sessions';
+import { ChatPonytail, PONYTAIL_ACTION, PONYTAIL_COMMAND } from './chat-ponytail';
+import { ChatTasks, ClaudeTaskReader, CodexTaskReader } from './chat-tasks';
+export { PONYTAIL_COMMAND } from './chat-ponytail';
 
 export type ProviderId = 'claude' | 'codex';
+/** Resume a conversa para liberar contexto. O Claude Code o reconhece; no Codex, o `CodexAgent` faz o pedido equivalente. */
+export const COMPACT_COMMAND = '/compact';
 export const CHAT_MODES = ['manual', 'acceptEdits', 'plan', 'auto'] as const;
 export type ChatMode = typeof CHAT_MODES[number];
 export type Decision = 'allow' | 'always' | 'deny';
@@ -25,6 +30,12 @@ export interface ChatChoice { model?: string; effort?: string; mode: ChatMode }
 export interface ChatStart { models: ChatModel[]; commands: ChatCommand[]; choice: ChatChoice }
 /** A barra acima da caixa: a árvore de `Box`, `Text` e `Button` do protocolo do Claude Code. No Codex, que não tem uma, o `CodexAgent` a monta. */
 export interface ChatBand { plugins: string[]; tree: unknown }
+/** O que ocupa a janela de contexto. O Codex só informa o total, e então `parts` e `sections` vêm vazios. */
+export interface ChatContext {
+	model?: string; used: number; max: number;
+	parts: { id: string; name: string; tokens: number }[];
+	sections: { id: 'memory' | 'agents' | 'mcp' | 'skills'; rows: { name: string; tokens: number }[] }[];
+}
 /** Uma pergunta do agente ou um campo do formulário de um servidor MCP. Sem opções, a resposta é digitada. */
 export interface ChatField {
 	id: string; title: string; description?: string;
@@ -40,15 +51,19 @@ export type ChatAnswers = Record<string, string[]>;
 /** `user`: antes de `start` terminar, ao retomar, é o que a pessoa já tinha escrito; depois, o comando que o botão de um plugin enviou, que começa um turno. */
 export type ChatEvent =
 	| { type: 'user'; text: string }
+	/** O agente começou um turno sozinho, como ao saber que uma tarefa em segundo plano terminou. */
+	| { type: 'turn' }
 	| { type: 'delta'; id: string; text: string }
 	| { type: 'message'; id: string; text: string }
 	| { type: 'tool'; id: string; name: string; summary: string; detail: string }
 	| { type: 'toolDone'; id: string; failed: boolean; output: string }
 	/** Uma permissão. Com `fields`, um formulário a responder; com `link`, `detail` é um endereço a abrir no navegador. */
-	| { type: 'ask'; id: string; name: string; detail: string; reason: string; canRemember: boolean; fields?: ChatField[]; link?: boolean }
+	| { type: 'ask'; id: string; name: string; detail: string; reason: string; canRemember: boolean; fields?: ChatField[]; link?: boolean; /** O subagente que pediu. */ task?: string }
 	| { type: 'askClosed'; id: string }
 	/** Um pedido que a view não sabe mostrar, já recusado. */
 	| { type: 'refused'; request: string }
+	/** O começo da conversa retomada não coube na leitura. */
+	| { type: 'cut' }
 	/** O `/clear` do Claude Code: daqui em diante é outra conversa. */
 	| { type: 'reset' }
 	| { type: 'mode'; mode: ChatMode }
@@ -68,10 +83,14 @@ export interface ChatAgent {
 	answer(id: string, decision: Decision, answers?: ChatAnswers): void;
 	/** Clique num botão da barra. Devolve a mensagem a enviar quando não é o próprio agente que começa o turno. */
 	press(plugin: string, handle: number, choice: ChatChoice): Promise<string | undefined>;
+	/** `undefined` enquanto o agente não souber dizer. */
+	contextUsage(): Promise<ChatContext | undefined>;
 	interrupt(): void;
+	/** Para um subagente ou um comando em segundo plano, sem mexer no resto. */
+	stopTask(id: string): Promise<void>;
 	dispose(): void;
 }
-export interface AgentOptions { bin: string; cwd: string; resume?: string; emit: (event: ChatEvent) => void }
+export interface AgentOptions { bin: string; cwd: string; resume?: string; ponytail?: ChatPonytail; tasks?: ChatTasks; emit: (event: ChatEvent) => void }
 
 type Json = Record<string, unknown>;
 const object = (value: unknown): Json => value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Json : {};
@@ -136,6 +155,7 @@ abstract class JsonLinesAgent {
 			const lines = (buffer + chunk).split('\n');
 			buffer = lines.pop() ?? '';
 			for (const line of lines) {
+				if (this.ended) { return; }
 				let message: Json;
 				try { message = object(JSON.parse(line)); } catch { continue; }
 				this.receive(message);
@@ -177,7 +197,16 @@ abstract class JsonLinesAgent {
 		this.ended = true;
 		for (const waiter of this.waiting.values()) { waiter.reject(new Error(t('A conversa foi fechada.'))); }
 		this.waiting.clear();
-		this.child.kill();
+		this.kill();
+	}
+
+	/** No Windows, matar só o agente deixa vivos os comandos que ele pôs em segundo plano. */
+	private kill(): void {
+		const { pid, exitCode } = this.child;
+		if (process.platform !== 'win32' || pid === undefined || exitCode !== null) { this.child.kill(); return; }
+		// Espera terminar: ao fechar a janela, o agente sairia antes, e os comandos dele ficariam sem pai para achá-los.
+		const { status } = spawnSync(path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'taskkill.exe'), ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true, timeout: 3000 });
+		if (status !== 0) { this.child.kill(); }
 	}
 
 	protected relative(file: string): string {
@@ -270,11 +299,18 @@ export class ClaudeAgent extends JsonLinesAgent implements ChatAgent {
 	private readonly streamed = new Set<string>();
 	private spoke = '';
 	private stopping = false;
+	private turning = false;
+	private readonly tasks: ClaudeTaskReader;
+	private readonly ponytailState: ChatPonytail;
+	private ponytail = '';
+	private nativeBand?: ChatBand;
 
 	constructor(options: AgentOptions) {
 		super(options, ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--replay-user-messages',
 			'--permission-prompt-tool', 'stdio', ...(options.resume ? ['--resume', options.resume] : [])]);
 		this.sessionId = options.resume;
+		this.ponytailState = options.ponytail ?? new ChatPonytail();
+		this.tasks = new ClaudeTaskReader(options.tasks ?? new ChatTasks(), (block) => this.describeTool(block));
 	}
 
 	protected request(id: string, method: string, params: Json): Json { return { type: 'control_request', request_id: id, request: { subtype: method, ...params } }; }
@@ -291,36 +327,81 @@ export class ClaudeAgent extends JsonLinesAgent implements ChatAgent {
 		const mode = str(info.current_permission_mode);
 		if (this.sessionId) { await this.replay(this.sessionId); }
 		this.applied = { model: current?.id, effort: str(settings.effort) || undefined, mode: mode === 'default' ? 'manual' : mode };
+		const commands = list(info.commands).filter((command) => str(command.name)).map((command) => ({ text: '/' + str(command.name), description: str(command.description) }));
+		this.ponytail = ['/ponytail:', '/'].find((prefix) => commands.some((command) => command.text === prefix + 'ponytail')) ?? '';
 		// Um Claude Code antigo recusa o pedido e fica sem a barra.
 		this.call('ui_attach', { ...SURFACE, viewport: VIEWPORT, answers: ['ui_copy'] }).then(() => this.drawBand()).catch(() => undefined);
+		if (this.ponytail) { setImmediate(() => this.emitBand()); }
 		return {
 			models: models.map(({ resolved, ...model }) => model.id === 'default' && resolved ? { ...model, label: resolved } : model),
-			commands: list(info.commands).filter((command) => str(command.name)).map((command) => ({ text: '/' + str(command.name), description: str(command.description) })),
+			commands,
 			// Um modo que a página não oferece (como ignorar as permissões) vira o manual.
 			choice: { model: this.applied.model, effort: this.applied.effort, mode: CHAT_MODES.find((known) => known === this.applied.mode) ?? 'manual' },
 		};
 	}
 
-	/** As linhas gravadas têm a forma das do protocolo. shortcut: só o fim do transcript, e com os ramos que um voltar no tempo abandonou; seguir `parentUuid` se confundir. */
+	/** As linhas gravadas têm a forma das do protocolo. shortcut: só os últimos 32 MB do transcript, e com os ramos que um voltar no tempo abandonou; seguir `parentUuid` se confundir. */
 	private async replay(id: string): Promise<void> {
-		for (const line of (await readTranscript(this.cwd, id)).map(object)) {
+		const ponytail = new ChatPonytail();
+		const { lines, cut } = await readTranscript(this.cwd, id);
+		if (cut) { this.emit({ type: 'cut' }); }
+		for (const line of lines.map(object)) {
 			if (line.isSidechain === true || line.isMeta === true || line.isCompactSummary === true || (line.type !== 'user' && line.type !== 'assistant')) { continue; }
 			const text = line.type === 'user' ? typedText(object(line.message).content) : '';
+			if (text) { ponytail.note(text); }
 			// O `/clear` que abriu a conversa e a marca de uma resposta interrompida são gravados como se a pessoa os tivesse escrito.
 			if (text && !/^(?:\/clear$|\[Request interrupted by user)/.test(text)) { this.emit({ type: 'user', text }); }
 			this.receive(line);
 		}
+		this.ponytailState.initialLevel(ponytail.state.level ?? '');
 	}
 
 	private async drawBand(): Promise<void> {
 		const { tree, drawn_by: drawnBy } = await this.call('ui_render', BAND), plugins = strings(drawnBy);
-		this.emit({ type: 'band', band: plugins.length ? { plugins, tree } : undefined });
+		this.nativeBand = plugins.length ? { plugins, tree } : undefined;
+		if (plugins.includes('ponytail')) {
+			const level = (node: unknown): void => {
+				const item = object(node), props = object(item.props);
+				if (str(props.key).startsWith('level-') && props.variant === 'primary') { this.ponytailState.initialLevel(str(props.label)); }
+				if (props.key === 'level') {
+					const words = (value: unknown): string => typeof value === 'string' ? value : Array.isArray(object(value).children) ? (object(value).children as unknown[]).map(words).join(' ') : '';
+					this.ponytailState.initialLevel(str(props.label) || /\b(off|lite|full|ultra)\b/.exec(words(node))?.[1] || '');
+				}
+				if (Array.isArray(item.children)) { item.children.forEach(level); }
+			};
+			level(tree);
+		}
+		this.emitBand();
+	}
+
+	private emitBand(): void {
+		if (!this.ponytail) { this.emit({ type: 'band', band: this.nativeBand }); return; }
+		const shared = this.ponytailState.band();
+		// Cada plugin desenha uma subárvore; preserve as dos outros plugins e substitua a do Ponytail.
+		const replace = (node: unknown): unknown => {
+			const item = object(node);
+			const owners = (value: unknown): string[] => { const part = object(value); return [str(object(part.press).plugin), ...(Array.isArray(part.children) ? part.children.flatMap(owners) : [])].filter(Boolean); };
+			const plugins = owners(node);
+			if (plugins.includes('ponytail') && plugins.every((plugin) => plugin === 'ponytail')) { return shared.tree; }
+			return Array.isArray(item.children) ? { ...item, children: item.children.map(replace) } : node;
+		};
+		const native = this.nativeBand;
+		this.emit({ type: 'band', band: !native || native.plugins.every((plugin) => plugin === 'ponytail') ? shared
+			: native.plugins.includes('ponytail') ? { ...native, tree: replace(native.tree) }
+				: { plugins: [...native.plugins, 'ponytail'], tree: { type: 'Box', props: { flexDirection: 'column' }, children: [native.tree, shared.tree] } } });
 	}
 
 	/** O botão pode começar um turno: ele roda com o modelo e o modo que a página mostra, não com os da partida do processo. */
-	async press(plugin: string, handle: number, choice: ChatChoice): Promise<undefined> {
+	async press(plugin: string, handle: number, choice: ChatChoice): Promise<string | undefined> {
+		if (plugin === 'ponytail' && this.ponytail) {
+			const key = this.ponytailState.press(handle);
+			if (key === 'details') { this.emitBand(); return undefined; }
+			if (key === 'board') { this.emit({ type: 'open', file: this.ponytailState.boardFile() }); return undefined; }
+			return key && this.ponytail + (['off', 'lite', 'full', 'ultra'].includes(key) ? `ponytail ${key}` : `ponytail-${key}`);
+		}
 		await this.apply(choice);
 		await this.call('ui_press', { ...SURFACE, plugin, handle });
+		return undefined;
 	}
 
 	private async apply(choice: ChatChoice): Promise<void> {
@@ -331,6 +412,9 @@ export class ClaudeAgent extends JsonLinesAgent implements ChatAgent {
 
 	async send({ text, files, openFile, context }: Parameters<ChatAgent['send']>[0], choice: ChatChoice): Promise<void> {
 		await this.apply(choice);
+		this.ponytailState.note(text);
+		// Um slash command isolado não recebe o repasse de contexto; a skill via ferramenta recebe.
+		if (PONYTAIL_ACTION.test(text)) { text = `Use the Skill tool to run ${text.slice(1)} for the shared conversation below.`; }
 		const content: Json[] = [], mentions: string[] = [];
 		for (const file of files) {
 			const type = imageType(file);
@@ -340,12 +424,14 @@ export class ClaudeAgent extends JsonLinesAgent implements ChatAgent {
 		}
 		// O prefixo `ide_` deixa o bloco fora do que se mostra ao retomar a conversa.
 		if (context) { content.push({ type: 'text', text: `<ide_conversation>${context}</ide_conversation>` }); }
+		const ponytail = this.ponytail && !text.startsWith('/') && this.ponytailState.context();
+		if (ponytail) { content.push({ type: 'text', text: `<ide_ponytail>${ponytail}</ide_ponytail>` }); }
 		// Um comando precisa ser o texto inteiro da mensagem, senão o Claude Code não o reconhece.
 		if (openFile && !text.startsWith('/')) {
 			content.push({ type: 'text', text: `<ide_opened_file>The user opened the file ${openFile} in the IDE. This may or may not be related to the current task.</ide_opened_file>` });
 		}
 		content.push({ type: 'text', text: [text, mentions.join(' ')].filter(Boolean).join('\n\n') });
-		this.spoke = ''; this.stopping = false;
+		this.spoke = ''; this.stopping = false; this.turning = true;
 		this.write({ type: 'user', parent_tool_use_id: null, message: { role: 'user', content } });
 	}
 
@@ -371,10 +457,30 @@ export class ClaudeAgent extends JsonLinesAgent implements ChatAgent {
 			: { behavior: 'allow', updatedInput: input, ...(updates.length ? { updatedPermissions: updates } : {}) });
 	}
 
+	async contextUsage(): Promise<ChatContext | undefined> {
+		const usage = await this.call('get_context_usage'), max = Number(usage.maxTokens) || 0;
+		if (!max) { return undefined; }
+		const rows = (value: unknown, name: (item: Json) => string) => list(value).map((item) => ({ name: name(item), tokens: Number(item.tokens) || 0 })).filter((row) => row.name).sort((a, b) => b.tokens - a.tokens);
+		const file = (item: Json): string => { const full = str(item.path), short = this.relative(full), home = os.homedir() + path.sep; return short.startsWith(home) ? '~' + path.sep + short.slice(home.length) : short; };
+		return {
+			model: str(usage.model) || undefined, used: Number(usage.totalTokens) || 0, max,
+			// O que é carregado sob demanda não ocupa a janela. Uma versão anterior manda só o nome, sem `id`.
+			parts: list(usage.categories).filter((item) => item.isDeferred !== true && Number(item.tokens) > 0)
+				.map((item) => ({ id: str(item.id) || str(item.name).toLowerCase().replace(/\W+/g, '_'), name: str(item.name), tokens: Number(item.tokens) })),
+			sections: [
+				{ id: 'memory' as const, rows: rows(usage.memoryFiles, file) }, { id: 'agents' as const, rows: rows(usage.agents, (item) => str(item.agentType)) },
+				{ id: 'mcp' as const, rows: rows(list(usage.mcpTools).filter((item) => item.isLoaded !== false), (item) => str(item.name)) },
+				{ id: 'skills' as const, rows: rows(object(usage.skills).skillFrontmatter, (item) => str(item.name)) },
+			].filter((section) => section.rows.length),
+		};
+	}
+
 	interrupt(): void { this.stopping = true; this.call('interrupt').catch(() => undefined); }
+	async stopTask(id: string): Promise<void> { await this.call('stop_task', { task_id: id }); }
 
 	protected receive(message: Json): void {
-		// O que um subagente diz e faz fica no resultado dele; os pedidos de permissão chegam como `control_request`.
+		this.tasks.read(message);
+		// O que um subagente diz e faz fica na lista de tarefas; os pedidos de permissão chegam como `control_request`.
 		const nested = typeof message.parent_tool_use_id === 'string';
 		switch (message.type) {
 			case 'control_response': {
@@ -396,6 +502,7 @@ export class ClaudeAgent extends JsonLinesAgent implements ChatAgent {
 			case 'stream_event': {
 				const event = object(message.event), delta = object(event.delta);
 				if (nested) { return; }
+				if (!this.turning) { this.turning = true; this.emit({ type: 'turn' }); }
 				if (event.type === 'message_start') { this.streaming = str(object(event.message).id); }
 				if (event.type === 'content_block_delta' && delta.type === 'text_delta') {
 					this.streamed.add(this.streaming); this.spoke += str(delta.text);
@@ -415,7 +522,7 @@ export class ClaudeAgent extends JsonLinesAgent implements ChatAgent {
 			case 'user': {
 				if (nested) { return; }
 				// O eco das mensagens da pessoa não interessa: elas já estão na tela.
-				if (message.isReplay === true && object(message.origin).kind === 'plugin') { this.emit({ type: 'user', text: typedText(object(message.message).content) }); }
+				if (message.isReplay === true && object(message.origin).kind === 'plugin') { this.turning = true; this.emit({ type: 'user', text: typedText(object(message.message).content) }); }
 				for (const block of list(object(message.message).content)) {
 					if (block.type !== 'tool_result') { continue; }
 					const output = typeof block.content === 'string' ? block.content : list(block.content).map((part) => str(part.text)).filter(Boolean).join('\n');
@@ -445,16 +552,24 @@ export class ClaudeAgent extends JsonLinesAgent implements ChatAgent {
 			return;
 		}
 		this.asks.set(id, request);
-		this.emit({ type: 'ask', id, ...ask });
+		this.emit({ type: 'ask', id, ...ask, ...(str(request.agent_id) ? { task: str(request.agent_id) } : {}) });
 	}
 
-	private tool(block: Json): void {
+	private tool(block: Json): void { this.emit({ type: 'tool', id: str(block.id), ...this.describeTool(block) }); }
+	private describeTool(block: Json): { name: string; summary: string; detail: string } {
 		const input = object(block.input), name = str(block.name), file = str(input.file_path);
 		const summary = file ? this.relative(file) : [input.command, input.pattern, input.path, input.query, input.url, input.description, input.skill].map(str).find(Boolean) ?? '';
-		this.emit({ type: 'tool', id: str(block.id), name, summary: summary.split('\n')[0], detail: clip(toolDetail(name, input)) });
+		return { name, summary: summary.split('\n')[0], detail: clip(toolDetail(name, input)) };
 	}
 
 	private finish(message: Json): void {
+		if (this.ponytail) {
+			const usage = this.ponytailState.usage('claude'), tokens = object(message.usage);
+			usage.tokens += (Number(tokens.input_tokens) || 0) + (Number(tokens.output_tokens) || 0) + (Number(tokens.cache_read_input_tokens) || 0) + (Number(tokens.cache_creation_input_tokens) || 0);
+			usage.ms += Number(message.duration_api_ms) || 0; usage.turns += 1;
+			if (typeof message.total_cost_usd === 'number') { usage.cost = message.total_cost_usd; }
+			this.emitBand();
+		}
 		const text = str(message.result);
 		if (message.is_error === true) {
 			const error = text || strings(message.errors).join('\n') || str(message.subtype);
@@ -464,7 +579,7 @@ export class ClaudeAgent extends JsonLinesAgent implements ChatAgent {
 			if (!this.spoke && text) { this.emit({ type: 'message', id: 'result:' + str(message.uuid), text }); }
 			this.emit({ type: 'done' });
 		}
-		this.spoke = ''; this.stopping = false; this.streamed.clear();
+		this.spoke = ''; this.stopping = false; this.turning = false; this.streamed.clear();
 	}
 }
 
@@ -487,16 +602,6 @@ export function codexPolicy(mode: ChatMode): Json {
 	};
 }
 
-const LEVELS = ['off', 'lite', 'full', 'ultra'];
-/** Na ordem, o `handle` de cada botão da barra. */
-const BUTTONS = [...LEVELS, 'review', 'audit', 'board', 'details'];
-/** O comando do ponytail que troca o nível. Como o hook dele só o reconhece no começo do texto, vai sozinho na mensagem. */
-export const PONYTAIL_COMMAND = /^\$ponytail(?::ponytail)?(?=\s|$)(?:\s+(off|lite|full|ultra)\b)?/i;
-/** O quadro de tarefas que o ponytail grava a partir do Claude Code. */
-const boardFile = (): string => path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config'), 'ponytail', 'band', 'board.html');
-const elapsed = (ms: number): string => { const seconds = Math.round(ms / 1000); return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`; };
-const compact = (value: number): string => new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 }).format(value);
-
 export class CodexAgent extends JsonLinesAgent implements ChatAgent {
 	sessionId: string | undefined;
 	private thread = '';
@@ -508,17 +613,24 @@ export class CodexAgent extends JsonLinesAgent implements ChatAgent {
 	private readonly streamed = new Set<string>();
 	/** Começo do nome das skills do ponytail; vazio sem elas, e então não há barra. */
 	private ponytail = '';
-	/** Fica desconhecido até o hook do ponytail dizer, a pessoa escolher ou o primeiro turno acabar sem nenhum dos dois. */
-	private level: string | undefined;
-	private readonly usage = { tokens: 0, turns: 0, ms: 0 };
-	private details = false;
+	private readonly ponytailState: ChatPonytail;
+	private readonly tasks: CodexTaskReader;
+	private replaying = false;
+	private context: ChatContext | undefined;
 
-	constructor(private readonly options: AgentOptions) { super(options, ['app-server']); }
+	constructor(private readonly options: AgentOptions) {
+		super(options, ['app-server']);
+		this.ponytailState = options.ponytail ?? new ChatPonytail();
+		this.tasks = new CodexTaskReader(options.tasks ?? new ChatTasks(), (item) => this.describeItem(item), (method, params) => this.call(method, params));
+	}
 
 	protected request(id: string, method: string, params: Json): Json { return { id, method, params }; }
 
 	async start(): Promise<ChatStart> {
-		await this.call('initialize', { clientInfo: { name: 'launcher-for-claude-code', title: 'Launcher for Claude Code & Codex', version: '1' }, capabilities: null });
+		const initialize = (capabilities: Json | null) => this.call('initialize', { clientInfo: { name: 'launcher-for-claude-code', title: 'Launcher for Claude Code & Codex', version: '1' },
+			capabilities });
+		// Sem isto o Codex recusa os pedidos que encerram um comando em segundo plano. Uma versão que não o aceite segue sem eles.
+		await initialize({ experimentalApi: true }).catch(() => initialize(null));
 		this.write({ method: 'initialized' });
 		// O uso de tokens de uma conversa retomada pode chegar colado na resposta, antes de `opened`.
 		this.thread = this.options.resume ?? '';
@@ -544,48 +656,42 @@ export class CodexAgent extends JsonLinesAgent implements ChatAgent {
 		};
 	}
 
-	/** A barra que o ponytail desenha no Claude Code, com os mesmos textos dele, em inglês. O Codex não informa o custo: no lugar vão os tokens. */
 	private drawBand(): void {
-		if (!this.ponytail) { return; }
-		const { tokens, turns, ms } = this.usage, level = this.level ?? 'level';
-		const button = (key: string, label: string, extra: Json = {}) => ({ type: 'Button', props: { key, label, ...extra }, press: { plugin: 'ponytail', handle: BUTTONS.indexOf(key) } });
-		const text = (value: string, props: Json = {}) => ({ type: 'Text', props, children: [value] });
-		const box = (props: Json, children: Json[] = []) => ({ type: 'Box', props, children });
-		const board = fs.existsSync(boardFile()) ? [button('board', 'Board')] : [];
-		const actions = [box({ flexGrow: 1 }), button('review', 'Review'), button('audit', 'Audit'), ...board, button('details', this.details ? 'Compact' : 'Details')];
-		const column = (label: string, value: string, sub: string) => box({ flexDirection: 'column', flexGrow: 1 }, [text(label, { dimColor: true }), text(value, { bold: true }), text(sub, { dimColor: true })]);
-		const tree = this.details
-			? box({ flexDirection: 'column' }, [
-				box({ gap: 1 }, [...LEVELS.map((key) => button(key, key, key === this.level ? { variant: 'primary' } : {})), ...actions]),
-				box({ gap: 2 }, [column('tokens', compact(tokens), `${turns} ${turns === 1 ? 'turn' : 'turns'}`), column('agent time', elapsed(ms), turns ? `⌀ ${elapsed(ms / turns)} / turn` : '')]),
-			])
-			: box({ gap: 2, alignItems: 'center' }, [{ ...button('details', level, { key: 'level' }), children: [text('●', { color: LEVELS.indexOf(level) > 0 ? 'suggestion' : 'inactive' }), ` ${level}`] },
-				text(`${compact(tokens)} tokens`), text(elapsed(ms), { dimColor: true }), ...actions]);
-		this.emit({ type: 'band', band: { plugins: ['ponytail'], tree } });
+		if (this.ponytail) { this.emit({ type: 'band', band: this.ponytailState.band() }); }
 	}
 
 	async press(_plugin: string, handle: number): Promise<string | undefined> {
-		const key = BUTTONS[handle];
-		if (key === 'details') { this.details = !this.details; this.drawBand(); return undefined; }
-		if (key === 'board') { this.emit({ type: 'open', file: boardFile() }); return undefined; }
-		return key && this.ponytail + (LEVELS.includes(key) ? `ponytail ${key}` : `ponytail-${key}`);
+		const key = this.ponytailState.press(handle);
+		if (key === 'details') { this.drawBand(); return undefined; }
+		if (key === 'board') { this.emit({ type: 'open', file: this.ponytailState.boardFile() }); return undefined; }
+		return key && this.ponytail + (['off', 'lite', 'full', 'ultra'].includes(key) ? `ponytail ${key}` : `ponytail-${key}`);
 	}
 
 	private async replay(): Promise<void> {
+		const ponytail = new ChatPonytail();
 		const { thread } = await this.call('thread/read', { threadId: this.thread, includeTurns: true }).catch((): Json => ({}));
-		for (const turn of list(object(thread).turns)) { this.countTurn(turn); }
+		if (Array.isArray(object(thread).turns)) {
+			const usage = this.ponytailState.usage('codex'); usage.turns = 0; usage.ms = 0;
+			for (const turn of list(object(thread).turns)) { this.countTurn(turn); }
+		}
+		this.replaying = true;
 		for (const item of list(object(thread).turns).flatMap((turn) => list(turn.items))) {
 			const text = item.type === 'userMessage' ? list(item.content).map((part) => str(part.text)).filter(Boolean).join('\n\n').split(REQUEST_HEADING).at(-1) : '';
-			if (text) { this.noteLevel(text); this.emit({ type: 'user', text }); }
+			if (text) { ponytail.note(text); this.emit({ type: 'user', text }); }
 			// A busca na web já é anunciada ao terminar.
 			for (const method of item.type === 'webSearch' ? ['item/completed'] : ['item/started', 'item/completed']) { this.receive({ method, params: { threadId: this.thread, item } }); }
 		}
+		this.replaying = false;
+		this.ponytailState.initialLevel(ponytail.state.level ?? '');
 	}
 
 	async send({ text, files, openFile, context }: Parameters<ChatAgent['send']>[0], choice: ChatChoice): Promise<void> {
-		this.noteLevel(text);
+		if (text === COMPACT_COMMAND) { this.failure = ''; await this.call('thread/compact/start', { threadId: this.thread }); return; }
+		this.ponytailState.note(text);
+		this.tasks.asked = text;
 		const images = files.filter(imageType), others = files.filter((file) => !imageType(file));
-		const setup = [openFile && `## Active file: ${this.relative(openFile)}`, context && `## Earlier in this conversation:\n${context}`].filter(Boolean).join('\n\n');
+		const ponytail = this.ponytail && !PONYTAIL_COMMAND.test(text) && this.ponytailState.context();
+		const setup = [ponytail && `## Shared Ponytail:\n${ponytail}`, openFile && `## Active file: ${this.relative(openFile)}`, context && `## Earlier in this conversation:\n${context}`].filter(Boolean).join('\n\n');
 		const preamble = setup ? `# Context from my IDE setup:\n\n${setup}\n\n${REQUEST_HEADING}` : '';
 		this.failure = '';
 		const started = await this.call('turn/start', {
@@ -607,6 +713,8 @@ export class CodexAgent extends JsonLinesAgent implements ChatAgent {
 					: { decision: decision === 'allow' ? 'accept' : decision === 'always' ? 'acceptForSession' : 'decline' } });
 	}
 
+	stopTask(id: string): Promise<void> { return this.tasks.stop(id); }
+	contextUsage(): Promise<ChatContext | undefined> { return Promise.resolve(this.context); }
 	interrupt(): void { this.call('turn/interrupt', { threadId: this.thread, turnId: this.turn }).catch(() => undefined); }
 
 	protected receive(message: Json): void {
@@ -616,16 +724,26 @@ export class CodexAgent extends JsonLinesAgent implements ChatAgent {
 			return;
 		}
 		if (message.id !== undefined) { this.ask(message.id, method, params); return; }
-		// Subagentes têm uma conversa própria, que chega pelo mesmo canal.
-		if (params.threadId !== this.thread) { return; }
+		// Os subagentes do histórico já terminaram.
+		if (!this.replaying) { this.tasks.read(method, params, this.thread); }
 		const item = object(params.item), id = str(item.id);
+		// Subagentes têm uma conversa própria, que chega pelo mesmo canal. O pedido deles para editar também precisa do diff.
+		if (params.threadId !== this.thread) {
+			if (item.type === 'fileChange') { if (method === 'item/started') { this.edits.set(id, this.describeItem(item)?.detail ?? ''); } else if (method === 'item/completed') { this.edits.delete(id); } }
+			return;
+		}
 		switch (method) {
-			case 'thread/tokenUsage/updated': this.usage.tokens = Number(object(object(params.tokenUsage).total).totalTokens) || 0; this.drawBand(); return;
+			case 'thread/tokenUsage/updated': {
+				const usage = object(params.tokenUsage), max = Number(usage.modelContextWindow) || 0;
+				// `total` soma a conversa inteira; o que está na janela é o último pedido.
+				this.context = max ? { used: Number(object(usage.last).totalTokens) || 0, max, parts: [], sections: [] } : undefined;
+				this.ponytailState.usage('codex').tokens = Number(object(usage.total).totalTokens) || 0; this.drawBand(); return;
+			}
 			case 'hook/completed':
 				// O que o hook do ponytail diz ao modelo é o nível que vale, inclusive o de partida.
 				for (const entry of list(object(params.run).entries)) {
 					const said = entry.kind === 'context' ? /^PONYTAIL MODE (?:OFF|(?:ACTIVE|CHANGED) — level: (\w+))/.exec(str(entry.text)) : null;
-					if (said) { this.level = said[1] ?? 'off'; this.drawBand(); }
+					if (said) { this.ponytailState.initialLevel(said[1] ?? 'off'); this.drawBand(); }
 				}
 				return;
 			case 'turn/started': this.turn = str(object(params.turn).id); return;
@@ -649,26 +767,31 @@ export class CodexAgent extends JsonLinesAgent implements ChatAgent {
 			case 'turn/completed': {
 				const turn = object(params.turn);
 				this.streamed.clear();
-				this.countTurn(turn); this.level ??= 'off'; this.drawBand();
+				this.countTurn(turn); this.ponytailState.initialLevel('off'); this.drawBand();
 				this.emit({ type: 'done', error: turn.status === 'failed' ? str(object(turn.error).message) || this.failure || 'failed' : undefined });
 				return;
 			}
 		}
 	}
 
-	private noteLevel(text: string): void { this.level = PONYTAIL_COMMAND.exec(text)?.[1]?.toLowerCase() ?? this.level; }
-	private countTurn(turn: Json): void { this.usage.turns += 1; this.usage.ms += Number(turn.durationMs) || 0; }
+	private countTurn(turn: Json): void { const usage = this.ponytailState.usage('codex'); usage.turns += 1; usage.ms += Number(turn.durationMs) || 0; }
 
 	private item(item: Json, id: string): void {
-		if (!TOOL_ITEMS.has(str(item.type))) { return; }
+		const tool = this.describeItem(item);
+		if (!tool) { return; }
+		if (item.type === 'fileChange') { this.edits.set(id, tool.detail); }
+		this.emit({ type: 'tool', id, ...tool });
+	}
+
+	private describeItem(item: Json): { name: string; summary: string; detail: string } | undefined {
+		if (!TOOL_ITEMS.has(str(item.type))) { return undefined; }
 		const changes = list(item.changes);
 		const diff = changes.map((change) => `${this.relative(str(change.path))}\n${str(change.diff)}`).join('\n\n');
-		if (item.type === 'fileChange') { this.edits.set(id, diff); }
 		const [name, summary, detail] = item.type === 'commandExecution' ? ['Bash', str(item.command), str(item.command)]
 			: item.type === 'fileChange' ? ['Edit', changes.map((change) => this.relative(str(change.path))).join(', '), diff]
 				: item.type === 'webSearch' ? ['WebSearch', str(item.query), str(item.query)]
 					: [`${str(item.server)}.${str(item.tool)}`, '', JSON.stringify(item.arguments ?? {}, null, 2)];
-		this.emit({ type: 'tool', id, name, summary: summary.split('\n')[0], detail: clip(detail) });
+		return { name, summary: summary.split('\n')[0], detail: clip(detail) };
 	}
 
 	private ask(id: unknown, method: string, params: Json): void {
@@ -679,7 +802,8 @@ export class CodexAgent extends JsonLinesAgent implements ChatAgent {
 			return;
 		}
 		this.asks.set(String(id), { id, method, params });
-		this.emit({ type: 'ask', id: String(id), ...ask });
+		const thread = str(params.threadId);
+		this.emit({ type: 'ask', id: String(id), ...ask, ...(thread && thread !== this.thread ? { task: thread } : {}) });
 	}
 
 	private describe(method: string, params: Json): Ask | undefined {
