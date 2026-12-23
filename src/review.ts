@@ -19,7 +19,9 @@ export interface SharedReview {
 	reason: string | null;
 	blockReason?: string;
 }
-export interface ReviewDecisionRequest { action: 'accept' | 'reject'; index?: number; signature?: string; revision?: number }
+export interface ReviewDecisionRequest { action: 'accept' | 'reject'; index?: number; signature?: string; revision?: number;
+	/** Recusa só desta edição em diante: o arquivo volta ao `before` dela, e as anteriores seguem pendentes. */
+	since?: { id: string; before: ReviewContent } }
 export interface ReviewDecisionPlan {
 	file: string;
 	ids: string[];
@@ -193,6 +195,13 @@ export function planReviewDecision(review: SharedReview, observed: ReviewContent
 		}
 	} else if (request.action === 'accept') {
 		next.base = copyReview(observed); next.accepted += 1;
+	} else if (request.since && request.since.id !== review.firstId) {
+		const cut = review.ids.indexOf(request.since.id);
+		// Depois de uma decisão por bloco, o conteúdo de cada edição já não é o que ficou no arquivo.
+		if (cut < 1 || review.accepted || review.rejected) { throw new ReviewError('staleRevision'); }
+		if (request.since.before.kind === 'unavailable') { throw new ReviewError('unknownSnapshot'); }
+		target = copyReview(request.since.before);
+		next.ids = review.ids.slice(0, cut); next.lastId = next.ids[cut - 1]; next.reason = null;
 	} else {
 		target = copyReview(review.base); next.rejected += 1;
 	}
@@ -217,5 +226,7 @@ export function commitReviewDecision(state: ReviewState, plan: ReviewDecisionPla
 	list[index] = copyReview(plan.next);
 	if (plan.next.phase === 'complete' && plan.next.resolution) {
 		for (const id of plan.ids) { state.statuses[id] = plan.next.resolution; }
+	} else {
+		for (const id of plan.ids) { if (!plan.next.ids.includes(id)) { state.statuses[id] = 'rejected'; } }
 	}
 }

@@ -2,6 +2,12 @@
 
 O projeto segue [Versionamento Semântico](https://semver.org/lang/pt-BR/) a partir da 1.0.0. [English version](https://github.com/KauanCarolino/Extension-Claude-Code-Launcher/blob/main/CHANGELOG.md).
 
+## 1.8.1 — 2026-12-23
+
+- No chat, cada mensagem enviada ao Claude ganha **Voltar para antes desta mensagem**: o texto volta para a caixa e a conversa segue em uma cópia, sem o que veio depois. Você escolhe se os arquivos mudados dali em diante também voltam. O que você aceitou ou editou depois não é sobrescrito, e a conversa original continua no histórico.
+- A aba Conversas tem um só botão **Nova conversa**. Com o Claude Code e o Codex instalados, ele pergunta qual abrir; para pular a pergunta, escolha o **Chat padrão** nas configurações.
+- Em **Configurações → Geral**, dá para esconder as abas **Permissões** e **Hooks** do launcher.
+
 ## 1.8.0 — 2026-12-23
 
 - O botão **Agentes e tarefas** fica ao lado do seletor de modelo e continua visível quando não há tarefas em segundo plano.

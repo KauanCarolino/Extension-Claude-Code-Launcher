@@ -3,8 +3,9 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
-import { CHAT_MODES, ClaudeAgent, CodexAgent, COMPACT_COMMAND, findCodex, PONYTAIL_COMMAND, saysGone, type ChatAgent, type ChatAnswers, type ChatBand, type ChatChoice, type ChatCommand, type ChatContext, type ChatEvent, type ChatField, type ChatModel, type Decision, type ProviderId } from './chat-agents';
+import { CHAT_MODES, ClaudeAgent, CodexAgent, COMPACT_COMMAND, findCodex, PONYTAIL_COMMAND, rewindPoint, saysGone, type ChatAgent, type ChatAnswers, type ChatBand, type ChatChoice, type ChatCommand, type ChatContext, type ChatEvent, type ChatField, type ChatModel, type Decision, type ProviderId } from './chat-agents';
 import { isFile } from './catalog';
+import type { ChangesController } from './changes';
 import { CODEX_SESSION_PREFIX, listCodexSessionsAsync, localCodexHome } from './codex-sessions';
 import { assessResourceScope, MAX_PASTE_BYTES, validateMessage, type HistoryMessage } from './history';
 import { htmlLanguage, t, webviewDictionaryScript } from './i18n';
@@ -33,7 +34,9 @@ const TASK_SCHEME = 'claude-launcher-chat-task';
 type Saved = { provider?: ProviderId } & Partial<Record<ProviderId, ChatChoice>>;
 interface Pending { text: string; attachments: string[]; interrupted?: boolean }
 /** Uma aba para reabrir com a janela. O id é o mesmo: a página guarda os rascunhos por ele. */
-interface SavedTab { id: string; folder?: string; pending?: Pending[]; provider: ProviderId; name: string; sessions: Partial<Record<ProviderId, string>>; choices: Partial<Record<ProviderId, ChatChoice>>; ponytail?: PonytailState;
+/** A conversa do Claude voltou até a linha `at` de `session`. Vale até a próxima mensagem, que cria a cópia com outro id. */
+interface Rewound { session: string; at: string }
+interface SavedTab { id: string; folder?: string; pending?: Pending[]; provider: ProviderId; name: string; sessions: Partial<Record<ProviderId, string>>; choices: Partial<Record<ProviderId, ChatChoice>>; ponytail?: PonytailState; rewound?: Rewound;
 	/** O arquivo com os agentes e tarefas da aba. */
 	tasks?: string;
 	/** A cópia do contexto importado e os agentes que já o receberam. */
@@ -41,7 +44,7 @@ interface SavedTab { id: string; folder?: string; pending?: Pending[]; provider:
 /** As sessões são da pasta: noutra, elas não servem. */
 interface SavedTabs { folder?: string; active: string; tabs: SavedTab[] }
 type Content =
-	| { kind: 'user'; text: string; files: string[] }
+	| { kind: 'user'; text: string; files: string[]; /** A linha dela no registro do Claude, para voltar até ela. */ uuid?: string }
 	| { kind: 'assistant'; id: string; text: string; model?: string; effort?: string }
 	| { kind: 'tool'; id: string; name: string; summary: string; detail: string; status: 'running' | 'done' | 'failed' | 'stopped'; output: string }
 	| { kind: 'ask'; id: string; name: string; detail: string; reason: string; canRemember: boolean; fields?: ChatField[]; link?: boolean; task?: string; /** O nome do subagente que pediu. */ from?: string; answer?: Decision | 'closed'; /** Como mostrar o que foi respondido. */ answers?: ChatAnswers }
@@ -104,6 +107,7 @@ class Conversation {
 	private sessions: Partial<Record<ProviderId, string>> = {};
 	private choices: Partial<Record<ProviderId, ChatChoice>> = {};
 	private seen: Partial<Record<ProviderId, number>> = {};
+	private rewound: Rewound | undefined;
 	/** Pastas temporárias, uma por arquivo colado: o editor entrega o conteúdo, sem o caminho de origem. */
 	private pasted: string[] = [];
 	private lastQueued = 0;
@@ -119,9 +123,9 @@ class Conversation {
 		this.tasks = new ChatTasks(() => host.tasksChanged(this));
 	}
 
-	static restore(host: ChatController, { id, provider, name, sessions, choices, pending, folder, ponytail, imported, tasks }: SavedTab): Conversation {
+	static restore(host: ChatController, { id, provider, name, sessions, choices, pending, folder, ponytail, imported, tasks, rewound }: SavedTab): Conversation {
 		const tab = new Conversation(host, id, provider, sessions[provider], name, folder);
-		tab.sessions = { ...sessions }; tab.choices = { ...choices };
+		tab.sessions = { ...sessions }; tab.choices = { ...choices }; tab.rewound = rewound;
 		tab.ponytail = new ChatPonytail(ponytail);
 		tab.queue = (pending ?? []).map(({ text, attachments, interrupted }) => ({
 			id: String(++tab.lastQueued), text, files: [], paused: true, missing: attachments, interrupted,
@@ -140,7 +144,7 @@ class Conversation {
 		if (!provider && !pending.length && !this.name && !this.source) { return undefined; }
 		const lead = this.lead;
 		return { id: this.id, folder: this.folder, pending, provider: provider ?? this.provider, name: this.summary().title, sessions: { claude: this.sessionId('claude'), codex: this.sessionId('codex') },
-			choices: { ...this.choices, ...(this.agent ? { [this.provider]: this.choice } : {}) }, ponytail: this.ponytail.state, tasks: this.tasks.size ? this.taskFile : undefined,
+			choices: { ...this.choices, ...(this.agent ? { [this.provider]: this.choice } : {}) }, ponytail: this.ponytail.state, tasks: this.tasks.size ? this.taskFile : undefined, rewound: this.isRewound ? this.rewound : undefined,
 			imported: this.source && { file: this.source.name, heard: (['claude', 'codex'] as const).filter((id) => this.sessionId(id) && (this.seen[id] ?? 0) >= lead) } };
 	}
 	/** Sem o arquivo, ou com ele ilegível, a aba só perde a lista. */
@@ -163,6 +167,7 @@ class Conversation {
 	get empty(): boolean { return !this.items.length && !this.replay && !this.busy && !this.sessionId('claude') && !this.sessionId('codex'); }
 
 	sessionId(provider: ProviderId): string | undefined { return (provider === this.provider ? this.agent?.sessionId : undefined) ?? this.sessions[provider]; }
+	get isRewound(): boolean { return !!this.rewound && this.rewound.session === this.sessionId('claude'); }
 	get waiting(): number { return this.items.filter((item) => item.kind === 'ask' && !item.answer).length; }
 
 	/** O que a barra de abas mostra. */
@@ -251,6 +256,7 @@ class Conversation {
 				this.postItem(index); this.host.postState();
 				return;
 			}
+			case 'rewind': if (id) { await this.rewind(id); } return;
 			case 'queueEdit': {
 				const message = this.queue.find((item) => item.id === id);
 				if (!message) { return; }
@@ -451,6 +457,48 @@ class Conversation {
 		await this.ensureAgent();
 	}
 
+	/** Volta a conversa a antes de uma mensagem, em uma cópia, e devolve o texto dela à caixa. A original fica no histórico. */
+	private async rewind(uuid: string): Promise<void> {
+		const find = () => this.items.findIndex((item) => item.kind === 'user' && item.uuid === uuid && !item.imported);
+		const from = find(), item = this.items[from], session = this.sessionId('claude'), { folder } = this;
+		if (item?.kind !== 'user' || !session || !folder) { return; }
+		if (this.busy) { void vscode.window.showWarningMessage(t('Espere a resposta terminar para voltar a esta mensagem.')); return; }
+		// O Codex lembraria do que a conversa deixou de ter.
+		if (this.provider === 'codex' || this.sessionId('codex') && (this.seen.codex ?? Infinity) > from) {
+			void vscode.window.showWarningMessage(t('Só o Claude Code sabe voltar no tempo, e o Codex está nesta aba ou participou da conversa depois desta mensagem.')); return;
+		}
+		const point = await rewindPoint(folder, session, uuid);
+		if (!point) { void vscode.window.showWarningMessage(t('Não dá para voltar a esta mensagem: ela já foi resumida para liberar contexto ou não está no registro da conversa.')); return; }
+		const plan = await this.host.changes?.rewindPlan(session, point);
+		const names = (files: string[]) => files.slice(0, 10).map((file) => path.relative(folder, file)).join(', ') + (files.length > 10 ? ', …' : '');
+		const both = t('Conversa e arquivos'), only = t('Só a conversa'), running = this.tasks.running.map((task) => task.name);
+		const picked = await vscode.window.showWarningMessage(t('Voltar para antes desta mensagem?'), { modal: true, detail: [
+			t('O texto dela volta para a caixa, e o Claude esquece o que veio depois. A conversa como está agora continua no histórico.'),
+			plan?.ready.length ? t('Voltam a ser como eram: {0}.', names(plan.ready.map(({ file }) => file))) + plan.warning : t('Não há mudança pendente de arquivo para desfazer.'),
+			plan?.blocked.length && t('Ficam como estão, porque mudaram depois, já foram revisados em parte ou não têm cópia anterior: {0}.', names(plan.blocked)),
+			plan?.accepted.length && t('Têm mudanças que você já aceitou, e elas ficam: {0}.', names(plan.accepted)),
+			t('Outros efeitos de comandos, como pacotes instalados, commits e bancos de dados, não são desfeitos.'),
+			running.length && t('Isto encerra o que está rodando em segundo plano: {0}.', running.join(', ')),
+		].filter(Boolean).join('\n\n') }, ...(plan?.ready.length ? [both, only] : [only]));
+		// Enquanto a pergunta estava na tela, a aba pode ter mudado.
+		if (picked !== both && picked !== only || this.busy || find() !== from || this.sessionId('claude') !== session || !this.host.has(this)) { return; }
+		this.stopAgent();
+		if (picked === both && plan) {
+			// O que a pessoa enviar enquanto os arquivos voltam espera na fila.
+			this.busy = true; this.host.postState();
+			try { await this.host.changes?.rewindFiles(plan); } finally { this.busy = false; }
+		}
+		this.holdQueue();
+		this.items = this.items.slice(0, from);
+		this.sessions.claude = point.at && session; this.rewound = point.at ? { session, at: point.at } : undefined;
+		// O que o Codex disse antes pode ter chegado ao Claude com a mensagem retirada: vale o que ele ouviu até a anterior.
+		this.seen.claude = this.items.map((entry) => entry.kind === 'user' && entry.by === 'claude' && !entry.imported && !entry.text.startsWith('/')).lastIndexOf(true) + 1;
+		this.post({ type: 'items', items: this.items });
+		this.host.postState();
+		this.post({ type: 'edit', text: item.text, files: item.files });
+		if (this.host.has(this)) { await this.ensureAgent(); }
+	}
+
 	/** O processo aberto antes do login não o enxerga: outro assume, e a conversa segue. */
 	signedIn(visible: boolean): void {
 		if (this.busy || this.tasks.running.length) { return; }
@@ -494,7 +542,7 @@ class Conversation {
 		let agent: ChatAgent | undefined;
 		const history: ChatEvent[] = [];
 		try {
-			const options = { bin, cwd, resume: this.sessions[provider], ponytail: this.ponytail, tasks: this.tasks, emit: (event: ChatEvent) => { if (this.agent === agent) { this.receive(event); } else if (!this.agent) { history.push(event); } } };
+			const options = { bin, cwd, resume: this.sessions[provider], at: provider === 'claude' && this.isRewound ? this.rewound?.at : undefined, ponytail: this.ponytail, tasks: this.tasks, emit: (event: ChatEvent) => { if (this.agent === agent) { this.receive(event); } else if (!this.agent) { history.push(event); } } };
 			agent = provider === 'claude' ? new ClaudeAgent(options) : new CodexAgent(options);
 			const started = await agent.start();
 			if (!current()) { agent.dispose(); return undefined; }
@@ -565,11 +613,12 @@ class Conversation {
 			this.preparing = false;
 			const alone = text === COMPACT_COMMAND || !PONYTAIL_ACTION.test(text) && (this.provider === 'claude' ? text.startsWith('/') : PONYTAIL_COMMAND.test(text));
 			const missed = this.items.slice(agent.sessionId ? this.seen[this.provider] : 0).filter((item) => item.imported || item.by !== this.provider);
-			this.push({ kind: 'user', text, files: files.map((file) => path.basename(file)) });
+			const uuid = this.provider === 'claude' ? randomUUID() : undefined;
+			this.push({ kind: 'user', text, files: files.map((file) => path.basename(file)), ...(uuid ? { uuid } : {}) });
 			const end = this.items.length;
 			this.noteAnswering();
 			this.ponytail.note(text);
-			await agent.send({ text, files, openFile: alone ? undefined : openFile, context: alone ? undefined : handoff(missed, this.source) }, this.choice);
+			await agent.send({ text, files, uuid, openFile: alone ? undefined : openFile, context: alone ? undefined : handoff(missed, this.source) }, this.choice);
 			if (this.agent !== agent) { return; }
 			if (!alone) { this.seen[this.provider] = end; }
 		} catch (error) {
@@ -595,7 +644,7 @@ class Conversation {
 		switch (event.type) {
 			case 'user':
 				if (!this.replaying) { this.ponytail.note(event.text); }
-				this.push({ kind: 'user', text: event.text, files: [] });
+				this.push({ kind: 'user', text: event.text, files: [], ...(event.uuid ? { uuid: event.uuid } : {}) });
 				if (!this.replaying) { this.busy = true; this.noteAnswering(); this.host.postState(); }
 				return;
 			case 'turn': if (!this.busy) { this.busy = true; this.noteAnswering(); this.host.postState(); } return;
@@ -687,7 +736,9 @@ export class ChatController implements vscode.WebviewViewProvider, vscode.Dispos
 	private readonly logChanged = new vscode.EventEmitter<vscode.Uri>();
 
 	constructor(private readonly context: vscode.ExtensionContext, private readonly preferred: () => ProviderId,
-		private readonly logins: Pick<LoginController, 'signedOut' | 'onDidChange' | 'refresh' | 'signIn'>) {
+		private readonly logins: Pick<LoginController, 'signedOut' | 'onDidChange' | 'refresh' | 'signIn'>,
+		/** Os arquivos que a IA mudou, para voltá-los junto com a conversa. */
+		readonly changes?: Pick<ChangesController, 'rewindPlan' | 'rewindFiles'>) {
 		const stored = context.workspaceState.get<SavedTabs>(TABS_KEY);
 		this.tabs = (stored?.tabs ?? []).flatMap((tab) => {
 			const folder = tab.folder ?? stored?.folder;
@@ -727,6 +778,7 @@ export class ChatController implements vscode.WebviewViewProvider, vscode.Dispos
 		await vscode.commands.executeCommand('setContext', 'claudeCodeLauncher.chatInSidebar', !accepted);
 	}
 
+	has(tab: Conversation): boolean { return this.tabs.includes(tab); }
 	checkLogin(): void { void this.logins.refresh(); }
 	private loginChanged(): void {
 		const entered = this.signedOut.filter((id) => !this.logins.signedOut.includes(id));
@@ -944,7 +996,7 @@ export class ChatController implements vscode.WebviewViewProvider, vscode.Dispos
 			}));
 		const picked = await vscode.window.showQuickPick(list(), { title: t('Histórico de conversas'), placeHolder: t('Escolha uma conversa para continuar em uma aba'), matchOnDescription: true });
 		if (!picked || !this.folders().includes(folder)) { return; }
-		const opened = this.tabs.find((tab) => tab.folder === folder && tab.sessionId(picked.provider) === picked.session);
+		const opened = this.tabs.find((tab) => tab.folder === folder && tab.sessionId(picked.provider) === picked.session && !(picked.provider === 'claude' && tab.isRewound));
 		if (opened) { this.select(opened); } else { await this.open(this.create(picked.provider, picked.session, picked.label, folder)); }
 	}
 

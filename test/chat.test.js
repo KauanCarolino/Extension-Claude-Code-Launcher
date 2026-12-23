@@ -221,7 +221,7 @@ test('nenhum modo do Codex libera o disco inteiro nem deixa de perguntar', () =>
 });
 
 const MODELS = [{ id: 'big', name: 'Big', description: '', efforts: ['low', 'high'], defaultEffort: 'low', auto: true, extra: false }, { id: 'small', name: 'Small', description: '', efforts: [], auto: false, extra: false }];
-function controller({ saved = {}, folder = '/p', bin = '/bin/x', failStart = false, editorCommands = [], tabs, folders, storage } = {}) {
+function controller({ saved = {}, folder = '/p', bin = '/bin/x', failStart = false, editorCommands = [], tabs, folders, storage, changes } = {}) {
   const contexts = [], created = [], posted = [], state = { saved, tabs, warnings: [], failStart, folders: folders ?? (folder ? [{ uri: { scheme: 'file', fsPath: folder } }] : []), sessions: [], codexSessions: [], pick: () => undefined, confirm: undefined };
   class Fake {
     constructor(options) { this.options = options; this.sessionId = options.resume; this.calls = []; created.push(this); }
@@ -241,18 +241,18 @@ function controller({ saved = {}, folder = '/p', bin = '/bin/x', failStart = fal
     Uri: { from: (parts) => parts, joinPath: (...parts) => parts.join('/'), file: (fsPath) => ({ scheme: 'file', fsPath }) },
     RelativePattern: class { constructor(uri) { this.uri = uri; } },
     languages: { getDiagnostics: () => state.diagnostics ?? [] }, DiagnosticSeverity: { Warning: 1 },
-    window: { showTextDocument: async (document) => { state.shown = document; }, get activeTextEditor() { return state.editor; }, showInputBox: async () => state.title, registerWebviewViewProvider: disposable, visibleTextEditors: [], onDidChangeActiveTextEditor: disposable, showOpenDialog: async () => [{ scheme: 'file', fsPath: state.file ?? '/p/a.txt' }], showSaveDialog: async () => state.file && { scheme: 'file', fsPath: state.file }, showInformationMessage: async () => undefined, showWarningMessage: async (text, options) => { state.warnings.push(text); state.detail = options?.detail; return state.confirm; }, showQuickPick: async (options) => state.pick(await options) },
+    window: { showTextDocument: async (document) => { state.shown = document; }, get activeTextEditor() { return state.editor; }, showInputBox: async () => state.title, registerWebviewViewProvider: disposable, visibleTextEditors: [], onDidChangeActiveTextEditor: disposable, showOpenDialog: async () => [{ scheme: 'file', fsPath: state.file ?? '/p/a.txt' }], showSaveDialog: async () => state.file && { scheme: 'file', fsPath: state.file }, showInformationMessage: async () => undefined, showWarningMessage: async (text, options, ...actions) => { state.warnings.push(text); state.detail = options?.detail; state.actions = actions; return state.confirm; }, showQuickPick: async (options) => state.pick(await options) },
     workspace: { registerTextDocumentContentProvider: (_scheme, provider) => { state.logs = provider; return disposable(); }, openTextDocument: async (uri) => ({ uri, text: await state.logs.provideTextDocumentContent(uri) }), findFiles: async () => [{ fsPath: '/p/a.js' }], getWorkspaceFolder: (uri) => state.folders.find((folder) => uri.fsPath.startsWith(folder.uri.fsPath + '/')), get workspaceFolders() { return state.folders; }, onDidChangeWorkspaceFolders: (fn) => { state.changed = fn; return disposable(); } },
     extensions: { getExtension: () => undefined, onDidChange: disposable }, commands: { getCommands: async () => editorCommands, executeCommand: async (...args) => { contexts.push(args); } },
   };
-  const stubs = { vscode, './chat-agents': { ...agents, ClaudeAgent: Fake, CodexAgent: Fake, findCodex: async () => bin }, './plugins': { findClaude: async () => bin },
+  const stubs = { vscode, './chat-agents': { ...agents, ClaudeAgent: Fake, CodexAgent: Fake, findCodex: async () => bin, rewindPoint: async (...args) => { state.asked = args; return state.point; } }, './plugins': { findClaude: async () => bin },
     './sessions': { listSessionsAsync: async () => ({ sessions: state.sessions }) },
     './codex-sessions': { CODEX_SESSION_PREFIX: 'codex:', localCodexHome: () => '/codex', listCodexSessionsAsync: async () => ({ sessions: state.codexSessions }) } };
   const logins = { signedOut: [], asked: [], onDidChange: (fn) => { logins.fire = fn; return disposable(); }, refresh: async () => {}, signIn: async (id) => { logins.asked.push(id); } };
   const module = { exports: {} }, filename = path.join(OUT, 'chat.js');
   vm.runInNewContext(fs.readFileSync(filename, 'utf8'), { module, exports: module.exports, Error, setTimeout, clearTimeout, require: (id) => stubs[id] ?? require(id.startsWith('.') ? path.join(OUT, id) : id) }, { filename });
   const chat = new module.exports.ChatController({ extensionUri: '/ext', storageUri: { fsPath: storage }, globalState: { get: () => state.saved, update: async (_key, value) => { state.saved = value; } },
-    workspaceState: { get: () => state.tabs, update: async (_key, value) => { state.tabs = JSON.parse(JSON.stringify(value)); } } }, () => 'claude', logins);
+    workspaceState: { get: () => state.tabs, update: async (_key, value) => { state.tabs = JSON.parse(JSON.stringify(value)); } } }, () => 'claude', logins, changes);
   let receive;
   chat.resolveWebviewView({ onDidDispose: disposable, webview: { cspSource: 'csp', asWebviewUri: String, postMessage: async (message) => { posted.push(JSON.parse(JSON.stringify(message))); }, onDidReceiveMessage: (fn) => { receive = fn; } } });
   return { logins, contexts, chat, created, state, receive: (message) => receive(message), last: () => posted.filter((message) => message.type === 'state').at(-1),
@@ -445,7 +445,7 @@ test('a escolha é guardada por agente, cabe no modelo e vai com a mensagem', as
   await f.receive({ command: 'attach' });
   await f.receive({ command: 'send', text: 'oi' });
   assert.equal(f.created.length, 1);
-  assert.deepEqual([f.last().busy, f.last().files, f.items()[0]], [true, [], { kind: 'user', text: 'oi', files: ['a.txt'], by: 'claude' }]);
+  assert.deepEqual([f.last().busy, f.last().files, { ...f.items()[0], uuid: undefined }], [true, [], { kind: 'user', text: 'oi', files: ['a.txt'], by: 'claude', uuid: undefined }]);
   assert.equal(f.state.saved.claude.model, 'small');
   await f.receive({ command: 'new' });
   await f.receive({ command: 'provider', key: 'codex' });
@@ -1038,7 +1038,7 @@ test('exportar e importar preserva a conversa; as saídas só vão se a pessoa q
   g.state.file = file;
   await g.receive({ command: 'ready' });
   await g.receive({ command: 'import' });
-  const bare = (items) => items.map(({ id, imported, ...item }) => item);
+  const bare = (items) => items.map(({ id, imported, uuid, ...item }) => item);
   assert.deepEqual([g.last().tabs.map((tab) => tab.title), g.created[0].calls.length], [['faça a tarefa'], 0], 'usa a aba vazia e não envia nada');
   assert.ok(g.items().every((item) => item.imported));
   const plain = (item) => ({ ...item, canRemember: undefined, link: undefined });
@@ -1389,4 +1389,84 @@ test('a lista de agentes volta ao recarregar, com o que rodava parado, e o arqui
   await again.receive({ command: 'closeTab', key: again.last().tab });
   again.chat.dispose();
   assert.deepEqual(files(), []);
+});
+
+test('voltar a uma mensagem corta a conversa em uma cópia, volta os arquivos e devolve o texto à caixa', async () => {
+  const calls = [], plan = { ready: [{ file: '/p/a.js' }], blocked: ['/p/b.js'], accepted: [], warning: '' };
+  const f = controller({ changes: { rewindPlan: async (...args) => { calls.push(['plan', ...args]); return plan; }, rewindFiles: async (value) => { calls.push(['files', value, f.created[0].disposed]); } } });
+  const users = () => f.items().filter((item) => item.kind === 'user'), done = (index) => f.created[index].options.emit({ type: 'done' });
+  await f.receive({ command: 'ready' });
+  await f.receive({ command: 'send', text: 'um' }); f.created[0].options.emit({ type: 'message', id: 'a', text: 'certo' }); done(0);
+  await f.receive({ command: 'send', text: 'dois' });
+  const [first, second] = users().map((item) => item.uuid);
+  assert.ok(first && second && first !== second);
+  f.state.point = { at: 'linha', time: 5, tools: ['t'] };
+  await f.receive({ command: 'rewind', id: second });
+  assert.deepEqual([calls.length, users().length], [0, 2], 'espera a resposta terminar');
+  done(0);
+  await f.receive({ command: 'rewind', id: second });
+  assert.deepEqual([users().length, f.created.length], [2, 1], 'cancelar não muda nada');
+  assert.deepEqual([...f.state.asked], ['/p', 's0', second]);
+  assert.deepEqual([...f.state.actions], ['Conversa e arquivos', 'Só a conversa']);
+  assert.match(f.state.detail, /a\.js[\s\S]*b\.js[\s\S]*comandos/);
+  f.state.confirm = 'Conversa e arquivos';
+  await f.receive({ command: 'rewind', id: second });
+  assert.deepEqual(calls.at(-1), ['files', plan, true], 'o agente para antes de os arquivos voltarem');
+  assert.deepEqual(f.items().map((item) => item.text), ['um', 'certo']);
+  assert.deepEqual([f.created[1].options.resume, f.created[1].options.at], ['s0', 'linha']);
+  const edit = f.posted.filter((message) => message.type === 'edit').at(-1);
+  assert.deepEqual([edit.text, edit.files], ['dois', []]);
+
+  // Recarregar antes de enviar mantém o corte; o histórico ainda abre a conversa original.
+  const reloaded = controller({ tabs: f.state.tabs });
+  await reloaded.receive({ command: 'ready' });
+  assert.deepEqual([reloaded.created[0].options.resume, reloaded.created[0].options.at], ['s0', 'linha']);
+  f.state.sessions = [{ id: 's0', title: 'Original', updated: 1 }]; f.state.pick = (options) => options[0];
+  const tab = f.last().tab;
+  await f.receive({ command: 'history' });
+  assert.deepEqual([f.last().tabs.length, f.created.at(-1).options.resume, f.created.at(-1).options.at], [2, 's0', undefined]);
+  await f.receive({ command: 'selectTab', key: tab });
+
+  // A próxima mensagem cria a cópia, com outro id: o corte não vale mais.
+  await f.receive({ command: 'send', text: 'outro' }); f.created[1].sessionId = 'copia'; done(1);
+  assert.deepEqual([f.state.tabs.tabs[0].sessions.claude, f.state.tabs.tabs[0].rewound], ['copia', undefined]);
+  // Antes da primeira mensagem não há o que retomar.
+  f.state.point = { time: 1, tools: [] }; f.state.confirm = 'Só a conversa';
+  const files = calls.filter(([name]) => name === 'files').length;
+  await f.receive({ command: 'rewind', id: first });
+  assert.deepEqual([f.items().length, f.created.at(-1).options.resume, calls.filter(([name]) => name === 'files').length], [0, undefined, files]);
+});
+
+test('voltar no tempo é recusado quando o Codex lembraria do que saiu ou a mensagem não está no registro', async () => {
+  const f = controller();
+  await f.receive({ command: 'ready' });
+  await f.receive({ command: 'send', text: 'um' }); f.created[0].options.emit({ type: 'done' });
+  const { uuid } = f.items()[0];
+  await f.receive({ command: 'rewind', id: uuid });
+  assert.match(f.state.warnings.at(-1), /não está no registro/);
+  await f.receive({ command: 'provider', key: 'codex' });
+  await f.receive({ command: 'send', text: 'dois' }); f.created[1].options.emit({ type: 'done' });
+  assert.equal(f.items()[1].uuid, undefined, 'a mensagem ao Codex não oferece o botão');
+  await f.receive({ command: 'provider', key: 'claude' });
+  await f.receive({ command: 'rewind', id: uuid });
+  assert.match(f.state.warnings.at(-1), /Só o Claude Code/);
+  assert.equal(f.items().length, 2);
+});
+
+test('o ponto de volta é a última fala antes da mensagem; atrás de um resumo ou de um começo cortado não há volta', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'launcher-chat-')), previous = process.env.CLAUDE_CONFIG_DIR;
+  process.env.CLAUDE_CONFIG_DIR = dir;
+  t.after(() => { if (previous === undefined) { delete process.env.CLAUDE_CONFIG_DIR; } else { process.env.CLAUDE_CONFIG_DIR = previous; } fs.rmSync(dir, { recursive: true, force: true }); });
+  const { sessionsDir } = require(path.join(OUT, 'sessions.js'));
+  fs.mkdirSync(sessionsDir(dir), { recursive: true });
+  const line = (type, uuid, parentUuid, extra) => ({ type, uuid, parentUuid, timestamp: '2026-12-23T12:00:00.000Z', message: { content: [] }, ...extra });
+  const point = (lines, uuid) => { fs.writeFileSync(path.join(sessionsDir(dir), 's.jsonl'), lines.map((item) => JSON.stringify(item)).join('\n')); return agents.rewindPoint(dir, 's', uuid); };
+  const lines = [line('attachment', 'h', null), line('user', 'u1', 'h'), line('assistant', 'a1', 'u1'), line('attachment', 'x', 'a1'), line('user', 'u2', 'x'),
+    line('assistant', 'a2', 'u2', { message: { content: [{ type: 'tool_use', id: 't', name: 'Edit', input: {} }] } })];
+  const time = Date.parse('2026-12-23T12:00:00.000Z');
+  assert.deepEqual(await point(lines, 'u2'), { at: 'a1', time, tools: ['t'] });
+  assert.deepEqual(await point(lines, 'u1'), { time, tools: ['t'] });
+  assert.equal(await point(lines, 'nenhuma'), undefined);
+  assert.equal(await point(lines.slice(3), 'u2'), undefined, 'recomeçar do zero perderia o que não foi lido');
+  assert.equal(await point([...lines, { type: 'system', subtype: 'compact_boundary', uuid: 'c', parentUuid: null }], 'u2'), undefined);
 });

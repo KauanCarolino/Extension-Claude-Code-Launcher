@@ -762,6 +762,14 @@
 				edit.classList.add('copy');
 				node.append(edit);
 			}
+			if (item.uuid) {
+				const back = tool('discard', t('Voltar para antes desta mensagem'), () => {
+					if (input.value || state.files.length) { warn(t('Esvazie a caixa de mensagem antes de editar.')); return; }
+					send('rewind', { id: item.uuid });
+				});
+				back.classList.add('copy');
+				node.append(back);
+			}
 			if (item.files.length) { node.append(el('div', 'muted files', item.files.join(', '))); }
 			return node;
 		}
@@ -977,7 +985,8 @@
 			input.dispatchEvent(new Event('input'));
 			input.focus();
 		} else if (data.type === 'edit') {
-			if (data.tab === tab && editText(data.text)) { send('queueTake', { id: data.id }); }
+			if (data.tab !== tab || !editText(data.text)) { return; }
+			if (data.id) { send('queueTake', { id: data.id }); } else if (data.files.length) { warn(t('Anexe novamente antes de enviar: {0}', data.files.join(', '))); }
 		} else if (data.type === 'state') {
 			state = data;
 			for (const id of Object.keys(drafts)) { if (!data.tabs.some((item) => item.id === id)) { delete drafts[id]; } }

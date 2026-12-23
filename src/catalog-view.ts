@@ -507,6 +507,8 @@ export function registerCatalogs(context: vscode.ExtensionContext, postToView: (
 	rewatch();
 
 	const setPanel = async (panel: Panel, fromView: boolean) => {
+		if ((panel === 'permissions' || panel === 'hooks') && !vscode.workspace.getConfiguration('claudeCodeLauncher')
+			.get(panel === 'permissions' ? 'showPermissionsTab' : 'showHooksTab', true)) { return; }
 		controllers.forEach((c) => { c.active = c.source.kind === panel; });
 		onPanel?.(panel);
 		await vscode.commands.executeCommand('setContext', 'claudeCodeLauncher.panel', panel);

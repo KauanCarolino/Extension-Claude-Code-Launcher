@@ -237,6 +237,14 @@ a,
 	padding-inline-end: 28px;
 }
 
+.user > .copy + .copy {
+	right: 24px;
+}
+
+.user:has(> .copy + .copy) {
+	padding-inline-end: 52px;
+}
+
 /* Onde a conversa passou de um agente para o outro. */
 [data-handoff] {
 	position: relative;

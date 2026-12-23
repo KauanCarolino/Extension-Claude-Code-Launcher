@@ -57,6 +57,7 @@ function fixture(options = {}) {
     },
     window: {
       registerWebviewViewProvider(_id, value) { provider = value; return disposable(); },
+      showQuickPick: async items => options.pick?.([...items]),
       createStatusBarItem: () => (status = { show() {}, hide() {}, ...disposable() }),
       tabGroups: { all: groups, onDidChangeTabs: event, onDidChangeTabGroups: event },
       showErrorMessage: async message => { errors.push(message); },
@@ -118,13 +119,25 @@ function fixture(options = {}) {
         async postMessage(message) { published.push(message); return true; } },
     };
     provider.resolveWebviewView(view);
-    return { receive: value => receive(value), close: () => disposeView(), published, subscriptions };
+    return { receive: value => receive(value), close: () => disposeView(), published, subscriptions, html: view.webview.html };
   };
   return { status, calls, errors, messages, updates, disposed, createView, settings, changeSetting,
     command: name => commands.get('claude-code-launcher.' + name)(),
     deactivate: () => module.exports.deactivate(),
     dispose() { module.exports.deactivate(); context.subscriptions.forEach(item => item.dispose()); timers.forEach(clearTimeout); } };
 }
+
+test('optional tabs use saved visibility and update independently without reopening the view', async t => {
+  const f = fixture({ settings: { 'claudeCodeLauncher.showPermissionsTab': { globalValue: false } } });
+  t.after(() => f.dispose());
+  const view = f.createView();
+  assert.match(view.html, /data-permissions-tab="false" data-hooks-tab="true"/);
+  await view.receive({ command: 'ready' });
+  f.changeSetting('claudeCodeLauncher', 'showHooksTab', false);
+  f.changeSetting('claudeCodeLauncher', 'showPermissionsTab', true);
+  assert.deepEqual(view.published.filter(message => message.type === 'tabVisibility')
+    .map(({ tabs }) => [tabs.permissions, tabs.hooks]), [[false, true], [false, false], [true, false]]);
+});
 
 test('launcher does not install a missing dependency without the user choosing installation', async t => {
   const f = fixture({ missing: true, codexMissing: true }); t.after(() => f.dispose());
@@ -198,14 +211,14 @@ test('the sidebar action keeps the official sidebar where the editor shows it ou
 });
 
 test('the home "new conversation" button starts a new session in the official sidebar', async t => {
-  const f = fixture({ available: [...OFFICIAL, SECONDARY_CONTAINER, 'claude-vscode.newConversation'] }); t.after(() => f.dispose());
-  await f.createView().receive({ command: 'newSidebar' });
+  const f = fixture({ codexMissing: true, available: [...OFFICIAL, SECONDARY_CONTAINER, 'claude-vscode.newConversation'] }); t.after(() => f.dispose());
+  await f.createView().receive({ command: 'newChat' });
   // O prompt vazio cria a conversa na lateral; `newConversation` agiria no chat focado por último, talvez uma aba.
   assert.equal(JSON.stringify(f.calls), JSON.stringify([['claude-vscode.sidebar.open', { prompt: '' }]]));
   assert.equal(f.errors.length, 0);
   // Onde a lateral cairia no Explorer, a conversa nova vai para uma aba, mesmo com outra já aberta.
-  const cursor = fixture({ version: '1.128.0', available: OFFICIAL, existingTab: true }); t.after(() => cursor.dispose());
-  await cursor.createView().receive({ command: 'newSidebar' });
+  const cursor = fixture({ codexMissing: true, version: '1.128.0', available: OFFICIAL, existingTab: true }); t.after(() => cursor.dispose());
+  await cursor.createView().receive({ command: 'newChat' });
   assert.deepEqual(cursor.calls.map(call => call[0]).filter(name => name.startsWith('claude-vscode.')), ['claude-vscode.editor.open']);
 });
 
@@ -242,12 +255,23 @@ test('without the Codex extension, opening a Codex conversation only offers the 
   assert.deepEqual(f.calls, []); assert.match(f.messages[0], /extensão do Codex/);
 });
 
-test('the home tells whether Codex is installed and its button opens a new Codex agent', async t => {
-  const f = fixture({ folder: true }); t.after(() => f.dispose());
+test('with both agents installed, the home button asks which one; a default chat or a single agent skips the question', async t => {
+  const asked = []; let answer;
+  const f = fixture({ folder: true, pick: items => { asked.push(items); return answer; } }); t.after(() => f.dispose());
   const view = f.createView(); await new Promise(resolve => setImmediate(resolve));
   assert.equal(view.published[0].codexInstalled, true);
-  await view.receive({ command: 'newCodex' });
-  assert.deepEqual(f.calls.map(call => call[0]), ['chatgpt.newCodexPanel']);
+  const opened = () => f.calls.map(call => call[0]).filter(name => name !== 'setContext');
+  await view.receive({ command: 'newChat' });
+  assert.deepEqual([asked, opened()], [[['Claude Code', 'Codex']], []], 'cancelar não abre nada');
+  answer = 'Codex'; await view.receive({ command: 'newChat' });
+  assert.deepEqual(opened(), ['chatgpt.newCodexPanel']);
+  answer = 'Claude Code'; await view.receive({ command: 'newChat' });
+  assert.match(opened().at(-1), /^claude-vscode\./);
+  f.changeSetting('claudeCodeLauncher', 'defaultChat', 'codex'); await view.receive({ command: 'newChat' });
+  assert.deepEqual([asked.length, opened().at(-1)], [3, 'chatgpt.newCodexPanel']);
+  const alone = fixture({ missing: true }); t.after(() => alone.dispose());
+  await alone.createView().receive({ command: 'newChat' });
+  assert.deepEqual(alone.calls, [['chatgpt.newCodexPanel']]);
   assert.equal(f.errors.length, 0);
   const missing = fixture({ folder: true, codexMissing: true }); t.after(() => missing.dispose());
   const missingView = missing.createView(); await new Promise(resolve => setImmediate(resolve));
@@ -354,7 +378,6 @@ test('changing the default updates the status and shortcuts while sessions retai
   await f.command('openSidebar');
   const view = f.createView();
   await view.receive({ command: 'ready' });
-  assert.equal(view.published[0].codexFirst, true);
   await view.receive({ command: 'openSession', id: CODEX_ID });
   assert.match(JSON.stringify(f.calls.at(-1)), /anthropic|claude-vscode/);
   f.changeSetting('claudeCodeLauncher', 'defaultChat', 'claude');

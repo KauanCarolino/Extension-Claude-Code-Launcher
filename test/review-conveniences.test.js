@@ -44,3 +44,23 @@ test('aceitar um pedido mantém só os arquivos cujas mudanças vieram todas del
 	assert.match(copied, /### Pedido: Pedido um[\s\S]*`one\.txt`[\s\S]*aceita/);
 	assert.match(f.messages.at(-1), /Resumo de 3 arquivos copiado/);
 });
+
+test('voltar a conversa desfaz só o que veio depois dela, e deixa o que foi aceito, editado à mão ou mudado por outra conversa', async (t) => {
+	const f = fixture(t), at = (minute) => `2026-11-19T12:0${minute}:00.000Z`, snap = (text) => ({ exists: true, text, large: false });
+	const make = (id, name, minute, before, after, fields) => ({ ...entry(f.root, id, name, at(minute)), before: snap(before), after: snap(after), session: 's', ...fields });
+	writeLog(f, [make('m1', 'mix.txt', 1, 'v0', 'v1'), make('m2', 'mix.txt', 5, 'v1', 'v2'), make('old', 'old.txt', 1, 'v0', 'v1'),
+		make('tool', 'tool.txt', 5, 'v0', 'v1', { session: 'anterior', toolUseId: 'toolu_1' }), make('ok', 'ok.txt', 5, 'v0', 'v1'), make('hand', 'hand.txt', 5, 'v0', 'v1'),
+		make('x1', 'other.txt', 5, 'v0', 'v1'), make('x2', 'other.txt', 6, 'v1', 'v2', { session: 'outra' })]);
+	const file = (name) => path.join(f.root, name), read = (name) => fs.readFileSync(file(name), 'utf8');
+	for (const [name, text] of Object.entries({ 'mix.txt': 'v2', 'old.txt': 'v1', 'tool.txt': 'v1', 'ok.txt': 'v1', 'hand.txt': 'meu', 'other.txt': 'v2' })) { fs.writeFileSync(file(name), text); }
+	const content = async (name) => ({ kind: 'text', text: fs.readFileSync(name, 'utf8') });
+	f.controller.resourceAdapter = () => ({ read: content, readPersisted: content, write: async (name, target) => fs.writeFileSync(name, target.text) });
+	await f.store(); f.controller.entries = await f.controller.loadEntries();
+	await f.controller.executeReviewDecision(file('ok.txt'), { action: 'accept' });
+	const names = (list) => list.map((name) => path.basename(name)).sort();
+	const plan = await f.controller.rewindPlan('s', { time: Date.parse(at(3)), tools: ['toolu_1'] });
+	assert.deepEqual([names(plan.ready.map((item) => item.file)), names(plan.blocked), names(plan.accepted)], [['mix.txt', 'tool.txt'], ['hand.txt', 'other.txt'], ['ok.txt']]);
+	await f.controller.rewindFiles(plan);
+	assert.deepEqual(['mix.txt', 'old.txt', 'tool.txt', 'ok.txt', 'hand.txt', 'other.txt'].map(read), ['v1', 'v1', 'v0', 'v1', 'meu', 'v2']);
+	assert.deepEqual(['m1', 'm2', 'old', 'tool'].map((id) => f.controller.status.get(id)), [undefined, 'rejected', undefined, 'rejected']);
+});

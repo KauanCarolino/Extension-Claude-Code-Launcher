@@ -50,7 +50,7 @@ export interface ChatField {
 export type ChatAnswers = Record<string, string[]>;
 /** `user`: antes de `start` terminar, ao retomar, é o que a pessoa já tinha escrito; depois, o comando que o botão de um plugin enviou, que começa um turno. */
 export type ChatEvent =
-	| { type: 'user'; text: string }
+	| { type: 'user'; text: string; /** A linha dela no registro da conversa. */ uuid?: string }
 	/** O agente começou um turno sozinho, como ao saber que uma tarefa em segundo plano terminou. */
 	| { type: 'turn' }
 	| { type: 'delta'; id: string; text: string }
@@ -79,7 +79,7 @@ export interface ChatAgent {
 	readonly sessionId: string | undefined;
 	start(): Promise<ChatStart>;
 	/** `context`: o que o outro agente fez na conversa enquanto este estava fora. */
-	send(message: { text: string; files: readonly string[]; openFile?: string; context?: string }, choice: ChatChoice): Promise<void>;
+	send(message: { text: string; files: readonly string[]; openFile?: string; context?: string; uuid?: string }, choice: ChatChoice): Promise<void>;
 	answer(id: string, decision: Decision, answers?: ChatAnswers): void;
 	/** Clique num botão da barra. Devolve a mensagem a enviar quando não é o próprio agente que começa o turno. */
 	press(plugin: string, handle: number, choice: ChatChoice): Promise<string | undefined>;
@@ -90,7 +90,7 @@ export interface ChatAgent {
 	stopTask(id: string): Promise<void>;
 	dispose(): void;
 }
-export interface AgentOptions { bin: string; cwd: string; resume?: string; ponytail?: ChatPonytail; tasks?: ChatTasks; emit: (event: ChatEvent) => void }
+export interface AgentOptions { bin: string; cwd: string; resume?: string; /** Só no Claude: retoma até esta linha, em uma cópia da conversa. */ at?: string; ponytail?: ChatPonytail; tasks?: ChatTasks; emit: (event: ChatEvent) => void }
 
 type Json = Record<string, unknown>;
 const object = (value: unknown): Json => value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Json : {};
@@ -284,6 +284,32 @@ function typedText(content: unknown): string {
 	}).filter(Boolean).join('\n\n');
 }
 
+/** O ponto da conversa logo antes de uma mensagem. */
+export interface RewindPoint {
+	/** A última linha a manter; sem ela, a mensagem era a primeira. */
+	at?: string;
+	time: number;
+	/** As ferramentas usadas dali em diante. */
+	tools: string[];
+}
+/** `undefined` quando não dá para voltar: a mensagem não está no registro ou ficou atrás de um resumo, de onde o Claude Code não retoma. */
+export async function rewindPoint(cwd: string, session: string, uuid: string): Promise<RewindPoint | undefined> {
+	const lines = (await readTranscript(cwd, session)).lines.map(object), index = lines.findIndex((line) => line.uuid === uuid), after = lines.slice(index);
+	const time = Date.parse(str(lines[index]?.timestamp));
+	if (index < 0 || Number.isNaN(time) || after.some((line) => line.subtype === 'compact_boundary')) { return undefined; }
+	const tools = after.filter((line) => line.type === 'assistant').flatMap((line) => list(object(line.message).content)).filter((block) => block.type === 'tool_use').map((block) => str(block.id));
+	const known = new Map(lines.slice(0, index).map((line) => [str(line.uuid), line]));
+	for (let id = str(lines[index].parentUuid); id;) {
+		const line = known.get(id);
+		// O começo não coube na leitura: recomeçar do zero perderia a conversa.
+		if (!line) { return undefined; }
+		if (line.type === 'user' || line.type === 'assistant') { return { at: id, time, tools }; }
+		known.delete(id);
+		id = str(line.parentUuid);
+	}
+	return { time, tools };
+}
+
 const SURFACE = { surface: 'vscode', client_id: 'launcher' };
 // shortcut: largura fixa, em colunas de texto; medir a view se um plugin desenhar conforme ela.
 const VIEWPORT = { columns: 60, rows: 10, isFullscreen: false };
@@ -292,6 +318,7 @@ const BAND = { ...SURFACE, component: 'AbovePrompt', instance_id: 'above-prompt'
 
 export class ClaudeAgent extends JsonLinesAgent implements ChatAgent {
 	sessionId: string | undefined;
+	private readonly at: string | undefined;
 	private applied: { model?: string; effort?: string; mode?: string } = {};
 	private readonly asks = new Map<string, Json>();
 	/** Mensagem em streaming; as que já vieram em pedaços não são repetidas pelo evento `assistant`. */
@@ -307,8 +334,8 @@ export class ClaudeAgent extends JsonLinesAgent implements ChatAgent {
 
 	constructor(options: AgentOptions) {
 		super(options, ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--replay-user-messages',
-			'--permission-prompt-tool', 'stdio', ...(options.resume ? ['--resume', options.resume] : [])]);
-		this.sessionId = options.resume;
+			'--permission-prompt-tool', 'stdio', ...(options.resume ? ['--resume', options.resume, ...(options.at ? ['--fork-session', '--resume-session-at', options.at] : [])] : [])]);
+		this.sessionId = options.resume; this.at = options.at;
 		this.ponytailState = options.ponytail ?? new ChatPonytail();
 		this.tasks = new ClaudeTaskReader(options.tasks ?? new ChatTasks(), (block) => this.describeTool(block));
 	}
@@ -325,7 +352,7 @@ export class ClaudeAgent extends JsonLinesAgent implements ChatAgent {
 		}));
 		const current = models.find((model) => model.id !== 'default' && model.resolved === settings.model) ?? models[0];
 		const mode = str(info.current_permission_mode);
-		if (this.sessionId) { await this.replay(this.sessionId); }
+		if (this.sessionId) { await this.replay(this.sessionId, this.at); }
 		this.applied = { model: current?.id, effort: str(settings.effort) || undefined, mode: mode === 'default' ? 'manual' : mode };
 		const commands = list(info.commands).filter((command) => str(command.name)).map((command) => ({ text: '/' + str(command.name), description: str(command.description) }));
 		this.ponytail = ['/ponytail:', '/'].find((prefix) => commands.some((command) => command.text === prefix + 'ponytail')) ?? '';
@@ -341,16 +368,16 @@ export class ClaudeAgent extends JsonLinesAgent implements ChatAgent {
 	}
 
 	/** As linhas gravadas têm a forma das do protocolo. shortcut: só os últimos 32 MB do transcript, e com os ramos que um voltar no tempo abandonou; seguir `parentUuid` se confundir. */
-	private async replay(id: string): Promise<void> {
+	private async replay(id: string, at?: string): Promise<void> {
 		const ponytail = new ChatPonytail();
-		const { lines, cut } = await readTranscript(this.cwd, id);
+		const { lines, cut } = await readTranscript(this.cwd, id), last = at ? lines.findIndex((line) => object(line).uuid === at) + 1 : lines.length;
 		if (cut) { this.emit({ type: 'cut' }); }
-		for (const line of lines.map(object)) {
+		for (const line of lines.slice(0, last).map(object)) {
 			if (line.isSidechain === true || line.isMeta === true || line.isCompactSummary === true || (line.type !== 'user' && line.type !== 'assistant')) { continue; }
 			const text = line.type === 'user' ? typedText(object(line.message).content) : '';
 			if (text) { ponytail.note(text); }
 			// O `/clear` que abriu a conversa e a marca de uma resposta interrompida são gravados como se a pessoa os tivesse escrito.
-			if (text && !/^(?:\/clear$|\[Request interrupted by user)/.test(text)) { this.emit({ type: 'user', text }); }
+			if (text && !/^(?:\/clear$|\[Request interrupted by user)/.test(text)) { this.emit({ type: 'user', text, ...(str(line.uuid) ? { uuid: str(line.uuid) } : {}) }); }
 			this.receive(line);
 		}
 		this.ponytailState.initialLevel(ponytail.state.level ?? '');
@@ -410,7 +437,7 @@ export class ClaudeAgent extends JsonLinesAgent implements ChatAgent {
 		if (choice.mode !== this.applied.mode) { await this.setMode(choice.mode); }
 	}
 
-	async send({ text, files, openFile, context }: Parameters<ChatAgent['send']>[0], choice: ChatChoice): Promise<void> {
+	async send({ text, files, openFile, context, uuid }: Parameters<ChatAgent['send']>[0], choice: ChatChoice): Promise<void> {
 		await this.apply(choice);
 		this.ponytailState.note(text);
 		// Um slash command isolado não recebe o repasse de contexto; a skill via ferramenta recebe.
@@ -432,7 +459,7 @@ export class ClaudeAgent extends JsonLinesAgent implements ChatAgent {
 		}
 		content.push({ type: 'text', text: [text, mentions.join(' ')].filter(Boolean).join('\n\n') });
 		this.spoke = ''; this.stopping = false; this.turning = true;
-		this.write({ type: 'user', parent_tool_use_id: null, message: { role: 'user', content } });
+		this.write({ type: 'user', uuid, parent_tool_use_id: null, message: { role: 'user', content } });
 	}
 
 	private async setMode(mode: ChatMode): Promise<void> {
@@ -522,7 +549,7 @@ export class ClaudeAgent extends JsonLinesAgent implements ChatAgent {
 			case 'user': {
 				if (nested) { return; }
 				// O eco das mensagens da pessoa não interessa: elas já estão na tela.
-				if (message.isReplay === true && object(message.origin).kind === 'plugin') { this.turning = true; this.emit({ type: 'user', text: typedText(object(message.message).content) }); }
+				if (message.isReplay === true && object(message.origin).kind === 'plugin') { this.turning = true; this.emit({ type: 'user', text: typedText(object(message.message).content), ...(str(message.uuid) ? { uuid: str(message.uuid) } : {}) }); }
 				for (const block of list(object(message.message).content)) {
 					if (block.type !== 'tool_result') { continue; }
 					const output = typeof block.content === 'string' ? block.content : list(block.content).map((part) => str(part.text)).filter(Boolean).join('\n');

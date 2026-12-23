@@ -2,6 +2,12 @@
 
 The project follows [Semantic Versioning](https://semver.org/) from 1.0.0 on. [Versão em português](https://github.com/KauanCarolino/Extension-Claude-Code-Launcher/blob/main/CHANGELOG.pt-BR.md).
 
+## 1.8.1 — 2026-12-23
+
+- In chat, each message sent to Claude gets **Go back to before this message**: its text returns to the box and the conversation continues in a copy, without what came after. You choose whether files changed from that point on go back too. Anything you accepted or edited later is not overwritten, and the original conversation stays in the history.
+- The Conversations tab has a single **New conversation** button. With both Claude Code and Codex installed, it asks which one to open; to skip the question, set **Default chat** in the settings.
+- In **Settings → General**, you can hide the launcher's **Permissions** and **Hooks** tabs.
+
 ## 1.8.0 — 2026-12-23
 
 - The **Agents and tasks** button sits next to the model picker and stays visible when there are no background tasks.
