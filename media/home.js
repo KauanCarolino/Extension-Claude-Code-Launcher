@@ -39,12 +39,25 @@
 		['settings', 'settings-gear', t('Configurações')],
 	];
 	const catalogStates = {};
-	let tab = TABS.some(([id]) => id === saved.tab) ? saved.tab : 'chats';
+	let optionalTabs = { permissions: root.dataset.permissionsTab !== 'false', hooks: root.dataset.hooksTab !== 'false' };
+	let tab = visibleTabs().some(([id]) => id === saved.tab) ? saved.tab : 'chats';
+
+	function visibleTabs() {
+		return TABS.filter(([id]) => optionalTabs[id] !== false);
+	}
 
 	window.addEventListener('message', (event) => {
 		const data = event.data;
 		if (!data) { return; }
-		if (data.type === 'state') {
+		if (data.type === 'tabVisibility') {
+			if (optionalTabs.permissions === data.tabs.permissions && optionalTabs.hooks === data.tabs.hooks) { return; }
+			optionalTabs = data.tabs;
+			if (!visibleTabs().some(([id]) => id === tab)) {
+				setTab('chats');
+			} else {
+				root.querySelector('.tabbar')?.replaceWith(renderTabs());
+			}
+		} else if (data.type === 'state') {
 			lastState = data;
 			if (tab === 'chats') { render(data); }
 		} else if (data.type === 'skills') {
@@ -177,7 +190,7 @@
 
 	/** `fromHost`: a extensão já trocou o contexto (paleta); só falta a página acompanhar. */
 	function setTab(next, fromHost) {
-		if (tab === next || !TABS.some(([id]) => id === next)) { return; }
+		if (tab === next || !visibleTabs().some(([id]) => id === next)) { return; }
 		tab = next;
 		save();
 		if (!fromHost) { send('showPanel', { key: next }); }
@@ -186,6 +199,8 @@
 			send(next + '.refresh');
 		} else if (lastState) {
 			render(lastState);
+		} else {
+			root.replaceChildren(renderTabs());
 		}
 	}
 
@@ -222,9 +237,7 @@
 			for (const id of state.signedOut || []) {
 				root.append(button({ className: 'btn-primary btn-wide', icon: 'sign-in', label: t('Fazer login no {0}', id === 'codex' ? 'Codex' : 'Claude Code'), command: 'login', extra: { key: id }, title: t('Entre com a sua conta para começar. O login é concluído no terminal e no navegador.'), focusKey: 'login:' + id }));
 			}
-			if (state.codexInstalled && state.codexFirst) { root.append(renderNewCodex()); }
-			if (state.installed) { root.append(renderNew()); }
-			if (state.codexInstalled && !state.codexFirst) { root.append(renderNewCodex()); }
+			root.append(renderNew());
 			renderConversations(state);
 		} else {
 			root.append(renderNotInstalled());
@@ -260,7 +273,7 @@
 	function renderTabs() {
 		const bar = el('div', 'tabbar');
 		bar.setAttribute('role', 'tablist');
-		for (const [target, name, label] of TABS) {
+		for (const [target, name, label] of visibleTabs()) {
 			const active = tab === target;
 			const item = el('button', 'tabbar-tab' + (active ? ' active' : ''));
 			item.type = 'button';
@@ -288,29 +301,7 @@
 
 	// Parece o campo de mensagem de um chat: chama para começar, sem gritar.
 	function renderNew() {
-		const node = button({
-			className: 'new-chat',
-			icon: 'add',
-			label: t('Nova conversa no Claude Code'),
-			command: 'newSidebar',
-			title: t('Abre uma conversa nova na barra lateral'),
-			focusKey: 'newSidebar',
-		});
-		node.append(el('span', 'new-chat-hint', t('na lateral')));
-		return node;
-	}
-
-	function renderNewCodex() {
-		const node = button({
-			className: 'new-chat',
-			icon: 'add',
-			label: t('Nova conversa no Codex'),
-			command: 'newCodex',
-			title: t('Abre uma conversa nova do Codex numa aba'),
-			focusKey: 'newCodex',
-		});
-		node.append(el('span', 'new-chat-hint', t('em aba')));
-		return node;
+		return button({ className: 'new-chat', icon: 'add', label: t('Nova conversa'), command: 'newChat', focusKey: 'newChat' });
 	}
 
 	function renderConversations(state) {

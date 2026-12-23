@@ -236,6 +236,7 @@ function describeReport(report, { sha256, version, vscodeVersion }) {
   if (vscodeVersion && report.vscode !== vscodeVersion) parts.push('vscode=' + String(report.vscode));
   if (Array.isArray(report.checks)) parts.push('checks=' + report.checks.length + (report.checks.length ? ' last="' + String(report.checks.at(-1)).slice(0, 120) + '"' : ''));
   if ('reloadedWindow' in report) parts.push('reloadedWindow=' + String(report.reloadedWindow));
+  if (typeof report.stage === 'string') parts.push('stage=' + report.stage);
   if (typeof report.error === 'string') parts.push('error=' + report.error.split('\n').slice(0, 2).map(line => line.trim()).join(' | ').slice(0, 400));
   return parts.join('; ');
 }

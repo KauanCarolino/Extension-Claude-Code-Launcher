@@ -265,3 +265,17 @@ test('accepting together records every file in one state write and leaves out wh
 	await executeDecision(f.store, await f.add('next', 'before\n', 'after\n', '0.txt'), { action: 'accept' }, f.adapter);
 	assert.equal(f.store.get().statuses.next, 'accepted');
 });
+
+test('rejecting from one edit on restores the content before it, keeps the earlier edits pending and can be undone', async t => {
+	const f = await fixture(t), file = await f.add('a', 'v0\n', 'v1\n'); await f.add('b', 'v1\n', 'v2\n'); await f.add('c', 'v2\n', 'v3\n');
+	const since = { id: 'b', before: text('v1\n') };
+	await executeDecision(f.store, file, { action: 'reject', since }, f.adapter);
+	const review = activeReview(f.store.get(), file);
+	assert.deepEqual([f.disk.get(file), review.ids, review.lastId, review.expected, review.base], [text('v1\n'), ['a'], 'a', text('v1\n'), text('v0\n')]);
+	assert.deepEqual(f.store.get().statuses, { b: 'rejected', c: 'rejected' });
+	await undoItem(f.store, f.store.get().undo.at(-1).id, f.adapter);
+	assert.deepEqual([f.disk.get(file), activeReview(f.store.get(), file).ids, f.store.get().statuses], [text('v3\n'), ['a', 'b', 'c'], {}]);
+	f.buffer.set(file, text('HUMAN\n')); f.disk.set(file, text('HUMAN\n'));
+	await assert.rejects(executeDecision(f.store, file, { action: 'reject', since }, f.adapter), /externalChange/);
+	assert.deepEqual(f.disk.get(file), text('HUMAN\n'));
+});

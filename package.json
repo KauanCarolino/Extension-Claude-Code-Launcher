@@ -2,7 +2,7 @@
   "name": "launcher-for-claude-code",
   "displayName": "Launcher for Claude Code & Codex",
   "description": "%extension.description%",
-  "version": "1.6.0",
+  "version": "1.8.1",
   "publisher": "KauanDeveloper",
   "license": "MIT",
   "icon": "media/icon.png",
@@ -402,6 +402,14 @@
       ],
       "commandPalette": [
         {
+          "command": "claude-code-launcher.showPermissions",
+          "when": "config.claudeCodeLauncher.showPermissionsTab"
+        },
+        {
+          "command": "claude-code-launcher.showHooks",
+          "when": "config.claudeCodeLauncher.showHooksTab"
+        },
+        {
           "command": "claude-code-launcher.showInlineChanges",
           "when": "false"
         },
@@ -518,8 +526,16 @@
       "properties": {
         "claudeCodeLauncher.defaultChat": {
           "type": "string",
-          "enum": ["auto", "claude", "codex"],
-          "enumDescriptions": ["%config.defaultChat.auto%", "%config.defaultChat.claude%", "%config.defaultChat.codex%"],
+          "enum": [
+            "auto",
+            "claude",
+            "codex"
+          ],
+          "enumDescriptions": [
+            "%config.defaultChat.auto%",
+            "%config.defaultChat.claude%",
+            "%config.defaultChat.codex%"
+          ],
           "default": "auto",
           "description": "%config.defaultChat%"
         },
@@ -542,6 +558,16 @@
           "type": "boolean",
           "default": true,
           "description": "%config.showStatusBarItem%"
+        },
+        "claudeCodeLauncher.showPermissionsTab": {
+          "type": "boolean",
+          "default": true,
+          "description": "%config.showPermissionsTab%"
+        },
+        "claudeCodeLauncher.showHooksTab": {
+          "type": "boolean",
+          "default": true,
+          "description": "%config.showHooksTab%"
         },
         "claudeCodeLauncher.orchestrator.cliPath": {
           "type": "string",

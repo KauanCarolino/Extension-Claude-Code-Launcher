@@ -22,6 +22,11 @@ const TAB_COMMAND = 'claude-vscode.editor.open';
 
 type OpenTarget = 'sidebar' | 'tab';
 
+function optionalTabs() {
+	const config = vscode.workspace.getConfiguration('claudeCodeLauncher');
+	return { permissions: config.get('showPermissionsTab', true), hooks: config.get('showHooksTab', true) };
+}
+
 class LauncherViewProvider implements vscode.WebviewViewProvider, vscode.Disposable {
 	public static readonly viewId = 'claude-code-launcher.home';
 
@@ -42,6 +47,7 @@ class LauncherViewProvider implements vscode.WebviewViewProvider, vscode.Disposa
 		webviewView.webview.html = this.html(webviewView.webview, media);
 		this.viewSubscriptions.push(webviewView.onDidChangeVisibility(() => {
 			if (webviewView.visible) {
+				this.postTabVisibility();
 				void this.logins.refresh();
 				void this.postState();
 			}
@@ -49,6 +55,10 @@ class LauncherViewProvider implements vscode.WebviewViewProvider, vscode.Disposa
 			if (this.view === webviewView) {
 				this.view = undefined; this.generation += 1;
 				this.viewSubscriptions.splice(0).forEach((item) => item.dispose());
+			}
+		}), vscode.workspace.onDidChangeConfiguration((event) => {
+			if (event.affectsConfiguration('claudeCodeLauncher.showPermissionsTab') || event.affectsConfiguration('claudeCodeLauncher.showHooksTab')) {
+				this.postTabVisibility();
 			}
 		}));
 
@@ -58,6 +68,7 @@ class LauncherViewProvider implements vscode.WebviewViewProvider, vscode.Disposa
 			try {
 				switch (message.command) {
 					case 'ready':
+						this.postTabVisibility();
 						void this.logins.refresh();
 						break;
 					case 'login':
@@ -69,14 +80,11 @@ class LauncherViewProvider implements vscode.WebviewViewProvider, vscode.Disposa
 					case 'newTab':
 						await openDefaultChat('tab');
 						break;
-					case 'newSidebar':
-						await openClaude('sidebar', undefined, true);
+					case 'newChat':
+						await newConversation();
 						break;
 					case 'codexStore':
 						await showCodexStore();
-						break;
-					case 'newCodex':
-						await openCodex('tab');
 						break;
 					case 'openSession':
 						await openSession(message.id);
@@ -138,6 +146,10 @@ class LauncherViewProvider implements vscode.WebviewViewProvider, vscode.Disposa
 		return this.disposed ? undefined : this.view?.webview.postMessage(message);
 	}
 
+	private postTabVisibility(): void {
+		void this.postRaw({ type: 'tabVisibility', tabs: optionalTabs() });
+	}
+
 	private async postState(): Promise<void> {
 		if (this.disposed || !this.view?.visible) {
 			return;
@@ -166,7 +178,6 @@ class LauncherViewProvider implements vscode.WebviewViewProvider, vscode.Disposa
 			type: 'state',
 			installed: isClaudeInstalled(),
 			codexInstalled: isCodexInstalled(),
-			codexFirst: prefersCodex(),
 			hasFolder: folders.length > 0,
 			openTabs,
 			sessions,
@@ -176,6 +187,7 @@ class LauncherViewProvider implements vscode.WebviewViewProvider, vscode.Disposa
 
 	private html(webview: vscode.Webview, media: vscode.Uri): string {
 		const nonce = createNonce();
+		const tabs = optionalTabs();
 		const script = webview.asWebviewUri(vscode.Uri.joinPath(media, 'home.js'));
 		const style = webview.asWebviewUri(vscode.Uri.joinPath(media, 'home.css'));
 		const skillsScript = webview.asWebviewUri(vscode.Uri.joinPath(media, 'skills.js'));
@@ -201,7 +213,7 @@ class LauncherViewProvider implements vscode.WebviewViewProvider, vscode.Disposa
 	<title>Claude Code</title>
 </head>
 <body>
-	<div id="root"><p class="loading muted"><span class="codicon codicon-loading codicon-modifier-spin"></span> ${t('Carregando…')}</p></div>
+	<div id="root" data-permissions-tab="${tabs.permissions}" data-hooks-tab="${tabs.hooks}"><p class="loading muted"><span class="codicon codicon-loading codicon-modifier-spin"></span> ${t('Carregando…')}</p></div>
 	${webviewDictionaryScript()}
 	<script nonce="${nonce}" src="${l10n}"></script>
 	<script nonce="${nonce}" src="${skillsScript}"></script>
@@ -269,6 +281,18 @@ function prefersCodex(): boolean {
 
 function openDefaultChat(target: OpenTarget): Promise<void> {
 	return prefersCodex() ? openCodex(target) : openClaude(target);
+}
+
+/** Com os dois agentes instalados e o chat padrão em `auto`, pergunta com qual conversar. */
+async function newConversation(): Promise<void> {
+	let codex = !isClaudeInstalled();
+	if (!codex && isCodexInstalled()) {
+		const choice = vscode.workspace.getConfiguration('claudeCodeLauncher').get<string>('defaultChat', 'auto');
+		const picked = choice === 'auto' ? await vscode.window.showQuickPick(['Claude Code', 'Codex'], { title: t('Nova conversa') }) : choice;
+		if (!picked) { return; }
+		codex = picked.toLowerCase() === 'codex';
+	}
+	await (codex ? openCodex('tab') : openClaude('sidebar', undefined, true));
 }
 
 function showCodexStore(): Thenable<unknown> {
@@ -357,7 +381,7 @@ export function activate(context: vscode.ExtensionContext): void {
 	skills = registerSkills(context, (message) => { void provider?.postRaw(message); });
 	orchestra = new OrchestraController(context, (message) => { void provider?.postRaw(message); }, () => provider?.isVisible() ?? false);
 	settings = new SettingsController(context.extension, (message) => { void provider?.postRaw(message); });
-	const chat = new ChatController(context, () => prefersCodex() ? 'codex' : 'claude', logins);
+	const chat = new ChatController(context, () => prefersCodex() ? 'codex' : 'claude', logins, changes);
 	context.subscriptions.push(orchestra, settings, chat);
 	catalogs = registerCatalogs(context, (message) => { void provider?.postRaw(message); }, (panel) => {
 		if (!orchestra) { return; }

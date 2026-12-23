@@ -2,7 +2,7 @@ import * as vscode from 'vscode';
 import { computeDiff } from './diff';
 import { type ActiveChat, fileKey, isBlobHash, RawEntry, resolveSnapshot, Status } from './logic';
 import { RequestInfo, sessionsDir, clearTranscriptMetadataForRoots, transcriptMetadataCacheCount } from './sessions';
-import { activeReview, copyReview, ingestEntries, ReviewDecisionRequest, ReviewError, ReviewResolution, SharedReview } from './review';
+import { activeReview, contentOfSnapshot, copyReview, ingestEntries, planReviewDecision, ReviewDecisionRequest, ReviewError, ReviewResolution, SharedReview } from './review';
 import { ReviewStore } from './review-store';
 import { withCaptureMaintenance, recoverCaptureMaintenance } from './maintenance';
 import { acceptTogether, executeDecisionDetailed, ResourceAdapter, undoItemDetailed } from './reversal';
@@ -52,6 +52,16 @@ export function changeUri(entry: RawEntry, side: 'antes' | 'depois'): vscode.Uri
 
 
 type Message = { command?: string; id?: string; key?: string; request?: string; revision?: number };
+
+/** O que acontece com os arquivos ao voltar a conversa a antes de uma mensagem. */
+export interface RewindPlan {
+	ready: { file: string; ids: string[]; request: ReviewDecisionRequest }[];
+	/** Mudaram depois, foram decididos em parte ou não têm cópia do conteúdo anterior: ficam como estão. */
+	blocked: string[];
+	/** A pessoa já aceitou: ficam como estão. */
+	accepted: string[];
+	warning: string;
+}
 
 export function registerChanges(context: vscode.ExtensionContext): ChangesController {
 	const controller = new ChangesController(context);
@@ -768,6 +778,28 @@ export class ChangesController implements
 		this.report(results);
 	}
 
+	/** `tools`: as ferramentas que a conversa usou depois do ponto; as edições de subagentes e de comandos vêm pela sessão e pela hora. */
+	async rewindPlan(session: string, { time, tools }: { time: number; tools: readonly string[] }): Promise<RewindPlan> {
+		await this.refresh();
+		const used = new Set(tools);
+		const undone = new Set(this.entries.filter((entry) => entry.toolUseId && used.has(entry.toolUseId) || entry.session === session && Date.parse(entry.time) >= time).map((entry) => entry.id));
+		const accepted = this.entries.filter((entry) => undone.has(entry.id) && ['accepted', 'mixed'].includes(this.status.get(entry.id) ?? '')).map((entry) => entry.file);
+		const groups = this.pendingGroups().filter((list) => list.some((entry) => undone.has(entry.id)));
+		const plan: RewindPlan = { ready: [], blocked: [], accepted: [...new Set(accepted)], warning: commandWarning(groups) };
+		for (const [{ file }] of groups) {
+			const review = this.getSharedReview(file), store = review && this.fileStores.get(review.file);
+			const first = review?.ids.findIndex((id) => undone.has(id)) ?? -1, entry = this.entries.find((item) => item.id === review?.ids[first]);
+			try {
+				if (!review || !store || !entry || !review.ids.slice(first).every((id) => undone.has(id))) { throw new ReviewError('externalChange'); }
+				const request: ReviewDecisionRequest = { action: 'reject', revision: review.revision, since: { id: entry.id, before: contentOfSnapshot(entry.before) } };
+				planReviewDecision(review, await this.resourceAdapter(store).read(review.file), request);
+				plan.ready.push({ file: review.file, ids: review.ids.slice(first), request });
+			} catch { plan.blocked.push(file); }
+		}
+		return plan;
+	}
+	async rewindFiles(plan: RewindPlan): Promise<void> { this.report(await this.decide(plan.ready)); }
+
 	private async acceptFile(key: string | undefined, revision?: number): Promise<void> {
 		const group = this.pendingGroups().find((list) => list[0].file === key);
 		if (group) {
@@ -867,16 +899,19 @@ export class ChangesController implements
 			return this.decideGroups(groups, 'reject');
 		}
 		private async decideGroups(groups: RawEntry[][], action: 'accept' | 'reject', batch = crypto.randomUUID() as string): Promise<ReviewItemResult[]> {
-			const results: ReviewItemResult[] = [];
-		for (const list of groups) {
+			return this.decide(groups.map((list) => ({ file: list[0].file, ids: list.map((entry) => entry.id), request: { action } })), batch);
+	}
+	private async decide(items: RewindPlan['ready'], batch = crypto.randomUUID() as string): Promise<ReviewItemResult[]> {
+		const results: ReviewItemResult[] = [];
+		for (const { file, ids, request } of items) {
 			try {
-					await this.executeReviewDecision(list[0].file, { action }, batch);
-					const result = this.lastOperationResults.get(list[0].file); if (result) { results.push(result); }
-				} catch (error) {
-					results.push(error instanceof ReviewResultError ? error.result : blockedReviewResult(list[0].file, list.map((entry) => entry.id), action, error));
-				}
+				await this.executeReviewDecision(file, request, batch);
+				const result = this.lastOperationResults.get(file); if (result) { results.push(result); }
+			} catch (error) {
+				results.push(error instanceof ReviewResultError ? error.result : blockedReviewResult(file, ids, request.action, error));
+			}
 		}
-			return results;
+		return results;
 	}
 
 	private report(results: readonly ReviewItemResult[]): void {

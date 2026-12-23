@@ -2,8 +2,30 @@
 
 The project follows [Semantic Versioning](https://semver.org/) from 1.0.0 on. [Versão em português](https://github.com/KauanCarolino/Extension-Claude-Code-Launcher/blob/main/CHANGELOG.pt-BR.md).
 
-## Unreleased
+## 1.8.1 — 2026-12-23
 
+- In chat, each message sent to Claude gets **Go back to before this message**: its text returns to the box and the conversation continues in a copy, without what came after. You choose whether files changed from that point on go back too. Anything you accepted or edited later is not overwritten, and the original conversation stays in the history.
+- The Conversations tab has a single **New conversation** button. With both Claude Code and Codex installed, it asks which one to open; to skip the question, set **Default chat** in the settings.
+- In **Settings → General**, you can hide the launcher's **Permissions** and **Hooks** tabs.
+
+## 1.8.0 — 2026-12-23
+
+- The **Agents and tasks** button sits next to the model picker and stays visible when there are no background tasks.
+- A ring next to **Agents and tasks** shows how much of the context is in use. Click it for usage by category, with memory files, agents, MCP tools and skills, and the **Compact** button. Codex only reports the total.
+- Chat shows the subagents and background commands of Claude Code and Codex, from every tab. For each one you can see the time, tokens, tool calls and result, open the transcript and stop only that one.
+- When the window reloads, the list restores available details and marks previously running items as stopped. The local copy can include command output and is removed when the tab closes.
+- Codex subagent details show the user message that led to the task. If Codex cannot stop a single command, the chat offers to restart the tab's agent, stopping all background tasks in that tab.
+- Switching agents or closing a tab with something running in the background asks for confirmation.
+- On Windows, switching agents, closing the tab or closing the window also stops the commands Claude left in the background. They used to keep running.
+- A subagent's permission request no longer expires when the main response ends, and it shows who asked.
+- Chat shows as busy when Claude resumes on its own after a background task ends.
+- In the chat, `+` exports the conversation context to a file and imports one from another person. The agent receives the imported context with your next message.
+- When reopening a long Claude conversation, the chat shows up to 32 MB of it instead of 4 MB.
+
+## 1.7.0 — 2026-12-23
+
+- Chat uses a lighter layout with colors for agents, tool types and status indicators. The appearance follows the editor's light, dark and high contrast themes.
+- Chat shares Ponytail's level, Details and counters between Claude and Codex in the same tab, including after a reload. Review and Audit receive the other agent's context immediately.
 - Chat restores interrupted and queued requests paused. Each tab can have its own folder and title. Use @ to add context and Ctrl+F or Cmd+F to find messages.
 - Under **Model**, choose **Team · Claude → Codex → Claude** for Claude to plan and Codex to implement after confirmation. Once tests pass, the agent that did not write most steps reviews the diff. If quota or access runs out, the available agent can take over planning or implementation. Without a cross review of the tested commit, the automatic PR waits for you to check **View diff**. This choice applies only to this job, including on resume, and enables review even if the project has `review: false`.
 - Chat shows questions from Claude, Codex and MCP servers as a form, and asks for permission when Codex wants to use an MCP tool. `/clear` empties the tab. If a tab's conversation was deleted from the computer, the tab says so and continues as a new one.

@@ -11,6 +11,7 @@ const SECTION = 'claudeCodeLauncher';
 export const SETTING_GROUPS: ReadonlyArray<{ title: string; settings: ReadonlyArray<readonly [key: string, label: string]> }> = [
 	{ title: m('Geral'), settings: [
 		['language', m('Idioma da interface')], ['defaultChat', m('Chat padrão')], ['showStatusBarItem', m('Item na barra de status')], ['manageEditorGroups', m('Organizar os grupos do chat')],
+		['showPermissionsTab', m('Mostrar aba Permissões')], ['showHooksTab', m('Mostrar aba Hooks')],
 	] },
 	{ title: m('Revisão das mudanças'), settings: [
 		['inlineChanges', m('Marcas das mudanças no código')], ['captureCommandChanges', m('Registrar mudanças feitas por comandos')], ['hookExecutionMode', m('Execução do registro de mudanças')],

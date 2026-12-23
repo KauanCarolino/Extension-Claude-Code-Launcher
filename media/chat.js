@@ -2,7 +2,7 @@
 // intensidade, os comandos, os arquivos e o modo. A extensão guarda as conversas; aqui só se desenha.
 // Tudo entra por textContent: nada do que o agente escreve é interpretado como HTML.
 (function () {
-	const { t } = window.launcherL10n;
+	const { t, plural, locale } = window.launcherL10n;
 	const vscode = acquireVsCodeApi();
 	const root = /** @type {HTMLElement} */ (document.getElementById('root'));
 	const PROVIDERS = [['claude', 'Claude Code'], ['codex', 'Codex']];
@@ -27,7 +27,10 @@
 	const keepDrafts = () => vscode.setState({ drafts, filled });
 	const sending = new Map();
 	let sequence = 0;
-	/** Menu aberto: 'model', 'commands' ou 'mode'. */
+	/** Os agentes e comandos em segundo plano de cada aba, e o que está aberto, com os detalhes. */
+	let tasks = /** @type {{ groups: any[], detail: any }} */ ({ groups: [], detail: null });
+	let openTask = /** @type {{ id: string, tab: string } | null} */ (null);
+	/** Menu aberto: 'add', 'model', 'commands', 'mode', 'find', 'tasks' ou 'context'. */
 	let menu = '';
 
 	// ---- Estrutura fixa --------------------------------------------------------------
@@ -45,7 +48,7 @@
 	const warning = el('p', 'chat-warning');
 	warning.setAttribute('role', 'alert');
 	warning.hidden = true;
-	const attach = tool('add', t('Anexar arquivos'), () => send('attach'));
+	const attach = tool('add', t('Anexar arquivos ou compartilhar contexto'), () => toggle('add'));
 	const commands = tool('terminal', t('Comandos (/)'), () => toggle('commands'));
 	const model = tool('', t('Agente, modelo e intensidade'), () => toggle('model'));
 	const mode = tool('', t('Modo de permissão'), () => toggle('mode'));
@@ -53,9 +56,24 @@
 	const submit = tool('arrow-up', t('Enviar'), sendMessage);
 	for (const button of [halt, submit]) { button.classList.add('submit'); }
 	mode.classList.add('mode');
-	for (const opener of [commands, model, mode]) { opener.setAttribute('aria-haspopup', 'dialog'); }
+	const crew = tool('', t('Agentes e tarefas em segundo plano'), () => toggle('tasks'));
+	crew.classList.add('crew');
+	crew.hidden = true;
+	const meter = tool('', t('Uso do contexto'), () => { toggle('context'); if (menu === 'context') { send('context'); } });
+	meter.classList.add('meter');
+	const ring = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+	ring.setAttribute('viewBox', '0 0 16 16');
+	ring.setAttribute('aria-hidden', 'true');
+	for (const name of ['ring-track', 'ring-value']) {
+		const circle = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+		for (const [key, value] of [['class', name], ['cx', '8'], ['cy', '8'], ['r', '6'], ['pathLength', '100']]) { circle.setAttribute(key, value); }
+		ring.append(circle);
+	}
+	meter.append(ring);
+	const usage = el('div', 'usage');
+	for (const opener of [attach, commands, model, mode, crew, meter]) { opener.setAttribute('aria-haspopup', 'dialog'); }
 	const bar = el('div', 'bar');
-	bar.append(attach, commands, model, el('span', 'spacer'), mode, halt, submit);
+	bar.append(attach, commands, model, crew, meter, el('span', 'spacer'), mode, halt, submit);
 	composer.append(chips, warning, input, bar);
 	const top = el('div', 'top'), tabs = el('nav', 'tabs');
 	tabs.setAttribute('aria-label', t('Conversas abertas'));
@@ -120,11 +138,11 @@
 	}
 	function send(command, extra) { vscode.postMessage(Object.assign({ command, tab: tab || undefined }, extra || {})); }
 	/** Redesenha sem tirar o foco do controle em que a pessoa está. */
-	function keepingFocus(host, draw) {
+	function keepingFocus(host, draw, fallback = () => /** @type {HTMLElement} */ (input)) {
 		const active = /** @type {HTMLElement | null} */ (document.activeElement);
 		const key = active && host.contains(active) ? active.dataset.key : undefined;
 		draw();
-		if (key) { (/** @type {HTMLElement | undefined} */ ([...host.querySelectorAll('[data-key]')].find((node) => /** @type {HTMLElement} */ (node).dataset.key === key)) || input).focus(); }
+		if (key) { (/** @type {HTMLElement | undefined} */ ([...host.querySelectorAll('[data-key]')].find((node) => /** @type {HTMLElement} */ (node).dataset.key === key)) || fallback()).focus(); }
 	}
 	const drawn = new Map();
 	/** Só redesenha quando `value` muda: trocar um botão no meio do clique perderia o clique. */
@@ -176,6 +194,197 @@
 			node.append(action('queueCancel', 'close', t('Tirar da fila')));
 			return node;
 		}));
+	}
+
+	// ---- Agentes e tarefas em segundo plano --------------------------------------------
+
+	const TASK_STATUS = { running: ['loading codicon-modifier-spin', t('Trabalhando')], done: ['check', t('Concluído')], failed: ['error', t('Falhou')], stopped: ['circle-slash', t('Parado')] };
+	const compact = new Intl.NumberFormat(locale, { notation: 'compact', maximumFractionDigits: 1 });
+	const tokensOf = (task) => task.tokens ? t('{0} tokens', compact.format(task.tokens)) : '';
+	function duration(ms) {
+		const seconds = Math.max(0, Math.round(ms / 1000)), minutes = Math.floor(seconds / 60);
+		return minutes >= 60 ? `${Math.floor(minutes / 60)}h ${minutes % 60}m` : minutes ? `${minutes}m ${seconds % 60}s` : `${seconds}s`;
+	}
+	/** O tempo anda sozinho: só o texto dele muda, sem redesenhar o que a pessoa pode estar clicando. */
+	function clock(task) {
+		const node = el('span', 'clock', duration((task.ended || Date.now()) - task.started));
+		if (task.status === 'running') { node.dataset.since = String(task.started); }
+		return node;
+	}
+	setInterval(() => { for (const node of /** @type {NodeListOf<HTMLElement>} */ (popup.querySelectorAll('[data-since]'))) { node.textContent = duration(Date.now() - Number(node.dataset.since)); } }, 1000);
+	function taskMark(status) {
+		const mark = icon(TASK_STATUS[status][0]);
+		mark.removeAttribute('aria-hidden');
+		mark.setAttribute('role', 'img');
+		mark.setAttribute('aria-label', TASK_STATUS[status][1]);
+		return mark;
+	}
+	/** Quantos agentes e tarefas estão rodando, em todas as abas. */
+	function renderCrew() {
+		const running = tasks.groups.flatMap((group) => group.tasks).filter((task) => task.status === 'running'), agents = running.filter((task) => task.kind === 'agent').length, others = running.length - agents;
+		const text = [agents && plural(agents, '{0} agente', '{0} agentes'), others && plural(others, '{0} tarefa em segundo plano', '{0} tarefas em segundo plano')].filter(Boolean).join(' · ');
+		crew.hidden = !state;
+		update(crew, running.length, () => [icon('organization'), ...(running.length ? [el('span', null, String(running.length))] : [])]);
+		crew.classList.toggle('active', !!text);
+		crew.title = text ? `${t('Agentes e tarefas em segundo plano')}: ${text}` : t('Agentes e tarefas em segundo plano');
+		crew.setAttribute('aria-label', crew.title);
+	}
+
+	// ---- Uso do contexto ---------------------------------------------------------------
+
+	/** Os nomes vêm do Claude Code em inglês; uma categoria nova aparece com o nome dele. */
+	const PARTS = {
+		system_prompt: t('Prompt do sistema'), system_tools: t('Ferramentas do sistema'), mcp_tools: t('Ferramentas MCP'), mcp_instructions: t('Instruções dos servidores MCP'), mcp_server_instructions: t('Instruções dos servidores MCP'),
+		custom_agents: t('Agentes personalizados'), memory_files: t('Arquivos de memória'), skills: t('Skills'), messages: t('Mensagens'), free_space: t('Espaço livre'), autocompact_buffer: t('Reserva da compactação automática'),
+	};
+	const SECTIONS = { memory: PARTS.memory_files, agents: PARTS.custom_agents, mcp: PARTS.mcp_tools, skills: PARTS.skills };
+	const percent = new Intl.NumberFormat(locale, { style: 'percent', maximumFractionDigits: 1 });
+	const share = (value, max) => { const part = value / max; return part > 0 && part < 0.001 ? '<' + percent.format(0.001) : percent.format(part); };
+	function renderMeter() {
+		const { context } = state, part = context ? Math.min(1, context.used / context.max) : 0;
+		ring.style.setProperty('--used', String(part * 100));
+		meter.classList.toggle('high', part >= 0.8);
+		meter.title = context ? `${t('Uso do contexto')}: ${share(context.used, context.max)}` : t('Uso do contexto');
+		meter.setAttribute('aria-label', meter.title);
+	}
+	function contextMenu() {
+		update(usage, [state.context, state.canCompact, state.starting, state.provider], contextNodes);
+		return [usage];
+	}
+	function contextNodes() {
+		const { context } = state, head = el('div', 'usage-head'), title = el('p', 'heading', t('Uso do contexto'));
+		if (!context) {
+			return [title, el('p', 'note muted', context === undefined ? t('Carregando…') : state.provider === 'codex' ? t('O Codex informa o uso depois da primeira resposta.') : t('Esta versão do Claude Code não informa o uso do contexto.'))];
+		}
+		const { used, max } = context, about = el('div'), compactNow = el('button', null, t('Compactar'));
+		if (context.model) { about.append(el('div', 'muted', context.model)); }
+		about.append(el('strong', null, t('{0} de {1} tokens ({2})', compact.format(used), compact.format(max), share(used, max))));
+		compactNow.type = 'button';
+		compactNow.dataset.key = 'compact';
+		compactNow.title = t('Resume a conversa para liberar contexto');
+		compactNow.disabled = !state.canCompact;
+		compactNow.addEventListener('click', () => { openMenu(''); input.focus(); send('compact'); });
+		head.append(about, compactNow);
+		const parts = context.parts.length ? [...context.parts] : [{ id: 'messages', name: '', tokens: used }, { id: 'free_space', name: '', tokens: Math.max(0, max - used) }];
+		// Como na extensão oficial: o que sobra fica no fim, antes da reserva.
+		const last = (id) => id === 'free_space' ? 1 : id.endsWith('_buffer') ? 2 : 0;
+		parts.sort((a, b) => last(a.id) - last(b.id));
+		const line = el('div', 'usage-bar');
+		line.setAttribute('aria-hidden', 'true');
+		line.append(...parts.map((item) => { const node = el('span'); node.dataset.part = item.id; node.style.flexGrow = String(item.tokens); return node; }));
+		const nodes = [title, head, line];
+		if (context.parts.length) {
+			const table = el('table'), top = el('tr');
+			top.append(...[t('Categoria'), t('Tokens'), '%'].map((name) => { const cell = el('th', null, name); cell.scope = 'col'; return cell; }));
+			table.append(top, ...parts.map((item) => {
+				const row = el('tr'), name = el('td'), dot = el('span', 'usage-dot');
+				dot.dataset.part = item.id;
+				name.append(dot, PARTS[item.id] || item.name);
+				row.append(name, el('td', null, compact.format(item.tokens)), el('td', 'muted', share(item.tokens, max)));
+				return row;
+			}));
+			nodes.push(table);
+		} else { nodes.push(el('p', 'note muted', t('O Codex informa só o total, sem separar por categoria.'))); }
+		for (const section of context.sections) {
+			const node = el('details'), old = /** @type {HTMLDetailsElement | null} */ (usage.querySelector(`details[data-section="${section.id}"]`)), label = el('summary', null, `${SECTIONS[section.id]} (${section.rows.length})`), table = el('table');
+			node.dataset.section = section.id; label.dataset.key = 'usage:' + section.id;
+			node.open = old ? old.open : section.id === 'memory' || section.id === 'agents';
+			table.append(...section.rows.map((item) => { const row = el('tr'); row.append(el('td', null, item.name), el('td', 'muted', compact.format(item.tokens))); return row; }));
+			node.append(label, table);
+			nodes.push(node);
+		}
+		return nodes;
+	}
+	function showTask(target) {
+		openTask = target;
+		tasks.detail = null;
+		send('task', target || {});
+		keepingFocus(popup, renderMenu, () => popup.querySelector('button') || popup);
+	}
+	function stopButton(task, owner, label) {
+		const node = tool('debug-stop', task.kind === 'agent' ? t('Parar agente') : t('Parar tarefa'), () => send('stopTask', { id: task.id, tab: owner }));
+		if (label) { node.append(el('span', null, task.stopping ? t('Parando…') : node.title)); }
+		node.dataset.key = 'stop:' + task.id;
+		node.disabled = !!task.stopping;
+		return node;
+	}
+	function taskRow(task, owner, depth) {
+		const row = el('div', 'task ' + task.status), open = option(`task:${owner}:${task.id}`, task.name, task.activity || TASK_STATUS[task.status][1], undefined, () => showTask({ id: task.id, tab: owner }));
+		const facts = el('span', 'task-facts muted');
+		facts.append(clock(task), el('span', null, tokensOf(task)));
+		open.prepend(taskMark(task.status));
+		open.append(facts);
+		row.style.setProperty('--depth', String(depth));
+		row.append(open);
+		if (task.status === 'running') { row.append(stopButton(task, owner, false)); }
+		return row;
+	}
+	/** Cada tarefa logo abaixo de quem a começou. */
+	function taskTree(group) {
+		const known = new Set(group.tasks.map((task) => task.id)), rows = [];
+		const walk = (parent, depth) => { for (const task of group.tasks) { if ((known.has(task.parent) ? task.parent : undefined) === parent && depth < 6) { rows.push(taskRow(task, group.tab, depth)); walk(task.id, depth + 1); } } };
+		walk(undefined, 0);
+		return rows;
+	}
+	function taskMenu() {
+		if (openTask) { return taskDetail(); }
+		if (!tasks.groups.length) { return [el('p', 'note muted', t('Nenhum subagente ou tarefa em segundo plano para mostrar.'))]; }
+		const only = tasks.groups.length === 1 && tasks.groups[0].tab === tab;
+		return [el('p', 'heading', t('Agentes e tarefas')), ...tasks.groups.flatMap((group) => [...(only ? [] : [el('p', 'muted note', group.tab === tab ? t('Nesta aba') : group.title)]), ...taskTree(group)])];
+	}
+	function taskDetail() {
+		const back = tool('arrow-left', t('Voltar à lista'), () => showTask(null)), task = tasks.detail;
+		back.dataset.key = 'task-back';
+		const head = el('div', 'task-head');
+		head.append(back);
+		if (!task || task.id !== openTask?.id || task.tab !== openTask?.tab) { head.append(el('span', 'muted', t('Carregando…'))); return [head]; }
+		head.append(taskMark(task.status), el('strong', null, task.name));
+		const facts = el('p', 'note');
+		facts.append(el('strong', null, task.stopping ? t('Parando…') : TASK_STATUS[task.status][1]), ' · ', clock(task), tokensOf(task) ? ' · ' + tokensOf(task) : '');
+		const nodes = [head, facts], about = [task.role, task.model, task.background ? t('segundo plano') : ''].filter(Boolean).join(' · ');
+		if (about) { nodes.push(el('p', 'muted note', about)); }
+		if (task.activity) { nodes.push(el('p', 'note', task.activity)); }
+		const section = (key, title, open, ...children) => {
+			const node = el('details'), old = /** @type {HTMLDetailsElement | null} */ (popup.querySelector(`details[data-section="${key}"]`)), label = el('summary', null, title);
+			node.dataset.section = key; label.dataset.key = 'section:' + key;
+			node.open = old ? old.open : open;
+			node.append(label, ...children);
+			nodes.push(node);
+		};
+		if (task.prompt) { section('prompt', task.kind === 'agent' ? t('Pedido') : t('Comando'), task.kind === 'shell', el('pre', null, task.prompt)); }
+		if (!task.prompt && task.origin) {
+			section('origin', t('Sua mensagem que levou a este agente'), true, el('p', 'muted note', t('O Codex envia o pedido ao subagente criptografado, e por isso ele não aparece aqui.')), el('pre', null, task.origin));
+		}
+		if (task.toolCount) {
+			const rows = el('ul', 'task-tools');
+			rows.append(...task.tools.map((item) => {
+				const row = el('li', item.status), text = el('span', 'call-summary', item.summary);
+				text.title = item.summary;
+				row.append(taskMark(item.status), el('strong', null, item.name), text, item.status === 'failed' ? el('span', 'task-failed', t('Falhou')) : '');
+				return row;
+			}).reverse());
+			section('tools', t('Ferramentas ({0})', task.toolCount), true, rows);
+		}
+		if (task.result) { const body = el('div', 'plan'); body.append(...(task.kind === 'agent' ? markdown(task.result) : [el('pre', null, task.result)])); section('result', t('Resultado'), true, body); }
+		const actions = el('div', 'actions task-actions'), log = tool('output', task.kind === 'agent' ? t('Abrir transcript') : t('Abrir saída'), () => send('taskLog', { id: task.id, tab: task.tab }));
+		log.append(el('span', null, log.title));
+		log.dataset.key = 'task-log';
+		actions.append(log);
+		if (task.status === 'running') { actions.append(stopButton(task, task.tab, true)); }
+		nodes.push(actions);
+		return nodes;
+	}
+	/** Redesenhar entre o apertar e o soltar do botão perderia o clique. */
+	let pressing = false, waiting = false;
+	popup.addEventListener('pointerdown', () => { pressing = true; });
+	for (const name of ['pointerup', 'pointercancel']) { window.addEventListener(name, () => setTimeout(() => { pressing = false; if (waiting) { refreshTasks(); } })); }
+	function refreshTasks() {
+		waiting = pressing;
+		if (pressing || menu !== 'tasks') { return; }
+		const { scrollTop } = popup, inner = [...popup.querySelectorAll('details pre, .task-tools, .plan')].map((node) => node.scrollTop);
+		keepingFocus(popup, renderMenu, () => popup.querySelector('button') || popup);
+		popup.scrollTop = scrollTop;
+		popup.querySelectorAll('details pre, .task-tools, .plan').forEach((node, index) => { node.scrollTop = inner[index] || 0; });
 	}
 
 	// ---- Barra dos plugins -----------------------------------------------------------
@@ -313,19 +522,21 @@
 
 	function toggle(name) { openMenu(menu === name ? '' : name); }
 	function openMenu(name) {
+		if (openTask) { openTask = null; tasks.detail = null; send('task'); }
 		menu = name;
 		renderMenu();
 		if (name) { const first = /** @type {HTMLElement | null} */ (popup.querySelector('input[type="text"], .option[aria-checked="true"]') || popup.querySelector('button')); if (first) { first.focus(); } }
 	}
 	function renderMenu() {
-		for (const [name, opener] of /** @type {Array<[string, HTMLElement]>} */ ([['commands', commands], ['model', model], ['mode', mode]])) { opener.setAttribute('aria-expanded', String(menu === name)); }
+		for (const [name, opener] of /** @type {Array<[string, HTMLElement]>} */ ([['add', attach], ['commands', commands], ['model', model], ['mode', mode], ['tasks', crew], ['context', meter]])) { opener.setAttribute('aria-expanded', String(menu === name)); }
 		popup.hidden = !menu || !state;
 		if (popup.hidden) { popup.replaceChildren(); return; }
-		popup.replaceChildren(...(menu === 'model' ? modelMenu() : menu === 'mode' ? modeMenu() : menu === 'find' ? findMenu() : commandMenu()));
+		popup.replaceChildren(...(menu === 'model' ? modelMenu() : menu === 'mode' ? modeMenu() : menu === 'find' ? findMenu() : menu === 'add' ? addMenu() : menu === 'tasks' ? taskMenu() : menu === 'context' ? contextMenu() : commandMenu()));
 	}
 	/** Redesenha o menu aberto quando o estado muda, sem tirar o foco nem o que foi digitado no filtro. */
 	function refreshMenu() {
-		if (!menu || menu === 'find' || menu === 'commands' && popup.childElementCount && state.commands.length === shownCommands) { return; }
+		if (menu === 'context') { contextMenu(); return; }
+		if (!menu || menu === 'find' || menu === 'tasks' || menu === 'commands' && popup.childElementCount && state.commands.length === shownCommands) { return; }
 		keepingFocus(popup, renderMenu);
 	}
 	function option(key, name, description, checked, onPick, iconName) {
@@ -390,6 +601,16 @@
 		}
 		return nodes;
 	}
+	function addMenu() {
+		const pick = (command, name, description, iconName, disabled) => {
+			const node = option('add:' + command, name, description, undefined, () => { close(); send(command); }, iconName);
+			node.disabled = disabled;
+			return node;
+		};
+		return [pick('attach', t('Anexar arquivos'), '', 'file-add', false),
+			pick('import', t('Importar contexto'), t('Abre a conversa que outra pessoa exportou'), 'cloud-download', !state.hasFolder),
+			pick('export', t('Exportar contexto'), state.busy ? t('Espere a resposta terminar para exportar o contexto.') : t('Salva esta conversa em um arquivo para outra pessoa continuar'), 'export', state.busy || !items.length)];
+	}
 	function modeMenu() {
 		const current = state.models.find((item) => item.id === state.choice.model);
 		return [el('p', 'heading', t('Modo')), ...state.modes.filter((id) => id !== 'auto' || !current || current.auto)
@@ -434,6 +655,8 @@
 			{ text: t('Buscar na conversa'), description: '', run: () => openMenu('find') },
 			{ text: t('Adicionar contexto à mensagem'), description: '@', run: () => { close(); send('mention'); } },
 			{ text: t('Anexar arquivos'), description: '', run: () => { close(); send('attach'); } },
+			{ text: t('Importar contexto'), description: '', run: () => { close(); send('import'); } },
+			{ text: t('Exportar contexto'), description: '', run: () => { close(); send('export'); } },
 			{ text: t('Nova conversa'), description: '', run: () => { close(); send('new'); } },
 			{ text: t('Trocar agente, modelo ou intensidade'), description: '', run: () => openMenu('model') },
 		];
@@ -521,10 +744,12 @@
 		node.addEventListener('click', () => send('login', { key: id }));
 		return node;
 	}
-	/** Marca onde a conversa passou de um agente para o outro. */
+	/** Marca onde a conversa passou de um agente para o outro e onde o contexto importado começa e termina. */
 	function renderAt(index) {
 		const node = renderItem(items[index]), before = items[index - 1], by = items[index].by;
+		node.dataset.provider = by;
 		if (before && before.by !== by) { node.dataset.handoff = `${providerName(before.by)} → ${providerName(by)}`; }
+		if (items[index].imported !== (before && before.imported)) { node.dataset.handoff = items[index].imported ? t('Contexto importado') : t('Fim do contexto importado'); }
 		return node;
 	}
 	function renderItem(item) {
@@ -536,6 +761,14 @@
 				});
 				edit.classList.add('copy');
 				node.append(edit);
+			}
+			if (item.uuid) {
+				const back = tool('discard', t('Voltar para antes desta mensagem'), () => {
+					if (input.value || state.files.length) { warn(t('Esvazie a caixa de mensagem antes de editar.')); return; }
+					send('rewind', { id: item.uuid });
+				});
+				back.classList.add('copy');
+				node.append(back);
 			}
 			if (item.files.length) { node.append(el('div', 'muted files', item.files.join(', '))); }
 			return node;
@@ -555,12 +788,17 @@
 	}
 	function renderTool(item) {
 		const node = el('details', 'call ' + item.status), summary = el('summary');
+		node.dataset.tool = ({ Bash: 'terminal', Read: 'read', Edit: 'edit', Write: 'edit', MultiEdit: 'edit', Grep: 'search', Glob: 'search', WebSearch: 'search', WebFetch: 'search' })[item.name] || 'tool';
 		const status = { running: ['loading codicon-modifier-spin', t('em andamento')], done: ['check', t('concluída')], failed: ['error', t('falhou')], stopped: ['circle-slash', t('interrompida')] }[item.status];
 		const mark = icon(status[0]);
 		mark.removeAttribute('aria-hidden');
 		mark.setAttribute('role', 'img');
 		mark.setAttribute('aria-label', status[1]);
-		summary.append(mark, el('strong', null, item.name), el('span', 'call-summary', item.summary));
+		const badge = el('span', 'call-state', status[1]);
+		badge.setAttribute('aria-hidden', 'true');
+		const description = el('span', 'call-summary', item.summary);
+		description.title = item.summary;
+		summary.append(mark, el('strong', null, item.name), description, badge);
 		node.append(summary, el('pre', null, item.detail));
 		if (item.output) { node.append(el('pre', 'output', item.output)); }
 		return node;
@@ -612,6 +850,7 @@
 		// Os ids recomeçam com o processo do agente: um rascunho esquecido apareceria no formulário de outro servidor.
 		if (item.answer) { delete filled[draft]; }
 		node.append(el('p', 'ask-title', plan ? t('Aprovar este plano?') : item.fields ? t('{0} pergunta', item.name) : item.link ? t('{0} pede para abrir um endereço', item.name) : t('Permitir {0}?', item.name)));
+		if (item.from) { node.append(el('p', 'muted', t('Pedido do subagente {0}', item.from))); }
 		if (item.reason) { node.append(el('p', 'muted', item.reason)); }
 		if (plan) { const body = el('div', 'plan'); body.append(...markdown(item.detail)); node.append(body); } else if (item.detail) { node.append(el('pre', null, item.detail)); }
 		if (item.answers && item.fields.length) {
@@ -746,12 +985,16 @@
 			input.dispatchEvent(new Event('input'));
 			input.focus();
 		} else if (data.type === 'edit') {
-			if (data.tab === tab && editText(data.text)) { send('queueTake', { id: data.id }); }
+			if (data.tab !== tab || !editText(data.text)) { return; }
+			if (data.id) { send('queueTake', { id: data.id }); } else if (data.files.length) { warn(t('Anexe novamente antes de enviar: {0}', data.files.join(', '))); }
 		} else if (data.type === 'state') {
 			state = data;
 			for (const id of Object.keys(drafts)) { if (!data.tabs.some((item) => item.id === id)) { delete drafts[id]; } }
 			for (const key of Object.keys(filled)) { if (!data.tabs.some((item) => item.waiting && key.startsWith(`${item.id}:`))) { delete filled[key]; } }
-			renderTabs(); renderQueue(); renderBand(); renderBar(); refreshMenu(); keepingEnd(renderEmpty);
+			renderTabs(); renderQueue(); renderBand(); renderBar(); renderCrew(); renderMeter(); refreshMenu(); keepingEnd(renderEmpty);
+		} else if (data.type === 'tasks') {
+			tasks = data;
+			renderCrew(); refreshTasks();
 		} else if (data.type === 'items') {
 			items = data.items;
 			dirty.clear();

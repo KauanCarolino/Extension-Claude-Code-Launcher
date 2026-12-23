@@ -8,6 +8,8 @@ const path = require('node:path');
 const vm = require('node:vm');
 const OUT = process.env.LAUNCHER_TEST_OUT || path.resolve(__dirname, '../out');
 const agents = require(path.join(OUT, 'chat-agents.js'));
+const { ChatPonytail } = require(path.join(OUT, 'chat-ponytail.js'));
+const { ChatTasks, RestartNeeded, ClaudeTaskReader, CodexTaskReader } = require(path.join(OUT, 'chat-tasks.js'));
 const { validateMessage } = require(path.join(OUT, 'history.js'));
 // O processo de mentira é um script com `#!`, que o Windows não executa sem shell.
 const skip = process.platform === 'win32';
@@ -219,35 +221,38 @@ test('nenhum modo do Codex libera o disco inteiro nem deixa de perguntar', () =>
 });
 
 const MODELS = [{ id: 'big', name: 'Big', description: '', efforts: ['low', 'high'], defaultEffort: 'low', auto: true, extra: false }, { id: 'small', name: 'Small', description: '', efforts: [], auto: false, extra: false }];
-function controller({ saved = {}, folder = '/p', bin = '/bin/x', failStart = false, editorCommands = [], tabs, folders } = {}) {
+function controller({ saved = {}, folder = '/p', bin = '/bin/x', failStart = false, editorCommands = [], tabs, folders, storage, changes } = {}) {
   const contexts = [], created = [], posted = [], state = { saved, tabs, warnings: [], failStart, folders: folders ?? (folder ? [{ uri: { scheme: 'file', fsPath: folder } }] : []), sessions: [], codexSessions: [], pick: () => undefined, confirm: undefined };
   class Fake {
-    constructor(options) { this.options = options; this.calls = []; created.push(this); }
+    constructor(options) { this.options = options; this.sessionId = options.resume; this.calls = []; created.push(this); }
     async start() { if (state.gone && this.options.resume) { throw new Error(state.gone); } if (state.failStart) { throw new Error('sem login'); } if (this.options.resume) { state.history?.forEach((event) => this.options.emit(event)); } return { models: MODELS, commands: [], choice: { model: 'big', effort: 'low', mode: 'manual' } }; }
     async send(message, choice) { this.calls.push(['send', message.text, choice, message.context]); this.sessionId ??= this.options.resume ?? 's' + created.indexOf(this); }
     answer(...args) { this.calls.push(['answer', ...args]); }
     interrupt() { this.calls.push(['interrupt']); }
+    async contextUsage() { if (state.context instanceof Error) { throw state.context; } return state.context; }
+    async stopTask(id) { this.calls.push(['stopTask', id]); if (state.failStop) { throw new Error(state.failStop); } }
     dispose() { this.disposed = true; }
   }
   const disposable = () => ({ dispose() {} });
   const vscode = {
     env: { openExternal: async (target) => { state.opened = target; return true; } },
     Position: class { constructor(line) { this.line = line; } }, Range: class { constructor(start) { this.start = start; } },
-    Uri: { joinPath: (...parts) => parts.join('/'), file: (fsPath) => ({ scheme: 'file', fsPath }) },
+    EventEmitter: class { constructor() { this.event = () => ({ dispose() {} }); } fire() {} dispose() {} },
+    Uri: { from: (parts) => parts, joinPath: (...parts) => parts.join('/'), file: (fsPath) => ({ scheme: 'file', fsPath }) },
     RelativePattern: class { constructor(uri) { this.uri = uri; } },
     languages: { getDiagnostics: () => state.diagnostics ?? [] }, DiagnosticSeverity: { Warning: 1 },
-    window: { get activeTextEditor() { return state.editor; }, showInputBox: async () => state.title, registerWebviewViewProvider: disposable, visibleTextEditors: [], onDidChangeActiveTextEditor: disposable, showOpenDialog: async () => [{ scheme: 'file', fsPath: '/p/a.txt' }], showWarningMessage: async (text) => { state.warnings.push(text); return state.confirm; }, showQuickPick: async (options) => state.pick(await options) },
-    workspace: { findFiles: async () => [{ fsPath: '/p/a.js' }], getWorkspaceFolder: (uri) => state.folders.find((folder) => uri.fsPath.startsWith(folder.uri.fsPath + '/')), get workspaceFolders() { return state.folders; }, onDidChangeWorkspaceFolders: (fn) => { state.changed = fn; return disposable(); } },
+    window: { showTextDocument: async (document) => { state.shown = document; }, get activeTextEditor() { return state.editor; }, showInputBox: async () => state.title, registerWebviewViewProvider: disposable, visibleTextEditors: [], onDidChangeActiveTextEditor: disposable, showOpenDialog: async () => [{ scheme: 'file', fsPath: state.file ?? '/p/a.txt' }], showSaveDialog: async () => state.file && { scheme: 'file', fsPath: state.file }, showInformationMessage: async () => undefined, showWarningMessage: async (text, options, ...actions) => { state.warnings.push(text); state.detail = options?.detail; state.actions = actions; return state.confirm; }, showQuickPick: async (options) => state.pick(await options) },
+    workspace: { registerTextDocumentContentProvider: (_scheme, provider) => { state.logs = provider; return disposable(); }, openTextDocument: async (uri) => ({ uri, text: await state.logs.provideTextDocumentContent(uri) }), findFiles: async () => [{ fsPath: '/p/a.js' }], getWorkspaceFolder: (uri) => state.folders.find((folder) => uri.fsPath.startsWith(folder.uri.fsPath + '/')), get workspaceFolders() { return state.folders; }, onDidChangeWorkspaceFolders: (fn) => { state.changed = fn; return disposable(); } },
     extensions: { getExtension: () => undefined, onDidChange: disposable }, commands: { getCommands: async () => editorCommands, executeCommand: async (...args) => { contexts.push(args); } },
   };
-  const stubs = { vscode, './chat-agents': { ...agents, ClaudeAgent: Fake, CodexAgent: Fake, findCodex: async () => bin }, './plugins': { findClaude: async () => bin },
+  const stubs = { vscode, './chat-agents': { ...agents, ClaudeAgent: Fake, CodexAgent: Fake, findCodex: async () => bin, rewindPoint: async (...args) => { state.asked = args; return state.point; } }, './plugins': { findClaude: async () => bin },
     './sessions': { listSessionsAsync: async () => ({ sessions: state.sessions }) },
     './codex-sessions': { CODEX_SESSION_PREFIX: 'codex:', localCodexHome: () => '/codex', listCodexSessionsAsync: async () => ({ sessions: state.codexSessions }) } };
   const logins = { signedOut: [], asked: [], onDidChange: (fn) => { logins.fire = fn; return disposable(); }, refresh: async () => {}, signIn: async (id) => { logins.asked.push(id); } };
   const module = { exports: {} }, filename = path.join(OUT, 'chat.js');
-  vm.runInNewContext(fs.readFileSync(filename, 'utf8'), { module, exports: module.exports, Error, require: (id) => stubs[id] ?? require(id.startsWith('.') ? path.join(OUT, id) : id) }, { filename });
-  const chat = new module.exports.ChatController({ extensionUri: '/ext', globalState: { get: () => state.saved, update: async (_key, value) => { state.saved = value; } },
-    workspaceState: { get: () => state.tabs, update: async (_key, value) => { state.tabs = JSON.parse(JSON.stringify(value)); } } }, () => 'claude', logins);
+  vm.runInNewContext(fs.readFileSync(filename, 'utf8'), { module, exports: module.exports, Error, setTimeout, clearTimeout, require: (id) => stubs[id] ?? require(id.startsWith('.') ? path.join(OUT, id) : id) }, { filename });
+  const chat = new module.exports.ChatController({ extensionUri: '/ext', storageUri: { fsPath: storage }, globalState: { get: () => state.saved, update: async (_key, value) => { state.saved = value; } },
+    workspaceState: { get: () => state.tabs, update: async (_key, value) => { state.tabs = JSON.parse(JSON.stringify(value)); } } }, () => 'claude', logins, changes);
   let receive;
   chat.resolveWebviewView({ onDidDispose: disposable, webview: { cspSource: 'csp', asWebviewUri: String, postMessage: async (message) => { posted.push(JSON.parse(JSON.stringify(message))); }, onDidReceiveMessage: (fn) => { receive = fn; } } });
   return { logins, contexts, chat, created, state, receive: (message) => receive(message), last: () => posted.filter((message) => message.type === 'state').at(-1),
@@ -306,6 +311,120 @@ test('no Codex o botão da barra vira mensagem; a troca de nível vai sozinha, s
   assert.deepEqual([f.last().busy, f.last().files], [true, ['a.txt']]);
 });
 
+test('o Ponytail pertence à aba: compartilha o nível entre agentes, persiste e zera com /clear', async () => {
+  const f = controller();
+  await f.receive({ command: 'ready' });
+  await f.receive({ command: 'send', text: '/ponytail:ponytail ultra' });
+  const shared = f.created[0].options.ponytail;
+  shared.press(7); // Details
+  Object.assign(shared.usage('claude'), { tokens: 500, turns: 1, ms: 1000, cost: 0.02 });
+  f.created[0].options.emit({ type: 'done' });
+  await f.receive({ command: 'provider', key: 'codex' });
+  assert.equal(f.created[1].options.ponytail, shared);
+  shared.initialLevel('full');
+  assert.equal(shared.state.level, 'ultra', 'o padrão de outro processo não desfaz a escolha');
+  await f.receive({ command: 'send', text: '$ponytail lite' });
+  f.created[1].options.emit({ type: 'done' });
+  await f.receive({ command: 'provider', key: 'claude' });
+  assert.equal(f.created[2].options.ponytail.state.level, 'lite');
+  assert.equal(f.created[2].options.ponytail.state.details, true);
+  const saved = JSON.parse(JSON.stringify(f.state.tabs));
+  const restored = controller({ tabs: saved });
+  await restored.receive({ command: 'ready' });
+  assert.deepEqual(restored.created[0].options.ponytail.state, JSON.parse(JSON.stringify(shared.state)));
+  await f.receive({ command: 'new' });
+  assert.notEqual(f.created.at(-1).options.ponytail, shared);
+  assert.equal(f.created.at(-1).options.ponytail.state.level, undefined);
+  f.created[2].options.emit({ type: 'reset' });
+  assert.deepEqual(shared.state, { level: undefined, details: false, usage: {} });
+});
+
+test('Review do Ponytail recebe o contexto do outro agente imediatamente', async () => {
+  const f = controller({ saved: { provider: 'codex' } });
+  await f.receive({ command: 'ready' });
+  await f.receive({ command: 'send', text: 'implemente X' });
+  f.created[0].options.emit({ type: 'message', id: 'r', text: 'X implementado' });
+  f.created[0].options.emit({ type: 'done' });
+  await f.receive({ command: 'provider', key: 'claude' });
+  f.created[1].press = async () => '/ponytail:ponytail-review';
+  await f.receive({ command: 'press', id: 'ponytail', key: '4' });
+  assert.match(f.created[1].calls.at(-1)[3], /X implementado/);
+});
+
+test('Ponytail soma o uso das duas sessões e preserva o estado ao redesenhar', () => {
+  const shared = new ChatPonytail();
+  shared.initialLevel('full');
+  Object.assign(shared.usage('claude'), { tokens: 500, turns: 1, ms: 2000, cost: 0.02 });
+  Object.assign(shared.usage('codex'), { tokens: 1500, turns: 2, ms: 3000 });
+  assert.match(JSON.stringify(shared.band()), /2K tokens/);
+  assert.match(JSON.stringify(shared.band()), /\$0\.02/);
+  assert.match(JSON.stringify(shared.band()), /5s/);
+  shared.note('$ponytail off');
+  shared.initialLevel('full');
+  assert.match(shared.context(), /OFF/);
+  shared.note('/ponytail ultra');
+  assert.match(shared.context(), /level: ultra/);
+  shared.note('/ponytail:ponytail default lite');
+  assert.equal(shared.state.level, 'ultra', 'mudar o padrão não muda o nível desta aba');
+});
+
+test('os dois adaptadores desenham o mesmo Ponytail e enviam seu nível ao modelo', async () => {
+  const shared = new ChatPonytail();
+  shared.note('/ponytail ultra');
+  const events = [], sent = [];
+  const claude = Object.assign(Object.create(agents.ClaudeAgent.prototype), {
+    tasks: { read() {} }, ponytail: '/ponytail:', ponytailState: shared, applied: {}, streamed: new Set(),
+    emit: (event) => events.push(event), write: (message) => sent.push(message), apply: async () => {},
+    call: async () => ({ drawn_by: ['ponytail'], tree: { type: 'Button', props: { key: 'level' }, children: ['●', ' full'], press: { plugin: 'ponytail', handle: 99 } } }),
+  });
+  const codex = Object.assign(Object.create(agents.CodexAgent.prototype), {
+    tasks: { read() {} }, ponytail: '$ponytail:', ponytailState: shared, thread: 'T', streamed: new Set(),
+    emit: (event) => events.push(event), call: async (_method, params) => { sent.push(params); return {}; },
+  });
+  await claude.drawBand();
+  const original = events.at(-1).band;
+  codex.drawBand();
+  assert.deepEqual(events.at(-1).band, original);
+  codex.receive({ method: 'hook/completed', params: { threadId: 'T', run: { entries: [{ kind: 'context', text: 'PONYTAIL MODE ACTIVE — level: full' }] } } });
+  assert.equal(shared.state.level, 'ultra');
+  assert.equal(await claude.press('ponytail', 7, { mode: 'manual' }), undefined);
+  const expanded = events.at(-1).band;
+  codex.drawBand();
+  assert.deepEqual(events.at(-1).band, expanded);
+  assert.equal(await claude.press('ponytail', 4, { mode: 'manual' }), '/ponytail:ponytail-review');
+  assert.equal(await codex.press('ponytail', 4), '$ponytail:ponytail-review');
+  await claude.send({ text: '/ponytail:ponytail-review', context: 'work by Codex', files: [] }, { mode: 'manual' });
+  await codex.send({ text: '$ponytail:ponytail-review', context: 'work by Claude', files: [] }, { mode: 'manual' });
+  assert.match(JSON.stringify(sent[0]), /ACTIVE, level: ultra/);
+  assert.match(sent[0].message.content.at(-1).text, /Skill tool to run ponytail:ponytail-review/);
+  assert.match(JSON.stringify(sent[0]), /work by Codex/);
+  assert.match(sent[1].input[0].text, /ACTIVE, level: ultra/);
+  assert.match(sent[1].input[0].text, /work by Claude/);
+  claude.finish({ result: 'ok', duration_api_ms: 2000, total_cost_usd: 0.12, usage: { input_tokens: 100, output_tokens: 10, cache_read_input_tokens: 200 } });
+  codex.receive({ method: 'thread/tokenUsage/updated', params: { threadId: 'T', tokenUsage: { total: { totalTokens: 500 } } } });
+  codex.receive({ method: 'turn/completed', params: { threadId: 'T', turn: { durationMs: 3000, status: 'completed' } } });
+  const updated = events.filter((event) => event.type === 'band').at(-1).band;
+  claude.emitBand();
+  assert.deepEqual(events.at(-1).band, updated);
+  assert.match(JSON.stringify(updated), /"810"/);
+  codex.call = async () => ({ thread: { turns: [{ durationMs: 3000, items: [{ type: 'userMessage', content: [{ text: '$ponytail lite' }] }] }] } });
+  await codex.replay();
+  await codex.replay();
+  assert.equal(shared.usage('codex').turns, 1, 'retomar não duplica os contadores');
+  assert.equal(shared.state.level, 'ultra', 'o histórico antigo não sobrescreve a escolha compartilhada');
+});
+
+test('a barra compartilhada preserva os botões dos outros plugins do Claude', async () => {
+  const shared = new ChatPonytail(), events = [];
+  const other = { type: 'Button', props: { label: 'Other' }, press: { plugin: 'other', handle: 19 } };
+  const claude = Object.assign(Object.create(agents.ClaudeAgent.prototype), {
+    ponytail: '/ponytail:', ponytailState: shared, emit: (event) => events.push(event),
+    nativeBand: { plugins: ['ponytail', 'other'], tree: { type: 'Box', children: [shared.band().tree, other] } },
+  });
+  claude.emitBand();
+  assert.deepEqual(events.at(-1).band.tree.children, [shared.band().tree, other]);
+});
+
 test('só a resposta explícita da CLI pede login', () => {
   assert.equal(agents.saysSignedOut('claude', '{"loggedIn": false}'), true);
   assert.equal(agents.saysSignedOut('codex', 'Not logged in'), true);
@@ -326,7 +445,7 @@ test('a escolha é guardada por agente, cabe no modelo e vai com a mensagem', as
   await f.receive({ command: 'attach' });
   await f.receive({ command: 'send', text: 'oi' });
   assert.equal(f.created.length, 1);
-  assert.deepEqual([f.last().busy, f.last().files, f.items()[0]], [true, [], { kind: 'user', text: 'oi', files: ['a.txt'], by: 'claude' }]);
+  assert.deepEqual([f.last().busy, f.last().files, { ...f.items()[0], uuid: undefined }], [true, [], { kind: 'user', text: 'oi', files: ['a.txt'], by: 'claude', uuid: undefined }]);
   assert.equal(f.state.saved.claude.model, 'small');
   await f.receive({ command: 'new' });
   await f.receive({ command: 'provider', key: 'codex' });
@@ -564,13 +683,13 @@ test('retomar mostra só o que foi dito na conversa, sem o contexto que os agent
     user([{ type: 'tool_result', tool_use_id: 't', content: 'a.txt' }]),
   ].map((line) => JSON.stringify(line)).join('\n'));
   // Sem processo: só a leitura do que está gravado.
-  const replay = async (Agent, fields, ...args) => { const events = []; await Object.assign(Object.create(Agent.prototype), { cwd: dir, streamed: new Set(), emit: (event) => events.push(event), ...fields }).replay(...args); return events.map((event) => [event.type, event.text ?? event.output ?? event.summary]); };
+  const replay = async (Agent, fields, ...args) => { const events = []; await Object.assign(Object.create(Agent.prototype), { tasks: { read() {} }, cwd: dir, ponytailState: new ChatPonytail(), streamed: new Set(), emit: (event) => events.push(event), ...fields }).replay(...args); return events.map((event) => [event.type, event.text ?? event.output ?? event.summary]); };
   assert.deepEqual(await replay(agents.ClaudeAgent, { spoke: '' }, 's'), [['user', 'oi <b>você</b>'], ['user', '/review 12'], ['message', 'olá'], ['tool', 'ls'], ['toolDone', 'a.txt']]);
   assert.deepEqual(await replay(agents.ClaudeAgent, {}, 'não-existe'), []);
   // O contexto passado de um agente ao outro também não aparece.
   const sent = [];
-  await agents.ClaudeAgent.prototype.send.call({ apply: async () => {}, write: (line) => sent.push(line) }, { text: 'oi', files: [], context: 'do Codex' }, { mode: 'manual' });
-  await agents.CodexAgent.prototype.send.call({ thread: 'T', noteLevel() {}, call: async (_method, params) => { sent.push(params); return {}; } }, { text: 'oi', files: [], context: 'do Claude' }, { mode: 'manual' });
+  await agents.ClaudeAgent.prototype.send.call({ ponytailState: new ChatPonytail(), apply: async () => {}, write: (line) => sent.push(line) }, { text: 'oi', files: [], context: 'do Codex' }, { mode: 'manual' });
+  await agents.CodexAgent.prototype.send.call({ thread: 'T', tasks: {}, ponytailState: new ChatPonytail(), call: async (_method, params) => { sent.push(params); return {}; } }, { text: 'oi', files: [], context: 'do Claude' }, { mode: 'manual' });
   assert.match(sent[0].message.content[0].text, /do Codex/);
   assert.match(sent[1].input[0].text, /do Claude/);
   fs.writeFileSync(path.join(sessionsDir(dir), 'h.jsonl'), JSON.stringify(sent[0]));
@@ -887,6 +1006,105 @@ test('o /clear esvazia a aba e as sessões dos dois agentes, mas não a fila', a
   assert.deepEqual([f.items()[0].text, f.state.tabs.tabs[0].sessions.claude], ['depois', 'nova']);
 });
 
+const temp = (t) => { const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'launcher-share-')); t.after(() => fs.rmSync(dir, { recursive: true, force: true })); return dir; };
+/** Uma conversa do Claude exportada para `file`. */
+async function exported(file, confirm = 'Exportar tudo') {
+  const f = controller();
+  await f.receive({ command: 'ready' });
+  await f.receive({ command: 'send', text: 'faça a tarefa' });
+  const emit = (event) => f.created[0].options.emit(event);
+  emit({ type: 'tool', id: 't', name: 'Bash', summary: 'npm test', detail: 'npm test' });
+  emit({ type: 'toolDone', id: 't', failed: false, output: 'SENHA=1' });
+  emit({ type: 'ask', id: 'q', name: 'Claude', detail: '', reason: '', canRemember: false, fields: [{ id: 'f', title: 'Cor?', options: [{ value: 'a', label: 'Azul' }] }] });
+  await f.receive({ command: 'answer', id: 'q', key: 'allow', text: '{"f":["a"]}' });
+  emit({ type: 'message', id: 'm', text: 'pronto </b>' });
+  f.state.file = file; f.state.confirm = confirm;
+  await f.receive({ command: 'export' });
+  assert.ok(!fs.existsSync(file), 'não exporta no meio de uma resposta');
+  emit({ type: 'done' });
+  await f.receive({ command: 'export' });
+  return f;
+}
+
+test('exportar e importar preserva a conversa; as saídas só vão se a pessoa quiser', async (t) => {
+  const dir = temp(t), file = path.join(dir, 'c.json'), brief = path.join(dir, 'b.json');
+  const f = await exported(file);
+  await exported(brief, 'Sem saídas das ferramentas');
+  assert.match(fs.readFileSync(file, 'utf8'), /SENHA=1/);
+  assert.doesNotMatch(fs.readFileSync(brief, 'utf8'), /SENHA=1/);
+  await exported(path.join(dir, 'não.json'), '').then(() => assert.ok(!fs.existsSync(path.join(dir, 'não.json')), 'cancelar não grava'));
+
+  const g = controller({ storage: dir });
+  g.state.file = file;
+  await g.receive({ command: 'ready' });
+  await g.receive({ command: 'import' });
+  const bare = (items) => items.map(({ id, imported, uuid, ...item }) => item);
+  assert.deepEqual([g.last().tabs.map((tab) => tab.title), g.created[0].calls.length], [['faça a tarefa'], 0], 'usa a aba vazia e não envia nada');
+  assert.ok(g.items().every((item) => item.imported));
+  const plain = (item) => ({ ...item, canRemember: undefined, link: undefined });
+  assert.deepEqual(bare(g.items()).map(plain), bare(f.items()).map(plain));
+  await g.receive({ command: 'import' });
+  assert.equal(g.last().tabs.length, 2, 'uma aba com conversa não é misturada');
+});
+
+test('o contexto importado chega uma vez a cada agente, também depois de recarregar, e a cópia some com a aba', async (t) => {
+  const dir = temp(t), file = path.join(dir, 'c.json'), copies = () => fs.readdirSync(path.join(dir, 'chat-imports')).length;
+  await exported(file);
+  const f = controller({ storage: dir }), sent = (g) => g.created.at(-1).calls.at(-1)[3];
+  f.state.file = file;
+  await f.receive({ command: 'ready' });
+  await f.receive({ command: 'import' });
+
+  // Recarregar antes da primeira mensagem não perde nada.
+  const g = controller({ storage: dir, tabs: f.state.tabs });
+  await g.receive({ command: 'ready' });
+  assert.equal(g.items().length, 4);
+  await g.receive({ command: 'send', text: 'continue' });
+  assert.match(sent(g), /imported from a file[\s\S]*"\/p"[\s\S]*chat-imports[\s\S]*User: faça a tarefa[\s\S]*npm test[\s\S]*Claude Code: pronto < \/b>/, 'do Claude para o Claude');
+  g.created[0].options.emit({ type: 'done' });
+  await g.receive({ command: 'send', text: 'mais' });
+  assert.equal(sent(g), undefined);
+  g.created[0].options.emit({ type: 'done' });
+
+  const h = controller({ storage: dir, tabs: g.state.tabs });
+  h.state.history = [{ type: 'user', text: 'continue' }];
+  await h.receive({ command: 'ready' });
+  assert.deepEqual(h.items().map((item) => [item.kind, !!item.imported]), [['user', true], ['tool', true], ['ask', true], ['assistant', true], ['user', false]]);
+  await h.receive({ command: 'send', text: 'de novo' });
+  assert.equal(sent(h), undefined, 'o Claude já tinha recebido');
+  h.created[0].options.emit({ type: 'done' });
+  await h.receive({ command: 'provider', key: 'codex' });
+  await h.receive({ command: 'send', text: 'revise' });
+  assert.match(sent(h), /faça a tarefa[\s\S]*User: continue[\s\S]*User: de novo/, 'o Codex ainda não');
+  h.created.at(-1).options.emit({ type: 'done' });
+  assert.equal(copies(), 1);
+  await h.receive({ command: 'closeTab', key: h.last().tab });
+  assert.equal(copies(), 0);
+  assert.ok(fs.existsSync(file), 'o arquivo da pessoa fica');
+});
+
+test('um arquivo de contexto inválido é recusado, e uma pergunta aberta entra encerrada', () => {
+  const { parseShare, writeShare, MAX_SHARE_BYTES } = require(path.join(OUT, 'chat-share.js'));
+  const file = (items, extra) => JSON.stringify({ format: 'launcher-chat', version: 1, title: 'x', folder: '/p', items, ...extra });
+  const user = { kind: 'user', by: 'claude', text: 'oi' };
+  for (const text of ['', 'null', '[]', '{', file([]), file([null]), file([{ ...user, by: 'outro' }]), file([{ ...user, kind: 'outro' }]), file([user], { version: 2 }), file([user], { format: 'x' })]) { assert.equal(parseShare(text), undefined, text); }
+  assert.deepEqual(parseShare(file([{ ...user, text: 1, files: [1, 'a'] }])).items, [{ kind: 'user', by: 'claude', imported: true, text: '', files: ['a'] }]);
+  const [ask, tool] = parseShare(file([{ kind: 'ask', by: 'codex', fields: [{ id: 'f', options: 'x' }], answers: {}, canRemember: true }, { kind: 'tool', by: 'codex', status: 'running' }])).items;
+  assert.deepEqual([ask.answer, ask.canRemember, ask.answers, tool.status], ['closed', false, { f: [] }, 'stopped']);
+  assert.equal(writeShare({ title: '', folder: '', items: [{ ...user, text: 'x'.repeat(MAX_SHARE_BYTES) }] }, true), undefined);
+});
+
+test('o transcript volta inteiro acima de 4 MB; além do limite, avisa que falta o começo', async (t) => {
+  const dir = temp(t), previous = process.env.CLAUDE_CONFIG_DIR;
+  process.env.CLAUDE_CONFIG_DIR = dir;
+  t.after(() => { if (previous === undefined) { delete process.env.CLAUDE_CONFIG_DIR; } else { process.env.CLAUDE_CONFIG_DIR = previous; } });
+  const { sessionsDir, readTranscript } = require(path.join(OUT, 'sessions.js'));
+  fs.mkdirSync(sessionsDir(dir), { recursive: true });
+  fs.writeFileSync(path.join(sessionsDir(dir), 's.jsonl'), Array.from({ length: 5 }, (_item, n) => JSON.stringify({ n, text: 'x'.repeat(1024 * 1024) })).join('\n'));
+  const whole = await readTranscript(dir, 's'), part = await readTranscript(dir, 's', 2 * 1024 * 1024);
+  assert.deepEqual([whole.lines.map((line) => line.n), whole.cut, part.lines.map((line) => line.n), part.cut], [[0, 1, 2, 3, 4], false, [4], true]);
+});
+
 test('uma aba cuja conversa foi apagada avisa, segue como nova e entrega o que estava na fila', async () => {
   const f = controller();
   await f.receive({ command: 'ready' });
@@ -900,4 +1118,355 @@ test('uma aba cuja conversa foi apagada avisa, segue como nova e entrega o que e
   assert.equal(g.created[1].calls[0][1], 'antiga');
   assert.equal(g.state.tabs.tabs[0].sessions.claude, 's1');
   for (const [text, gone] of [['no rollout found for thread id 0', true], ['not logged in', false], ['spawn ENOENT', false]]) { assert.equal(agents.saysGone(text), gone, text); }
+});
+
+// ---- Agentes e tarefas em segundo plano. As mensagens são as do Claude Code 2.1.357 e do Codex 0.180. ----
+
+const describe = (item) => item.name || item.type === 'commandExecution' ? { name: item.name ?? 'Bash', summary: item.input?.command ?? item.command, detail: item.input?.command ?? item.command } : undefined;
+const plainOf = (value) => JSON.parse(JSON.stringify(value));
+
+test('Claude: subagentes e comandos em segundo plano entram na lista, com ferramentas, uso e fim', async () => {
+  const tasks = new ChatTasks(), reader = new ClaudeTaskReader(tasks, describe), system = (subtype, extra) => reader.read({ type: 'system', subtype, ...extra });
+  const nested = (type, content) => reader.read({ type, parent_tool_use_id: 'call-a', agent_id: 'a', message: { model: type === 'assistant' ? 'haiku' : undefined, content } });
+  // A lista chega antes do aviso de começo, que é quem traz o pedido.
+  system('background_tasks_changed', { tasks: [{ task_id: 'a', task_type: 'local_agent', subagent_type: 'general-purpose', description: 'Lento', start_time: 1000 }] });
+  system('task_started', { task_id: 'a', tool_use_id: 'call-a', task_type: 'local_agent', subagent_type: 'general-purpose', description: 'Lento', is_backgrounded: true, prompt: 'faça' });
+  reader.read({ type: 'assistant', parent_tool_use_id: null, message: { content: [{ type: 'tool_use', id: 'call-b', name: 'Bash', input: { command: 'sleep 20' } }] } });
+  system('task_started', { task_id: 'b', tool_use_id: 'call-b', task_type: 'local_bash', description: 'Espera', is_backgrounded: true });
+  system('task_started', { task_id: 'c', tool_use_id: 'x', task_type: 'local_bash', description: 'Comum', is_backgrounded: false, parent_task_id: 'a' });
+  assert.deepEqual(tasks.running.map((task) => [task.id, task.kind, task.prompt, task.background]), [['a', 'agent', 'faça', true], ['b', 'shell', 'sleep 20', true]], 'um comando que o agente espera não é tarefa');
+  assert.equal(tasks.get('a').started, 1000);
+  nested('assistant', [{ type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'ls' } }, { type: 'tool_use', id: 't2', name: 'Bash', input: { command: 'rm' } }]);
+  nested('user', [{ type: 'tool_result', tool_use_id: 't1', content: 'saída', is_error: false }]);
+  system('task_progress', { task_id: 'a', description: 'Rodando ls', usage: { total_tokens: 22657 } });
+  assert.deepEqual([tasks.get('a').tokens, tasks.get('a').activity, tasks.get('a').model], [22657, 'Rodando ls', 'haiku']);
+  tasks.update('a', { stopping: true });
+  system('task_updated', { task_id: 'a', patch: { status: 'killed' } });
+  system('task_notification', { task_id: 'a', status: 'stopped', summary: 'Lento' });
+  assert.deepEqual(plainOf(tasks.get('a').tools).map((tool) => tool.status), ['done', 'stopped']);
+  assert.deepEqual([tasks.get('a').status, tasks.get('a').result, tasks.get('a').stopping], ['stopped', undefined, undefined]);
+  system('background_tasks_changed', { tasks: [{ task_id: 'b', task_type: 'local_bash', description: 'Espera' }] });
+  assert.deepEqual(tasks.running.map((task) => task.id), ['b'], 'a lista repetida não revive o que terminou');
+  assert.match(await tasks.transcript('a'), /# Lento[\s\S]*faça[\s\S]*### Bash[\s\S]*ls[\s\S]*saída/);
+  system('task_started', { task_id: 'a', tool_use_id: 'call-2', task_type: 'local_agent', description: 'Lento', is_backgrounded: true, prompt: 'mais' });
+  nested('assistant', [{ type: 'text', text: 'voltei' }]);
+  assert.deepEqual([tasks.get('a').status, tasks.get('a').ended, tasks.get('a').activity, tasks.get('a').toolCount], ['running', undefined, 'voltei', 2], 'o agente acordado volta com o que já fez');
+  tasks.stopAll();
+  assert.equal(tasks.running.length, 0);
+  tasks.clearFinished();
+  assert.equal(tasks.size, 0);
+});
+
+test('Claude: o subagente que o agente espera termina com a resposta da ferramenta', () => {
+  const tasks = new ChatTasks(), reader = new ClaudeTaskReader(tasks, describe);
+  reader.read({ type: 'system', subtype: 'task_started', task_id: 'a', tool_use_id: 'call', task_type: 'local_agent', description: 'Busca', is_backgrounded: false });
+  assert.equal(tasks.isRunning('a'), true);
+  reader.read({ type: 'user', parent_tool_use_id: null, message: { content: [{ type: 'tool_result', tool_use_id: 'call', content: [{ type: 'text', text: 'achei' }] }] } });
+  assert.deepEqual([tasks.get('a').status, tasks.get('a').result], ['done', 'achei']);
+});
+
+test('Codex: subagentes e comandos que passam do turno; cada um para sem mexer nos outros', async () => {
+  const tasks = new ChatTasks(), calls = [], reader = new CodexTaskReader(tasks, describe, async (method, params) => { calls.push([method, params]); return method.endsWith('/list') ? { data: [{ itemId: 'c3' }] } : {}; });
+  const read = (method, threadId, extra) => reader.read(method, { threadId, ...extra }, 'T');
+  const command = (id, extra) => ({ type: 'commandExecution', id, command: 'pwsh -Command x', commandActions: [{ command: 'dormir ' + id }], processId: 'p-' + id, ...extra });
+  read('turn/started', 'T', { turn: { id: 'main' } });
+  for (const id of ['A', 'B']) {
+    read('item/started', 'T', { item: { type: 'subAgentActivity', kind: 'started', agentThreadId: id, agentPath: '/root/agente_' + id, model: 'gpt' } });
+    read('turn/started', id, { turn: { id: 'turno-' + id } });
+  }
+  read('item/started', 'A', { item: command('c1') });
+  read('thread/tokenUsage/updated', 'A', { tokenUsage: { total: { totalTokens: 14201 } } });
+  read('item/started', 'T', { item: command('c2') });
+  read('item/completed', 'B', { item: { type: 'agentMessage', id: 'm', text: 'feito' } });
+  read('turn/completed', 'B', { turn: { status: 'completed', items: [{ type: 'agentMessage', text: 'feito' }] } });
+  assert.deepEqual([tasks.get('A').name, tasks.get('A').tokens, tasks.get('A').toolCount, tasks.get('B').status, tasks.get('B').result], ['agente_A', 14201, 1, 'done', 'feito']);
+  assert.equal(tasks.get('c2'), undefined, 'durante o turno o comando já aparece na conversa');
+  read('turn/completed', 'T', { turn: { status: 'completed' } });
+  assert.deepEqual([tasks.get('c2').kind, tasks.get('c2').name, tasks.isRunning('c2')], ['shell', 'dormir c2', true]);
+  tasks.update('A', { stopping: true });
+  await reader.stop('A');
+  read('turn/completed', 'A', { turn: { status: 'interrupted' } });
+  assert.deepEqual([tasks.get('A').status, tasks.get('A').tools[0].status, tasks.isRunning('c2'), tasks.get('c1')], ['stopped', 'stopped', true, undefined]);
+  assert.equal(tasks.get('A').tools[0].summary, 'dormir c1');
+  tasks.update('c2', { stopping: true });
+  await reader.stop('c2');
+  read('item/completed', 'T', { item: command('c2', { status: 'failed' }) });
+  assert.equal(tasks.get('c2').status, 'stopped', 'o comando encerrado pela pessoa não é uma falha');
+  assert.deepEqual(calls.filter(([method]) => !method.endsWith('/list')), [['turn/interrupt', { threadId: 'A', turnId: 'turno-A' }], ['thread/backgroundTerminals/clean', { threadId: 'A' }], ['thread/backgroundTerminals/terminate', { threadId: 'T', processId: 'p-c2' }]]);
+  await assert.rejects(reader.stop('B'), /não está mais em execução/);
+  read('item/started', 'T', { item: command('c3') });
+  read('item/started', 'T', { item: command('c4') });
+  read('turn/completed', 'T', { turn: { status: 'interrupted' } });
+  await new Promise(setImmediate);
+  assert.deepEqual([tasks.isRunning('c3'), tasks.get('c4')], [true, undefined], 'de um turno parado, só o que o Codex diz que continua');
+  // O Codex anterior anuncia de outro jeito, e com o pedido.
+  read('item/completed', 'T', { item: { type: 'collabAgentToolCall', tool: 'spawnAgent', receiverThreadIds: ['V'], prompt: 'olhe os testes' } });
+  assert.deepEqual([tasks.get('V').name, tasks.get('V').prompt], ['olhe os testes', 'olhe os testes']);
+});
+
+test('Claude: o uso do contexto vem por categoria, sem o que é carregado sob demanda', { skip }, async (t) => {
+  const usage = { model: 'big-1', totalTokens: 300, maxTokens: 1000, categories: [{ id: 'messages', name: 'Messages', tokens: 300 }, { id: 'mcp_tools_deferred', name: 'MCP', tokens: 50, isDeferred: true }, { name: 'Free space', tokens: 700 }],
+    memoryFiles: [{ path: path.join(os.homedir(), 'x', 'CLAUDE.md'), tokens: 9 }], mcpTools: [{ name: 'm', tokens: 5, isLoaded: false }], agents: [{ agentType: 'a', tokens: 1 }, { agentType: 'b', tokens: 2 }] };
+  const f = fake(t, CLAUDE.replace("else if (r.subtype === 'get_settings')", `else if (r.subtype === 'get_context_usage') ok(m, ${JSON.stringify(usage)});\n    else if (r.subtype === 'get_settings')`), agents.ClaudeAgent);
+  await f.agent.start();
+  assert.deepEqual(await f.agent.contextUsage(), { model: 'big-1', used: 300, max: 1000,
+    parts: [{ id: 'messages', name: 'Messages', tokens: 300 }, { id: 'free_space', name: 'Free space', tokens: 700 }],
+    sections: [{ id: 'memory', rows: [{ name: path.join('~', 'x', 'CLAUDE.md'), tokens: 9 }] }, { id: 'agents', rows: [{ name: 'b', tokens: 2 }, { name: 'a', tokens: 1 }] }] });
+});
+
+test('Codex: o contexto é o do último pedido, e /compact vira o pedido de compactação', { skip }, async (t) => {
+  const f = fake(t, CODEX.replace("if (m.method === 'turn/start') {", `if (m.method === 'thread/compact/start') {
+    out({ id: m.id, result: {} });
+    note('thread/tokenUsage/updated', { tokenUsage: { total: { totalTokens: 900 }, last: { totalTokens: 40 }, modelContextWindow: 200 } });
+    note('turn/completed', { turn: { status: 'completed' } });
+  }
+  if (m.method === 'turn/start') {`), agents.CodexAgent);
+  await f.agent.start();
+  assert.equal(await f.agent.contextUsage(), undefined);
+  await f.agent.send({ text: '/compact', files: [] }, { mode: 'manual' });
+  await f.until('done');
+  assert.deepEqual(await f.agent.contextUsage(), { used: 40, max: 200, parts: [], sections: [] });
+  assert.equal(f.sent().some((line) => line.method === 'turn/start'), false);
+});
+
+test('o uso do contexto chega à página ao fim do turno, e compactar espera a conversa e o turno', async () => {
+  const f = controller();
+  f.state.context = new Error('versão antiga');
+  await f.receive({ command: 'ready' });
+  await f.receive({ command: 'context' });
+  assert.deepEqual([f.last().context, f.last().canCompact], [null, false]);
+  await f.receive({ command: 'compact' });
+  assert.deepEqual(f.created[0].calls, [], 'não há o que compactar');
+  await f.receive({ command: 'send', text: 'oi' });
+  await f.receive({ command: 'compact' });
+  assert.equal(f.created[0].calls.length, 1, 'ocupado');
+  f.state.context = { used: 1, max: 2, parts: [], sections: [] };
+  f.created[0].options.emit({ type: 'done' });
+  await new Promise(setImmediate);
+  assert.deepEqual([f.last().context.used, f.last().canCompact], [1, true]);
+  await f.receive({ command: 'compact' });
+  assert.deepEqual([f.created[0].calls[1][1], f.last().busy], ['/compact', true]);
+  f.created[0].options.emit({ type: 'done' });
+  await f.receive({ command: 'provider', key: 'codex' });
+  assert.equal(f.last().canCompact, false, 'quem entra ainda não tem conversa própria');
+});
+
+test('só as últimas tarefas encerradas ficam na lista', () => {
+  const tasks = new ChatTasks();
+  tasks.add({ id: 'viva', kind: 'agent', name: 'viva' });
+  for (let index = 0; index < 40; index += 1) { tasks.add({ id: 't' + index, kind: 'agent', name: 'x' }); tasks.finish('t' + index, 'done'); }
+  assert.deepEqual([tasks.size, tasks.get('t9'), tasks.isRunning('viva'), tasks.summary()[0].id], [31, undefined, true, 'viva']);
+});
+
+test('o turno que o Claude começa sozinho ocupa a aba, e o pedido de um subagente passa do fim do turno', async () => {
+  const f = controller();
+  await f.receive({ command: 'ready' });
+  const agent = f.created[0], { emit, tasks } = agent.options;
+  tasks.add({ id: 'a', kind: 'agent', name: 'Lento', background: true });
+  await f.receive({ command: 'send', text: 'oi' });
+  emit({ type: 'ask', id: 'p1', name: 'Bash', detail: 'rm', reason: '', canRemember: false, task: 'a' });
+  emit({ type: 'ask', id: 'p2', name: 'Bash', detail: 'ls', reason: '', canRemember: false });
+  emit({ type: 'done' });
+  assert.deepEqual(f.items().filter((item) => item.kind === 'ask').map((item) => [item.from, item.answer]), [['Lento', undefined], [undefined, 'closed']]);
+  await f.receive({ command: 'answer', id: 'p1', key: 'allow' });
+  assert.deepEqual(plainOf(agent.calls.at(-1)), ['answer', 'p1', 'allow', {}]);
+  assert.equal(f.last().busy, false);
+  emit({ type: 'turn' });
+  assert.equal(f.last().busy, true);
+  emit({ type: 'done' });
+  assert.equal(f.last().busy, false);
+});
+
+test('a página recebe a lista das abas e os detalhes do que está aberto; parar vale uma vez', async () => {
+  const f = controller();
+  await f.receive({ command: 'ready' });
+  const agent = f.created[0], { tasks } = agent.options, shown = () => f.posted.filter((message) => message.type === 'tasks').at(-1);
+  tasks.add({ id: 'a', kind: 'agent', name: 'Lento/1', prompt: 'faça', background: true });
+  const first = f.last().tab;
+  await f.receive({ command: 'new' });
+  assert.deepEqual([shown().groups.map((group) => [group.tab, group.tasks.map((task) => task.id)]), shown().detail], [[[first, ['a']]], undefined], 'as tarefas das outras abas também aparecem');
+  await f.receive({ command: 'task', id: 'a', tab: first });
+  assert.deepEqual([shown().detail.prompt, shown().detail.tab], ['faça', first]);
+  await f.receive({ command: 'taskLog', id: 'a', tab: first });
+  assert.equal(f.state.shown.uri.path, '/Lento_1.md');
+  assert.match(f.state.shown.text, /faça/);
+  await f.receive({ command: 'stopTask', id: 'a', tab: first });
+  await f.receive({ command: 'stopTask', id: 'a', tab: first });
+  assert.deepEqual(plainOf(agent.calls), [['stopTask', 'a']]);
+  assert.equal(tasks.get('a').stopping, true);
+  tasks.update('a', { stopping: false });
+  f.state.failStop = 'recusado';
+  await f.receive({ command: 'stopTask', id: 'a', tab: first });
+  assert.equal(tasks.get('a').stopping, false, 'dá para tentar de novo');
+  await f.receive({ command: 'task' });
+  assert.equal(shown().detail, undefined);
+  assert.equal(validateMessage({ command: 'stopTask' }, 'chat'), undefined);
+});
+
+test('trocar de agente ou fechar a aba com algo em segundo plano pede confirmação', async () => {
+  const f = controller();
+  await f.receive({ command: 'ready' });
+  const { tasks } = f.created[0].options;
+  tasks.add({ id: 'a', kind: 'agent', name: 'Lento', background: true });
+  await f.receive({ command: 'provider', key: 'codex' });
+  assert.deepEqual([f.last().provider, f.state.warnings, tasks.isRunning('a')], ['claude', ['Trocar de agente?'], true]);
+  assert.match(f.state.detail, /Lento/);
+  await f.receive({ command: 'closeTab', key: f.last().tab });
+  assert.equal(f.created[0].disposed, undefined);
+  f.state.confirm = 'Trocar';
+  await f.receive({ command: 'provider', key: 'codex' });
+  assert.deepEqual([f.last().provider, f.created[0].disposed, tasks.get('a').status], ['codex', true, 'stopped']);
+  assert.equal(f.created[1].options.tasks, tasks, 'o que terminou continua na lista');
+  await f.receive({ command: 'provider', key: 'claude' });
+  assert.equal(f.state.warnings.length, 3, 'sem nada rodando, a troca segue direto');
+});
+
+test('Codex: sem o pedido, fica a mensagem que levou ao subagente; sem o encerramento avulso, é preciso reiniciar', async () => {
+  const tasks = new ChatTasks(), replies = [];
+  const reader = new CodexTaskReader(tasks, describe, async () => { const reply = replies.shift(); if (reply instanceof Error) { throw reply; } return reply; });
+  reader.asked = 'revise a auditoria';
+  reader.read('item/started', { threadId: 'T', item: { type: 'subAgentActivity', kind: 'started', agentThreadId: 'A', agentPath: '/root/a' } }, 'T');
+  assert.deepEqual([tasks.get('A').prompt, tasks.get('A').origin], [undefined, 'revise a auditoria']);
+  assert.match(await tasks.transcript('A'), /levou a este agente\n\nrevise a auditoria/);
+  for (const id of ['c1', 'c2']) { reader.read('item/started', { threadId: 'T', item: { type: 'commandExecution', id, command: 'x', processId: id } }, 'T'); }
+  reader.read('turn/completed', { threadId: 'T', turn: { status: 'completed' } }, 'T');
+  replies.push(new Error('unknown variant'), { terminated: false });
+  await assert.rejects(reader.stop('c1'), RestartNeeded);
+  assert.equal(tasks.isRunning('c1'), true);
+  await reader.stop('c2');
+  assert.equal(tasks.get('c2').status, 'stopped', 'o processo já tinha acabado');
+});
+
+test('reiniciar para encerrar um comando pede confirmação, espera o turno e retoma a mesma sessão', async () => {
+  const f = controller({ saved: { provider: 'codex' } });
+  await f.receive({ command: 'ready' });
+  const agent = f.created[0], { emit, tasks } = agent.options;
+  agent.stopTask = async () => { throw new RestartNeeded(); };
+  await f.receive({ command: 'send', text: 'oi' });
+  tasks.add({ id: 'c', kind: 'shell', name: 'dormir', background: true });
+  f.state.confirm = 'Reiniciar';
+  await f.receive({ command: 'stopTask', id: 'c' });
+  assert.match(f.items().at(-1).text, /Espere a resposta terminar/);
+  assert.equal(tasks.isRunning('c'), true);
+  emit({ type: 'done' });
+  f.state.confirm = undefined;
+  await f.receive({ command: 'stopTask', id: 'c' });
+  assert.deepEqual([tasks.isRunning('c'), agent.disposed], [true, undefined], 'sem a confirmação nada muda');
+  f.state.confirm = 'Reiniciar';
+  await f.receive({ command: 'stopTask', id: 'c' });
+  assert.match(f.state.detail, /dormir/);
+  assert.deepEqual([tasks.get('c').status, agent.disposed, f.created[1].options.resume], ['stopped', true, agent.sessionId]);
+});
+
+test('a lista de agentes volta ao recarregar, com o que rodava parado, e o arquivo some com a aba', async (t) => {
+  const storage = fs.mkdtempSync(path.join(os.tmpdir(), 'launcher-tasks-'));
+  t.after(() => fs.rmSync(storage, { recursive: true, force: true }));
+  const files = () => { try { return fs.readdirSync(path.join(storage, 'chat-tasks')); } catch { return []; } };
+  const f = controller({ storage });
+  await f.receive({ command: 'ready' });
+  await f.receive({ command: 'send', text: 'oi' });
+  const { emit, tasks } = f.created[0].options;
+  tasks.add({ id: 'a', kind: 'agent', name: 'Lento', prompt: 'faça', background: true });
+  tasks.tool('a', { id: 't', name: 'Bash', summary: 'ls', detail: 'ls' });
+  tasks.say('a', 'x'.repeat(90_000)); tasks.say('a', 'y'.repeat(20_000));
+  emit({ type: 'done' });
+  f.chat.saveTasks(); f.chat.saveTabs();
+  assert.equal(files().length, 1);
+  // A janela caiu sem avisar: o arquivo ainda diz que o agente rodava.
+  const crashed = JSON.parse(JSON.stringify(f.state.tabs));
+  fs.writeFileSync(path.join(storage, 'chat-tasks', 'perdido.json'), '{}');
+  const again = controller({ storage, tabs: crashed });
+  assert.deepEqual(files(), [crashed.tabs[0].tasks], 'o arquivo sem aba é apagado');
+  await again.receive({ command: 'ready' });
+  const back = again.chat.active.tasks;
+  assert.deepEqual([back.get('a').status, back.get('a').prompt, back.get('a').tools[0].status], ['stopped', 'faça', 'stopped']);
+  assert.ok(back.get('a').ended >= back.get('a').started);
+  const log = await back.transcript('a');
+  assert.ok(log.includes('yyy') && !log.includes('xxx'), 'do transcript longo fica o final');
+  fs.writeFileSync(path.join(storage, 'chat-tasks', crashed.tabs[0].tasks), 'ilegível');
+  assert.equal(controller({ storage, tabs: crashed }).chat.active.tasks.size, 0);
+  f.chat.dispose();
+  await again.receive({ command: 'closeTab', key: again.last().tab });
+  again.chat.dispose();
+  assert.deepEqual(files(), []);
+});
+
+test('voltar a uma mensagem corta a conversa em uma cópia, volta os arquivos e devolve o texto à caixa', async () => {
+  const calls = [], plan = { ready: [{ file: '/p/a.js' }], blocked: ['/p/b.js'], accepted: [], warning: '' };
+  const f = controller({ changes: { rewindPlan: async (...args) => { calls.push(['plan', ...args]); return plan; }, rewindFiles: async (value) => { calls.push(['files', value, f.created[0].disposed]); } } });
+  const users = () => f.items().filter((item) => item.kind === 'user'), done = (index) => f.created[index].options.emit({ type: 'done' });
+  await f.receive({ command: 'ready' });
+  await f.receive({ command: 'send', text: 'um' }); f.created[0].options.emit({ type: 'message', id: 'a', text: 'certo' }); done(0);
+  await f.receive({ command: 'send', text: 'dois' });
+  const [first, second] = users().map((item) => item.uuid);
+  assert.ok(first && second && first !== second);
+  f.state.point = { at: 'linha', time: 5, tools: ['t'] };
+  await f.receive({ command: 'rewind', id: second });
+  assert.deepEqual([calls.length, users().length], [0, 2], 'espera a resposta terminar');
+  done(0);
+  await f.receive({ command: 'rewind', id: second });
+  assert.deepEqual([users().length, f.created.length], [2, 1], 'cancelar não muda nada');
+  assert.deepEqual([...f.state.asked], ['/p', 's0', second]);
+  assert.deepEqual([...f.state.actions], ['Conversa e arquivos', 'Só a conversa']);
+  assert.match(f.state.detail, /a\.js[\s\S]*b\.js[\s\S]*comandos/);
+  f.state.confirm = 'Conversa e arquivos';
+  await f.receive({ command: 'rewind', id: second });
+  assert.deepEqual(calls.at(-1), ['files', plan, true], 'o agente para antes de os arquivos voltarem');
+  assert.deepEqual(f.items().map((item) => item.text), ['um', 'certo']);
+  assert.deepEqual([f.created[1].options.resume, f.created[1].options.at], ['s0', 'linha']);
+  const edit = f.posted.filter((message) => message.type === 'edit').at(-1);
+  assert.deepEqual([edit.text, edit.files], ['dois', []]);
+
+  // Recarregar antes de enviar mantém o corte; o histórico ainda abre a conversa original.
+  const reloaded = controller({ tabs: f.state.tabs });
+  await reloaded.receive({ command: 'ready' });
+  assert.deepEqual([reloaded.created[0].options.resume, reloaded.created[0].options.at], ['s0', 'linha']);
+  f.state.sessions = [{ id: 's0', title: 'Original', updated: 1 }]; f.state.pick = (options) => options[0];
+  const tab = f.last().tab;
+  await f.receive({ command: 'history' });
+  assert.deepEqual([f.last().tabs.length, f.created.at(-1).options.resume, f.created.at(-1).options.at], [2, 's0', undefined]);
+  await f.receive({ command: 'selectTab', key: tab });
+
+  // A próxima mensagem cria a cópia, com outro id: o corte não vale mais.
+  await f.receive({ command: 'send', text: 'outro' }); f.created[1].sessionId = 'copia'; done(1);
+  assert.deepEqual([f.state.tabs.tabs[0].sessions.claude, f.state.tabs.tabs[0].rewound], ['copia', undefined]);
+  // Antes da primeira mensagem não há o que retomar.
+  f.state.point = { time: 1, tools: [] }; f.state.confirm = 'Só a conversa';
+  const files = calls.filter(([name]) => name === 'files').length;
+  await f.receive({ command: 'rewind', id: first });
+  assert.deepEqual([f.items().length, f.created.at(-1).options.resume, calls.filter(([name]) => name === 'files').length], [0, undefined, files]);
+});
+
+test('voltar no tempo é recusado quando o Codex lembraria do que saiu ou a mensagem não está no registro', async () => {
+  const f = controller();
+  await f.receive({ command: 'ready' });
+  await f.receive({ command: 'send', text: 'um' }); f.created[0].options.emit({ type: 'done' });
+  const { uuid } = f.items()[0];
+  await f.receive({ command: 'rewind', id: uuid });
+  assert.match(f.state.warnings.at(-1), /não está no registro/);
+  await f.receive({ command: 'provider', key: 'codex' });
+  await f.receive({ command: 'send', text: 'dois' }); f.created[1].options.emit({ type: 'done' });
+  assert.equal(f.items()[1].uuid, undefined, 'a mensagem ao Codex não oferece o botão');
+  await f.receive({ command: 'provider', key: 'claude' });
+  await f.receive({ command: 'rewind', id: uuid });
+  assert.match(f.state.warnings.at(-1), /Só o Claude Code/);
+  assert.equal(f.items().length, 2);
+});
+
+test('o ponto de volta é a última fala antes da mensagem; atrás de um resumo ou de um começo cortado não há volta', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'launcher-chat-')), previous = process.env.CLAUDE_CONFIG_DIR;
+  process.env.CLAUDE_CONFIG_DIR = dir;
+  t.after(() => { if (previous === undefined) { delete process.env.CLAUDE_CONFIG_DIR; } else { process.env.CLAUDE_CONFIG_DIR = previous; } fs.rmSync(dir, { recursive: true, force: true }); });
+  const { sessionsDir } = require(path.join(OUT, 'sessions.js'));
+  fs.mkdirSync(sessionsDir(dir), { recursive: true });
+  const line = (type, uuid, parentUuid, extra) => ({ type, uuid, parentUuid, timestamp: '2026-12-23T12:00:00.000Z', message: { content: [] }, ...extra });
+  const point = (lines, uuid) => { fs.writeFileSync(path.join(sessionsDir(dir), 's.jsonl'), lines.map((item) => JSON.stringify(item)).join('\n')); return agents.rewindPoint(dir, 's', uuid); };
+  const lines = [line('attachment', 'h', null), line('user', 'u1', 'h'), line('assistant', 'a1', 'u1'), line('attachment', 'x', 'a1'), line('user', 'u2', 'x'),
+    line('assistant', 'a2', 'u2', { message: { content: [{ type: 'tool_use', id: 't', name: 'Edit', input: {} }] } })];
+  const time = Date.parse('2026-12-23T12:00:00.000Z');
+  assert.deepEqual(await point(lines, 'u2'), { at: 'a1', time, tools: ['t'] });
+  assert.deepEqual(await point(lines, 'u1'), { time, tools: ['t'] });
+  assert.equal(await point(lines, 'nenhuma'), undefined);
+  assert.equal(await point(lines.slice(3), 'u2'), undefined, 'recomeçar do zero perderia o que não foi lido');
+  assert.equal(await point([...lines, { type: 'system', subtype: 'compact_boundary', uuid: 'c', parentUuid: null }], 'u2'), undefined);
 });
