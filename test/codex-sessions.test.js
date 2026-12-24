@@ -127,3 +127,13 @@ test('a missing Codex folder is an empty, complete listing', async t => {
   assert.deepEqual(result.sessions, []);
   assert.equal(result.partial, false);
 });
+
+test('matches a conversation whose folder was opened through a symbolic link', async t => {
+  const f = fixture(t), real = path.join(f.home, 'real'), link = path.join(f.home, 'link');
+  fs.mkdirSync(real); fs.symlinkSync(real, link, 'junction');
+  f.write('01', 1, { cwd: real, prompt: 'by real path' });
+  f.write('02', 2, { cwd: link, prompt: 'by link' });
+  for (const folder of [real, link]) {
+    assert.deepEqual((await listCodexSessionsAsync(f.home, [folder], 15)).sessions.map(s => s.title), ['by link', 'by real path']);
+  }
+});

@@ -49,11 +49,16 @@ async function itemsIn(directory: string, depth: number): Promise<string[]> {
 
 const isUnused = (newest: number, now: number): boolean => now - newest > UNUSED_DAYS * 24 * 60 * 60 * 1000;
 
-/** Sessões abertas agora (`sessions/<pid>.json`) ou com mensagens recentes: os temporários delas ficam, mesmo antigos. */
-async function sessionsInUse(config: string, now: number): Promise<Set<string>> {
-	const open = await Promise.all((await itemsIn(path.join(config, 'sessions'), 1)).filter((file) => file.endsWith('.json')).map(async (file) => {
+/** Sessões abertas agora (`sessions/<pid>.json`). */
+async function openSessions(config: string): Promise<string[]> {
+	return Promise.all((await itemsIn(path.join(config, 'sessions'), 1)).filter((file) => file.endsWith('.json')).map(async (file) => {
 		try { return String((JSON.parse(await fs.readFile(file, 'utf8')) as { sessionId?: unknown }).sessionId); } catch { return ''; }
 	}));
+}
+
+/** Sessões abertas agora ou com mensagens recentes: os temporários delas ficam, mesmo antigos. */
+async function sessionsInUse(config: string, now: number): Promise<Set<string>> {
+	const open = await openSessions(config);
 	const recent = await Promise.all((await itemsIn(path.join(config, 'projects'), 2)).map(async (file) => {
 		try { return isUnused((await fs.stat(file)).mtimeMs, now) ? '' : path.basename(file, '.jsonl'); } catch { return path.basename(file, '.jsonl'); }
 	}));
@@ -62,7 +67,17 @@ async function sessionsInUse(config: string, now: number): Promise<Set<string>> 
 
 /** Conferido de novo na hora de apagar: uma sessão pode ter voltado a usar a pasta. */
 export async function stillUnused(target: string, now = Date.now(), config = claudeConfigDir()): Promise<boolean> {
-	return !(await sessionsInUse(config, now)).has(path.basename(target)) && isUnused((await measure(target)).newest, now);
+	const name = path.basename(target);
+	if ((await openSessions(config)).includes(name)) { return false; }
+	// Só os arquivos desta sessão: reler todas as conversas a cada item apagado é lento.
+	for (const project of await itemsIn(path.join(config, 'projects'), 1)) {
+		for (const file of [name, `${name}.jsonl`]) {
+			try { if (!isUnused((await fs.stat(path.join(project, file))).mtimeMs, now)) { return false; } } catch (error) {
+				if (!['ENOENT', 'ENOTDIR'].includes((error as { code?: string }).code ?? '')) { return false; }
+			}
+		}
+	}
+	return isUnused((await measure(target)).newest, now);
 }
 
 /** Disco da pasta de configuração. shortcut: temporários em outro disco entram nesta conta; medir por disco se isso virar caso real. */

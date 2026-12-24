@@ -89,6 +89,7 @@
   "config.orchestrator.autoResume": "Quando uma tarefa da aba Orquestrador para por cota e a mensagem de limite disse quando a cota volta, retoma a tarefa sozinha nessa hora (com o VS Code aberto).",
   "command.newCodex": "Nova conversa no Codex",
   "command.codexStore": "Ver Codex na loja",
+  "config.chat.autoTransfer": "Quando o agente do Chat do Launcher atingir a cota, enviar automaticamente o pedido, os anexos e o contexto da conversa ao outro provedor (Anthropic ou OpenAI).",
   "config.defaultChat": "Chat dos atalhos e da barra de status. Em auto, usa o Claude Code se instalado ou o Codex se só ele estiver instalado.",
   "config.defaultChat.auto": "Usar o Claude Code quando disponível ou o Codex se só ele estiver instalado.",
   "config.defaultChat.claude": "Sempre abrir o Claude Code.",

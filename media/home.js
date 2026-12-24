@@ -252,14 +252,18 @@
 		if (!active || !active.dataset || !active.dataset.focusKey) {
 			return null;
 		}
-		return { key: active.dataset.focusKey, start: active.selectionStart, end: active.selectionEnd };
+		const block = /** @type {HTMLElement | null | undefined} */ (active.closest('.oq-job, .oq-composer')?.querySelector('[data-focus-key]'));
+		return { key: active.dataset.focusKey, start: active.selectionStart, end: active.selectionEnd, block: block?.dataset.focusKey };
 	}
 
 	function restoreFocus(focus) {
 		if (!focus) {
 			return;
 		}
-		const target = /** @type {HTMLInputElement[]} */ ([...root.querySelectorAll('[data-focus-key]')]).find((node) => node.dataset.focusKey === focus.key);
+		const nodes = /** @type {HTMLInputElement[]} */ ([...root.querySelectorAll('[data-focus-key]')]);
+		const find = (key) => nodes.find((node) => node.dataset.focusKey === key && !node.disabled);
+		// Um botão do orquestrador desliga ou some quando a CLI começa: o foco fica no mesmo card, não no topo da página.
+		const target = find(focus.key) || find(focus.block);
 		if (!target) {
 			return;
 		}
@@ -281,6 +285,7 @@
 			item.setAttribute('aria-selected', String(active));
 			item.title = label;
 			item.setAttribute('aria-label', label);
+			item.dataset.focusKey = 'tabbar:' + target;
 			item.append(icon(name));
 			if (active) { item.append(el('span', null, label)); }
 			item.addEventListener('click', () => setTab(target));

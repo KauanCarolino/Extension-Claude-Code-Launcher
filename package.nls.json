@@ -89,6 +89,7 @@
   "config.orchestrator.autoResume": "When a job of the Orchestrator tab is paused by quota and the limit message said when the quota comes back, resume the job on its own at that time (while VS Code is open).",
   "command.newCodex": "New Codex Conversation",
   "command.codexStore": "View Codex in the Marketplace",
+  "config.chat.autoTransfer": "When the Launcher Chat agent hits its usage limit, automatically send the request, attachments and conversation context to the other provider (Anthropic or OpenAI).",
   "config.defaultChat": "Chat for shortcuts and the status bar. Auto uses Claude Code if installed, or Codex when only Codex is installed.",
   "config.defaultChat.auto": "Use Claude Code when available, or Codex if only Codex is installed.",
   "config.defaultChat.claude": "Always open Claude Code.",

@@ -121,6 +121,15 @@ test('Claude: modelos, texto em pedaços, permissão só da sessão e comando lo
   await assert.rejects(f.agent.send({ text: 'x', files: [] }, { model: 'big', effort: 'low', mode: 'auto' }), /auto indisponível/);
 });
 
+test('uma linha de vários MB, que chega em muitos pedaços, é remontada inteira e não prende a linha seguinte', { skip }, async (t) => {
+  const f = fake(t, CLAUDE.replace("result: 'uso: 10%', uuid: 'u' }); return;", "result: 'é'.repeat(3e6) + 'fim', uuid: 'u' }); out({ type: 'result', subtype: 'success', is_error: false, result: 'depois', uuid: 'v' }); return;"), agents.ClaudeAgent);
+  await f.agent.start();
+  await f.agent.send({ text: '/context', files: [] }, { model: 'big', effort: 'low', mode: 'plan' });
+  await f.until('done');
+  assert.equal(f.events[0].text.length, 3e6 + 3);
+  assert.match(f.events[0].text, /^é+fim$/);
+});
+
 test('Claude: a barra dos plugins é redesenhada, e o clique usa o modo da página e começa um turno', { skip }, async (t) => {
   const source = CLAUDE.replace("else if (r.subtype.startsWith('ui_'))", `else if (r.subtype === 'ui_attach') ok(m, { surfaces: ['vscode'] });
     else if (r.subtype === 'ui_render') ok(m, { tree: { type: 'Box' }, drawn_by: ['ponytail'] });
@@ -226,7 +235,7 @@ function controller({ saved = {}, folder = '/p', bin = '/bin/x', failStart = fal
   class Fake {
     constructor(options) { this.options = options; this.sessionId = options.resume; this.calls = []; created.push(this); }
     async start() { if (state.gone && this.options.resume) { throw new Error(state.gone); } if (state.failStart) { throw new Error('sem login'); } if (this.options.resume) { state.history?.forEach((event) => this.options.emit(event)); } return { models: MODELS, commands: [], choice: { model: 'big', effort: 'low', mode: 'manual' } }; }
-    async send(message, choice) { this.calls.push(['send', message.text, choice, message.context]); this.sessionId ??= this.options.resume ?? 's' + created.indexOf(this); }
+    async send(message, choice) { this.message = message; this.calls.push(['send', message.text, choice, message.context]); this.sessionId ??= this.options.resume ?? 's' + created.indexOf(this); }
     answer(...args) { this.calls.push(['answer', ...args]); }
     interrupt() { this.calls.push(['interrupt']); }
     async contextUsage() { if (state.context instanceof Error) { throw state.context; } return state.context; }
@@ -242,7 +251,7 @@ function controller({ saved = {}, folder = '/p', bin = '/bin/x', failStart = fal
     RelativePattern: class { constructor(uri) { this.uri = uri; } },
     languages: { getDiagnostics: () => state.diagnostics ?? [] }, DiagnosticSeverity: { Warning: 1 },
     window: { showTextDocument: async (document) => { state.shown = document; }, get activeTextEditor() { return state.editor; }, showInputBox: async () => state.title, registerWebviewViewProvider: disposable, visibleTextEditors: [], onDidChangeActiveTextEditor: disposable, showOpenDialog: async () => [{ scheme: 'file', fsPath: state.file ?? '/p/a.txt' }], showSaveDialog: async () => state.file && { scheme: 'file', fsPath: state.file }, showInformationMessage: async () => undefined, showWarningMessage: async (text, options, ...actions) => { state.warnings.push(text); state.detail = options?.detail; state.actions = actions; return state.confirm; }, showQuickPick: async (options) => state.pick(await options) },
-    workspace: { registerTextDocumentContentProvider: (_scheme, provider) => { state.logs = provider; return disposable(); }, openTextDocument: async (uri) => ({ uri, text: await state.logs.provideTextDocumentContent(uri) }), findFiles: async () => [{ fsPath: '/p/a.js' }], getWorkspaceFolder: (uri) => state.folders.find((folder) => uri.fsPath.startsWith(folder.uri.fsPath + '/')), get workspaceFolders() { return state.folders; }, onDidChangeWorkspaceFolders: (fn) => { state.changed = fn; return disposable(); } },
+    workspace: { getConfiguration: () => ({ get: () => state.autoTransfer ?? true }), registerTextDocumentContentProvider: (_scheme, provider) => { state.logs = provider; return disposable(); }, openTextDocument: async (uri) => ({ uri, text: await state.logs.provideTextDocumentContent(uri) }), findFiles: async () => [{ fsPath: '/p/a.js' }], getWorkspaceFolder: (uri) => state.folders.find((folder) => uri.fsPath.startsWith(folder.uri.fsPath + '/')), get workspaceFolders() { return state.folders; }, onDidChangeWorkspaceFolders: (fn) => { state.changed = fn; return disposable(); } },
     extensions: { getExtension: () => undefined, onDidChange: disposable }, commands: { getCommands: async () => editorCommands, executeCommand: async (...args) => { contexts.push(args); } },
   };
   const stubs = { vscode, './chat-agents': { ...agents, ClaudeAgent: Fake, CodexAgent: Fake, findCodex: async () => bin, rewindPoint: async (...args) => { state.asked = args; return state.point; } }, './plugins': { findClaude: async () => bin },
@@ -396,7 +405,11 @@ test('os dois adaptadores desenham o mesmo Ponytail e enviam seu nível ao model
   await claude.send({ text: '/ponytail:ponytail-review', context: 'work by Codex', files: [] }, { mode: 'manual' });
   await codex.send({ text: '$ponytail:ponytail-review', context: 'work by Claude', files: [] }, { mode: 'manual' });
   assert.match(JSON.stringify(sent[0]), /ACTIVE, level: ultra/);
-  assert.match(sent[0].message.content.at(-1).text, /Skill tool to run ponytail:ponytail-review/);
+  assert.equal(sent[0].message.content.at(-1).text, 'Use the Skill tool to run ponytail:ponytail-review for the conversation shared above.');
+  await claude.send({ text: '/ponytail:ponytail-review src/a b.ts', context: 'work by Codex', files: [] }, { mode: 'manual' });
+  assert.equal(sent[2].message.content.at(-1).text, 'Use the Skill tool to run ponytail:ponytail-review with the arguments "src/a b.ts" for the conversation shared above.');
+  await claude.send({ text: '/ponytail:ponytail-audit', files: [], openFile: '/p/a.ts' }, { mode: 'manual' });
+  assert.deepEqual(sent[3].message.content, [{ type: 'text', text: '/ponytail:ponytail-audit' }], 'without a shared conversation it goes as the command itself');
   assert.match(JSON.stringify(sent[0]), /work by Codex/);
   assert.match(sent[1].input[0].text, /ACTIVE, level: ultra/);
   assert.match(sent[1].input[0].text, /work by Claude/);
@@ -1078,6 +1091,11 @@ test('o contexto importado chega uma vez a cada agente, também depois de recarr
   assert.match(sent(h), /faça a tarefa[\s\S]*User: continue[\s\S]*User: de novo/, 'o Codex ainda não');
   h.created.at(-1).options.emit({ type: 'done' });
   assert.equal(copies(), 1);
+  // A aba de uma janela que caiu, ou de uma pasta que saiu do workspace, não deixa a cópia para trás.
+  fs.writeFileSync(path.join(dir, 'chat-imports', 'perdida.json'), '{}');
+  controller({ storage: dir, tabs: h.state.tabs }).chat.dispose();
+  assert.equal(copies(), 1);
+  assert.ok(!fs.existsSync(path.join(dir, 'chat-imports', 'perdida.json')));
   await h.receive({ command: 'closeTab', key: h.last().tab });
   assert.equal(copies(), 0);
   assert.ok(fs.existsSync(file), 'o arquivo da pessoa fica');
@@ -1469,4 +1487,147 @@ test('o ponto de volta é a última fala antes da mensagem; atrás de um resumo 
   assert.equal(await point(lines, 'nenhuma'), undefined);
   assert.equal(await point(lines.slice(3), 'u2'), undefined, 'recomeçar do zero perderia o que não foi lido');
   assert.equal(await point([...lines, { type: 'system', subtype: 'compact_boundary', uuid: 'c', parentUuid: null }], 'u2'), undefined);
+});
+
+test('a aba vazia à vista volta depois de recarregar, para o rascunho dela não se perder', async () => {
+  const f = controller();
+  await f.receive({ command: 'ready' });
+  await f.receive({ command: 'new' });
+  const id = f.last().tab;
+  assert.deepEqual([f.state.tabs.active, f.state.tabs.tabs.map((tab) => tab.id)], [id, [id]]);
+  const g = controller({ tabs: f.state.tabs });
+  await g.receive({ command: 'ready' });
+  assert.equal(g.last().tab, id);
+});
+
+test('voltar a uma mensagem devolve o texto à aba dela, mesmo com outra à vista', async () => {
+  const f = controller();
+  await f.receive({ command: 'ready' });
+  const tab = f.last().tab;
+  await f.receive({ command: 'send', text: 'um' }); f.created[0].options.emit({ type: 'done' });
+  f.state.point = { at: 'linha', time: 5, tools: [] };
+  let answer;
+  f.state.confirm = new Promise((resolve) => { answer = resolve; });
+  const rewinding = f.receive({ command: 'rewind', id: f.items()[0].uuid });
+  await new Promise(setImmediate);
+  await f.receive({ command: 'new' });
+  answer('Só a conversa');
+  await rewinding;
+  const edit = f.posted.filter((message) => message.type === 'edit').at(-1);
+  assert.deepEqual([edit?.tab, edit?.text], [tab, 'um']);
+  assert.notEqual(f.last().tab, tab, 'a pessoa continua onde está');
+});
+
+const claudeLimit = "You've hit your 5-hour limit · resets 8:50pm (America/Fortaleza)";
+const codexLimit = "You’ve hit your usage limit. Try again in 2 hours.";
+
+test('Claude sinaliza a cota mesmo quando o limite já apareceu no texto ou o resultado indica sucesso', { skip }, async (t) => {
+  for (const is_error of [true, false]) {
+    const source = CLAUDE.replace("if (m.message.content.at(-1).text === 'cair')", `
+      out({ type: 'assistant', message: { id: 'limit', content: [{ type: 'text', text: ${JSON.stringify(claudeLimit)} }] } });
+      out({ type: 'result', is_error: ${is_error}, result: ${JSON.stringify(claudeLimit)} }); return;
+      $&`);
+    const f = fake(t, source, agents.ClaudeAgent);
+    await f.agent.send({ text: 'continue', files: [] }, (await f.agent.start()).choice);
+    assert.equal((await f.until('done')).quota, claudeLimit);
+  }
+});
+
+test('Codex distingue usageLimitExceeded de falha genérica mesmo com texto localizado', { skip }, async (t) => {
+  const f = fake(t, CODEX.replace("message: 'sem cota'", "message: 'sem cota', codexErrorInfo: 'usageLimitExceeded'"), agents.CodexAgent);
+  await f.agent.send({ text: 'oi', files: [] }, (await f.agent.start()).choice);
+  f.agent.answer((await f.until('ask')).id, 'deny');
+  assert.equal((await f.until('done')).quota, 'sem cota');
+});
+
+test('cota transfere nos dois sentidos, com progresso, permissão de plano, anexos e fila na ordem', async () => {
+  for (const provider of ['claude', 'codex']) {
+    const f = controller({ saved: { provider } });
+    await f.receive({ command: 'ready' });
+    await f.receive({ command: 'mode', key: 'plan' });
+    await f.receive({ command: 'attach' });
+    await f.receive({ command: 'send', text: 'corrija' });
+    await f.receive({ command: 'send', text: 'depois' });
+    const first = f.created[0];
+    first.options.emit({ type: 'message', id: 'p', text: 'Já corrigi a tela.' });
+    first.options.emit({ type: 'done', quota: provider === 'claude' ? claudeLimit : codexLimit });
+    await new Promise(setImmediate);
+    assert.equal(f.last().provider, provider === 'claude' ? 'codex' : 'claude');
+    assert.equal(first.disposed, true);
+    const next = f.created[1];
+    assert.equal(next.calls[0][1], 'corrija');
+    assert.equal(next.calls[0][2].mode, 'plan');
+    assert.match(next.calls[0][3], /Já corrigi a tela/);
+    assert.deepEqual(Array.from(next.message.files), ['/p/a.txt']);
+    assert.equal(f.items().filter(item => item.kind === 'user').length, 1);
+    next.options.emit({ type: 'done' });
+    await new Promise(setImmediate);
+    assert.equal(next.calls[1][1], 'depois');
+    f.chat.dispose();
+  }
+});
+
+test('duas cotas sem previsão pausam o pedido sem ficar alternando', async () => {
+  const f = controller();
+  await f.receive({ command: 'ready' });
+  await f.receive({ command: 'send', text: 'continue' });
+  f.created[0].options.emit({ type: 'done', quota: "You've hit your weekly limit" });
+  await new Promise(setImmediate);
+  f.created[1].options.emit({ type: 'done', quota: 'Your workspace is out of credits.' });
+  await new Promise(setImmediate);
+  assert.equal(f.created.length, 2);
+  assert.equal(f.last().busy, false);
+  assert.equal(f.last().queue[0].paused, true);
+  f.chat.dispose();
+});
+
+test('duas cotas com horário retomam na primeira renovação e Parar cancela a espera', async () => {
+  for (const cancel of [false, true]) {
+    const f = controller();
+    await f.receive({ command: 'ready' });
+    await f.receive({ command: 'send', text: 'continue' });
+    f.created[0].options.emit({ type: 'done', quota: "You've hit your weekly limit · resets in 1 second" });
+    await new Promise(setImmediate);
+    f.created[1].options.emit({ type: 'done', quota: codexLimit });
+    assert.equal(f.last().busy, true);
+    if (cancel) await f.receive({ command: 'stop' });
+    await new Promise(resolve => setTimeout(resolve, 1100));
+    assert.equal(f.created.length, cancel ? 2 : 3);
+    if (!cancel) {
+      assert.equal(f.last().provider, 'claude');
+      assert.equal(f.created[2].calls[0][1], 'continue');
+    } else assert.equal(f.last().queue[0].paused, true);
+    f.chat.dispose();
+  }
+});
+
+test('sem troca em caso de parada, comando local, opção desligada, falta de login ou citação', async () => {
+  for (const reason of ['stop', 'command', 'disabled', 'login', 'quote']) {
+    const f = controller();
+    await f.receive({ command: 'ready' });
+    if (reason === 'disabled') f.state.autoTransfer = false;
+    if (reason === 'login') f.logins.signedOut = ['codex'];
+    await f.receive({ command: 'send', text: reason === 'command' ? '/context' : 'continue' });
+    if (reason === 'stop') await f.receive({ command: 'stop' });
+    f.created[0].options.emit({ type: 'done', error: reason === 'quote' ? 'O teste citou ' + claudeLimit : claudeLimit });
+    await new Promise(setImmediate);
+    assert.equal(f.created.length, 1);
+    assert.equal(f.last().busy, false);
+    f.chat.dispose();
+  }
+});
+
+test('a troca por cota espera os subagentes e preserva o pedido da barra de revisão', async () => {
+  const f = controller();
+  await f.receive({ command: 'ready' });
+  const { tasks, emit } = f.created[0].options;
+  emit({ type: 'user', text: '/ponytail:ponytail-review' });
+  tasks.add({ id: 'a', kind: 'agent', name: 'Lento', background: true });
+  emit({ type: 'done', quota: claudeLimit });
+  assert.equal(tasks.isRunning('a'), true);
+  assert.equal(f.created.length, 1);
+  tasks.finish('a', 'done');
+  await new Promise(setImmediate);
+  assert.equal(f.created[1].calls[0][1], '$ponytail:ponytail-review');
+  f.chat.dispose();
 });

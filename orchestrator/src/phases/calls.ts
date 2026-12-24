@@ -32,7 +32,8 @@ export async function callProvider(ctx: Context, job: Job, provider: Provider, p
 /**
  * Cota só numa chamada que falhou ou que não entregou nada (`usable` falso: plano ilegível, nenhum arquivo
  * mudado). Uma resposta útil que cita o texto de um limite (um pedido sobre essas mensagens, por exemplo) não
- * pode ser descartada nem tirar o modelo do caminho; um limite devolvido com código 0 continua sendo cota.
+ * pode ser descartada nem tirar o modelo do caminho; um limite devolvido com código 0 continua sendo cota
+ * (`isQuotaError` diz se a resposta é a mensagem ou só a cita).
  */
 export function hitQuota(provider: Provider, result: RunResult, usable: boolean): boolean {
 	return (!!result.error || result.exitCode !== 0 || !usable) && provider.isQuotaError(result);

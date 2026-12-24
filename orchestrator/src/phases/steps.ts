@@ -7,6 +7,7 @@ import { transition } from '../job';
 import { isAllowed, isDenied } from '../project';
 import { checkRepair, concernLines } from '../repair-check';
 import { choosePath, pickProvider, stepExtraTurns, stepTurns } from '../router';
+import { clipAtWord } from '../text';
 import type { FlaggedRepair, Job, ProviderId, ReasonCode, RoutePath, RunResult, Step } from '../types';
 import { runCommand } from '../verify';
 import { blockForQuota, callProvider, discardUsage, hitQuota, summaryOf } from './calls';
@@ -60,7 +61,8 @@ export async function shortCheck(ctx: Context): Promise<string | undefined> {
 	if (!ctx.project.check) return undefined;
 	const r = await runCommand(ctx.project.check, ctx.cwd, ctx.project.testTimeoutSec * 1000);
 	if (r.exitCode === 0 && !r.timedOut) return undefined;
-	const tail = r.output.trim().split(/\r?\n/).slice(-5).join(' | ');
+	// Vai para o motivo no card e para o prompt: uma linha gigante não pode encher nenhum dos dois.
+	const tail = r.output.trim().split(/\r?\n/).slice(-5).map((l) => clipAtWord(l, 400)).join(' | ');
 	return `short check failed (${r.timedOut ? 'timeout' : `exit ${String(r.exitCode)}`}): ${tail}`;
 }
 

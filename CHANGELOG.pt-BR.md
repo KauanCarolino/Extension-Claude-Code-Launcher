@@ -2,6 +2,12 @@
 
 O projeto segue [Versionamento Semântico](https://semver.org/lang/pt-BR/) a partir da 1.0.0. [English version](https://github.com/KauanCarolino/Extension-Claude-Code-Launcher/blob/main/CHANGELOG.md).
 
+## 1.8.2 — 2026-12-24
+
+- Quando a cota acaba, o Chat do Launcher envia automaticamente o pedido, o contexto e os anexos ao outro provedor (Claude Code ou Codex). Se ambos estiverem sem cota, mantenha a aba aberta para retomar no primeiro horário de renovação conhecido. Para desativar, acesse **Configurações → Geral → Trocar de agente ao atingir a cota**.
+- O Orquestrador interrompe o descarte se a cópia de segurança falhar e confere o caminho da worktree antes de removê-la. Tarefas com imagens grandes voltam a aparecer na aba.
+- O histórico exclui mais arquivos de credenciais por padrão e a lista de servidores MCP oculta senhas em URLs e cabeçalhos de autorização. A limpeza dos dados de revisão agora aceita até 10.000 entradas.
+
 ## 1.8.1 — 2026-12-23
 
 - No chat, cada mensagem enviada ao Claude ganha **Voltar para antes desta mensagem**: o texto volta para a caixa e a conversa segue em uma cópia, sem o que veio depois. Você escolhe se os arquivos mudados dali em diante também voltam. O que você aceitou ou editou depois não é sobrescrito, e a conversa original continua no histórico.

@@ -15,7 +15,7 @@ const BACKUP_MAX_BYTES = 50 * 1024 * 1024;
 /**
  * Copia para `.orquestra/jobs/<id>.runs/discarded-…/` o que está para ser descartado. A árvore é a mesma em
  * que a pessoa trabalha: um arquivo que ela salvou durante o passo não se perde no `reset`. Arquivos da deny
- * list não são copiados, para nenhum segredo ganhar uma cópia.
+ * list não são copiados, para nenhum segredo ganhar uma cópia. Uma cópia que falha para o comando: nada é descartado.
  */
 export function backupFiles(ctx: Context, job: Job, label: string, files: string[]): { dir?: string; skipped: string[] } {
 	try {
@@ -50,8 +50,8 @@ export function backupFiles(ctx: Context, job: Job, label: string, files: string
 			copied++;
 		}
 		return { dir: copied ? path.relative(storeOf(ctx), dir).replace(/\\/g, '/') : undefined, skipped };
-	} catch {
-		return { skipped: files };
+	} catch (err) {
+		throw new Error(`could not copy the files about to be discarded, so nothing was discarded (${(err as Error).message}); solve it and run the command again`);
 	}
 }
 

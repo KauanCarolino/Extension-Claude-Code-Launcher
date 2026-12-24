@@ -5,6 +5,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import * as g from '../git';
 import { commandLabel } from '../project';
+import { warn } from '../debug';
 import type { Job } from '../types';
 import { verify } from '../verify';
 import { log, note, nowOf, save, stopForHuman, type Context } from './context';
@@ -90,7 +91,13 @@ export async function jobContext(ctx: Context, job: Job): Promise<Context | unde
 /** Tira a worktree da tarefa, se houver. O branch fica. Chamado no fim da tarefa, ao descartar e ao arquivar. */
 export async function removeWorktree(root: string, job: Job, worktreeRoot?: string): Promise<boolean> {
 	// Sem `worktree` gravado, pode haver uma pela metade (setup que falhou) no lugar de sempre.
-	const dir = job.worktree ?? worktreePath({ cwd: root, worktreeRoot }, job.id);
+	const own = worktreePath({ cwd: root, worktreeRoot }, job.id);
+	const dir = job.worktree ?? own;
+	if (samePath(dir) !== samePath(own)) {
+		// O caminho vem do arquivo da tarefa, que pode ter chegado com o repositório: `"."` apagaria o projeto inteiro.
+		warn(`${dir} is not the worktree folder of job ${job.id} (${own}), so it was left alone; remove it yourself if you do not need it`);
+		return false;
+	}
 	const known = await isWorktree(root, dir);
 	if (!job.worktree && !known) return false;
 	if (known) {

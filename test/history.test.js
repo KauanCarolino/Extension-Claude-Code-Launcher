@@ -125,7 +125,7 @@ test('capture-policy defaults match private-file exclusions and invalid versions
 	assert.equal(policy.maxStorageBytes, 128 * 1024 * 1024);
 	assert.equal(h.validateCapturePolicy(policy), true);
 	assert.equal(h.validateCapturePolicy({ ...policy, schemaVersion: 2 }), false);
-	for (const file of ['.env', 'nested/.env.local', 'nested/server.key', 'id_ed25519', 'nested/SECRET.PEM', 'gcp-credentials.json']) {
+	for (const file of ['.env', 'nested/.env.local', 'nested/server.key', 'id_ed25519', 'nested/SECRET.PEM', 'gcp-credentials.json', 'keys/id_ecdsa', 'id_dsa', 'tls/server.crt', 'release.keystore', 'app.jks', 'packages/a/.npmrc', '.netrc']) {
 		assert.equal(h.matchesExcludedPath(file, policy.excludedPatterns), true);
 	}
 	assert.equal(h.matchesExcludedPath('src/ordinary.ts', policy.excludedPatterns), false);

@@ -59,6 +59,31 @@ test('a failing short check is fixed in place, on top of the edits, with the rea
 	assert.equal(read(cwd, 'a.txt'), 'ok');
 });
 
+test('a short check that prints a giant line keeps the reason and the prompt short', async () => {
+	const cwd = makeRepo();
+	const claude = new FakeProvider({ id: 'claude', script: stepWriter(() => ({ 'a.txt': 'bad' })) });
+	const check = ['node', '-e', "console.log('x'.repeat(100000)); console.log('a.txt is wrong'); process.exitCode = 1"];
+	const ctx = context(cwd, [claude], project([], { check }));
+	const job = await runJob(ctx, await createJob(ctx, 'write a'));
+	assert.equal(job.state, 'needs_human');
+	assert.match(job.reason ?? '', /short check failed \(exit 1\): x+… \| a\.txt is wrong/);
+	assert.ok((job.reason ?? '').length < 1000, `${job.reason?.length} characters`);
+	for (const call of kinds(claude, 'step')) assert.ok(call.estimatedTokens < 1500, `${call.estimatedTokens} tokens`);
+});
+
+test('a calibration file that cannot be written does not stop the job', async () => {
+	const cwd = makeRepo();
+	const claude = new FakeProvider({ id: 'claude', script: stepWriter(() => ({ 'a.txt': 'ok' })) });
+	// Um arquivo no lugar da pasta: criar a pasta da calibração falha sempre.
+	const blocked = path.join(cwd, '..', `${path.basename(cwd)}-blocked`);
+	fs.writeFileSync(blocked, '');
+	const ctx = context(cwd, [claude], project(['a.txt=ok']), { calibrationPath: path.join(blocked, 'calibration.json') });
+	const job = await runJob(ctx, await createJob(ctx, 'write a'));
+	assert.equal(job.state, 'passed', job.reason);
+	assert.equal(job.calibrationRecorded, true);
+	assert.equal(loadJob(cwd, job.id).state, 'passed');
+});
+
 test('quota during the fix in place pauses the job and leaves a clean tree', async () => {
 	const cwd = makeRepo();
 	let n = 0;

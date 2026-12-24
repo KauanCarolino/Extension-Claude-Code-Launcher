@@ -70,6 +70,37 @@ test('review: problems become one repair, the test runs again, and a second revi
 	assert.equal(git(cwd, 'show', `${job.branch}:b.txt`), 'footer');
 });
 
+test('review: a repair cut short by quota runs on resume, without paying for the first review again', async () => {
+	const cwd = makeRepo();
+	let full = true;
+	const { claude, codex } = pair(
+		(p) => (p.kind === 'repair' ? { quota: true } : { output: codex.calls.filter((c) => c.kind === 'review').length === 1 ? PROBLEMS : APPROVED }),
+		() => (full ? { quota: true } : { files: { 'b.txt': 'footer' } }),
+	);
+	const ctx = context(cwd, [claude, codex], project(['a.txt=A'], { review: true }));
+	const paused = await runJob(ctx, await createJob(ctx, 'write a and b'));
+	assert.deepEqual([paused.state, paused.reviewRounds, paused.repairCycles], ['blocked_quota', 1, 0]);
+	full = false;
+	const job = await resumeJob(ctx, paused.id);
+	assert.equal(job.state, 'passed', job.reason);
+	assert.equal(git(cwd, 'show', `${job.branch}:b.txt`), 'footer');
+	assert.deepEqual([job.review?.approved, job.reviewRounds, job.repairCycles], [true, 2, 1]);
+	assert.equal(codex.calls.filter((c) => c.kind === 'review').length, 2, 'one review of each commit');
+});
+
+test('review: a repair that stopped for the person is not tried again on resume; the problems stay in view', async () => {
+	const cwd = makeRepo();
+	const { claude, codex } = pair(() => ({ output: PROBLEMS }), () => ({ files: { 'outside.txt': 'x' } }));
+	const ctx = context(cwd, [claude, codex], project(['a.txt=A'], { review: true }));
+	const stopped = await runJob(ctx, await createJob(ctx, 'write a and b'));
+	assert.deepEqual([stopped.state, stopped.reasonCode], ['needs_human', 'outside_files']);
+	const job = await resumeJob(ctx, stopped.id);
+	assert.equal(job.state, 'passed', job.reason);
+	assert.equal(job.review?.approved, false);
+	assert.equal(claude.calls.filter((c) => c.kind === 'repair').length, 1);
+	assert.equal(codex.calls.length, 1);
+});
+
 test('review: problems that remain hold the pull request back until the person decides', async () => {
 	const cwd = makeRepo();
 	const { claude, codex } = pair(() => ({ output: PROBLEMS }));

@@ -45,7 +45,7 @@ The walkthrough (**Launcher for Claude Code & Codex: Open the Walkthrough**) ope
 
 ## Privacy and local data
 
-- Everything stays on your disk. The launcher sends nothing to an external service; messages from the Chat view and the Orchestrator go to Anthropic or OpenAI through Claude Code or Codex itself, as in the official chat.
+- Review history stays on your disk. Launcher Chat and the Orchestrator use Claude Code and Codex to send requests to Anthropic or OpenAI. **By default, when chat reaches a usage limit, the other provider receives the request, attachments and conversation context.** To prevent automatic transfers, turn off **Settings → General → Switch agents at the usage limit** before sending your request.
 - For Claude Code, the change log adds hooks to the project's `.claude/settings.local.json` and keeps copies in `.claude/launcher-changes/`, which gets its own `.gitignore`. The hook only observes: it never approves or blocks a tool, and it never runs anything from your project. For Codex, it writes the turn hooks to `.codex/hooks.json`, which git does not ignore: do not commit it, because the script path belongs to your machine.
 - To capture what commands changed, the hook notes the project state when you send a request and keeps copies of text files, within half of the storage budget and up to 2,000 files. `.git`, `node_modules`, `.claude` and what the project's `.gitignore` files list (in any folder, with `!` negations) are skipped. Turn it off with `claudeCodeLauncher.captureCommandChanges`.
 - `.env` files, private keys, certificates and credential files are never copied (`claudeCodeLauncher.historyExcludedPatterns`). Reviewed history is cleaned up after 30 days.
@@ -74,6 +74,7 @@ The launcher runs where your workspace is, like the official extension: in WSL, 
 | `claudeCodeLauncher.historyRetentionDays` | `30` | Days to keep reviewed history; `0` keeps it |
 | `claudeCodeLauncher.historyMaxStorageMB` | `128` | Storage budget; new captures pause when it is reached |
 | `claudeCodeLauncher.manageEditorGroups` | `false` | Lets the launcher keep file tabs out of the chat's editor group |
+| `claudeCodeLauncher.chat.autoTransfer` | `true` | At a usage limit, Launcher Chat waits for background tasks to finish and sends the request, attachments and recent context to the other provider (Anthropic or OpenAI). If both reach their limits, keep the tab open to resume at the earliest known reset. Use **Stop** to cancel. If no reset time is known, resume from the queue. |
 | `claudeCodeLauncher.defaultChat` | `auto` | Chat for shortcuts and new tabs |
 | `claudeCodeLauncher.showStatusBarItem` | `true` | Shows the default chat in the status bar |
 | `claudeCodeLauncher.hookExecutionMode` | `auto` | How the hook is registered; `disabled` turns it off |

@@ -128,10 +128,15 @@ export async function reviewOnce(ctx: Context, job: Job): Promise<ReviewOutcome>
  */
 export async function reviewWhenAsked(ctx: Context, job: Job): Promise<'done' | 'retest' | 'halted'> {
 	if ((!ctx.project.review && !job.teamPlanner) || !job.lastTest?.sha) return 'done';
-	if (job.review?.sha === job.lastTest.sha || (job.reviewRounds ?? 0) >= MAX_REVIEWS) return 'done';
-	const outcome = await reviewOnce(ctx, job);
-	if (outcome === 'halted') return 'halted';
-	if (outcome !== 'problems' || !job.review) return 'done';
+	// Problemas à vista antes de revisar: o conserto deste commit parou no meio (cota, Parar) e roda agora, sem pagar outra
+	// revisão. Parado para a pessoa, não: ela já viu, e retomar repetiria o mesmo conserto sem fim.
+	if (!reviewOpen(job) || job.state === 'needs_human') {
+		if (job.review?.sha === job.lastTest.sha || (job.reviewRounds ?? 0) >= MAX_REVIEWS) return 'done';
+		const outcome = await reviewOnce(ctx, job);
+		if (outcome === 'halted') return 'halted';
+		if (outcome !== 'problems') return 'done';
+	}
+	if (!job.review) return 'done';
 	if ((job.reviewRounds ?? 0) >= MAX_REVIEWS || job.repairCycles >= ctx.project.maxRepairCycles) return 'done';
 	const cycle = job.repairCycles + 1;
 	transition(job, 'blocked_test', nowOf(ctx), `review found problems; repair ${cycle}`);

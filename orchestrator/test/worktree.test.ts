@@ -5,7 +5,8 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { test } from 'node:test';
 import { FakeProvider } from '../src/providers/fake';
-import { acquireLock } from '../src/job';
+import { acquireLock, newJob, saveJob } from '../src/job';
+import { backupFiles } from '../src/phases/tree';
 import { closeJob, createJob, DirtyTreeError, planJob, removeWorktree, resumeJob, runJob, worktreePath } from '../src/runner';
 import { context, git, makeRepo, planJson, project, read, step } from './helpers';
 
@@ -91,10 +92,10 @@ test('worktree: a plan kept for review holds a worktree, and dropping or archivi
 	const dir = worktreePath({ cwd, worktreeRoot }, job.id);
 	assert.equal(job.worktree, dir);
 	assert.equal(worktrees(cwd), 2);
-	assert.equal(await removeWorktree(cwd, job), true);
+	assert.equal(await removeWorktree(cwd, job, worktreeRoot), true);
 	assert.equal(fs.existsSync(dir), false);
 	assert.equal(worktrees(cwd), 1);
-	assert.equal(await removeWorktree(cwd, job), false, 'nothing left to remove');
+	assert.equal(await removeWorktree(cwd, job, worktreeRoot), false, 'nothing left to remove');
 });
 
 test('worktree: archiving copies what the worktree had uncommitted, and waits for a job that is still running', async () => {
@@ -124,6 +125,35 @@ test('worktree: archiving copies what the worktree had uncommitted, and waits fo
 	assert.deepEqual(closed.lost, ['.env'], 'a deny-listed file is named, not copied');
 	assert.equal(read(cwd, `${closed.saved}/.env`), null);
 	assert.ok(fs.existsSync(path.join(cwd, '.orquestra', 'jobs', 'archive', `${job.id}.json`)));
+});
+
+test('worktree: a job file never makes a folder other than the job\'s own be deleted', async () => {
+	const { cwd, worktreeRoot } = setupRepo();
+	const other = fs.mkdtempSync(path.join(os.tmpdir(), 'orquestra-other-'));
+	fs.writeFileSync(path.join(other, 'thesis.txt'), 'mine');
+	const ctx = context(cwd, [writer()], project(['a.txt=A']), { worktreeRoot });
+	const now = new Date();
+	// Um job que chegou com o repositório: uma pasta alheia e a própria raiz, que o git recusa remover.
+	for (const dir of [other, cwd]) {
+		const job = { ...newJob({ request: 'x', baseBranch: 'main', baseCommit: 'a'.repeat(40), preferredProvider: 'claude', now }), worktree: dir };
+		saveJob(cwd, job, now);
+		await closeJob(ctx, job.id, 'drop');
+		assert.equal(fs.existsSync(path.join(cwd, '.orquestra', 'jobs', `${job.id}.json`)), false, 'the job still goes away');
+	}
+	assert.equal(read(other, 'thesis.txt'), 'mine');
+	assert.ok(read(cwd, 'verify.js'));
+});
+
+test('a copy that fails stops the discard, and the files stay', async () => {
+	const cwd = makeRepo();
+	const ctx = context(cwd, [writer()], project(['a.txt=A']));
+	const job = newJob({ request: 'x', baseBranch: 'main', baseCommit: 'a'.repeat(40), preferredProvider: 'claude', now: new Date() });
+	saveJob(cwd, job, new Date());
+	fs.writeFileSync(path.join(cwd, 'work.txt'), 'mine');
+	// Um arquivo no lugar da pasta das cópias: nada pode ser gravado nela.
+	fs.writeFileSync(path.join(cwd, '.orquestra', 'jobs', `${job.id}.runs`), '');
+	assert.throws(() => backupFiles(ctx, job, 'step-1', ['work.txt']), /nothing was discarded/);
+	assert.equal(read(cwd, 'work.txt'), 'mine');
 });
 
 test('worktree: an uncommitted project.json still stops a new job', async () => {

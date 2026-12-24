@@ -26,7 +26,7 @@ function fixture(before = 'one\ntwo\nthree\n', after = 'ONE\ntwo\nTHREE\n', crea
 	review.ingestEntries(state, entries);
 	const calls = [];
 	const source = options.source || { onDidChangeEntries: () => disposable, getEntries: () => entries, isReviewed: id => Object.hasOwn(state.statuses, id),
-		setStatus() { throw new Error('inline must not change legacy statuses'); }, pendingFiles: () => [document.uri.fsPath],
+		pendingFiles: () => [document.uri.fsPath],
 		getSharedReview: file => review.activeReview(state, file),
 		async executeReviewDecision(file, request) {
 			calls.push({ file, request });
@@ -60,7 +60,7 @@ async function bomFixture(t, before, after) {
 	fs.writeFileSync(item.file, after); writeLog(f, [item]); const store = await f.store(); f.controller.entries = await f.controller.loadEntries();
 	const document = f.openDocument(item.file); document.languageId = 'plaintext';
 	const submitted = [], source = { onDidChangeEntries: f.controller.onDidChangeEntries,
-		getEntries: () => f.controller.getEntries(), isReviewed: id => f.controller.isReviewed(id), setStatus: (...args) => f.controller.setStatus(...args),
+		getEntries: () => f.controller.getEntries(), isReviewed: id => f.controller.isReviewed(id),
 		pendingFiles: () => f.controller.pendingFiles(), getSharedReview: file => f.controller.getSharedReview(file),
 		executeReviewDecision: async (...args) => { submitted.push(args); return f.controller.executeReviewDecision(...args); } };
 	const projection = fixture(before, after, false, { document, source }); t.after(() => projection.dispose());

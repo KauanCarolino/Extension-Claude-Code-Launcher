@@ -1,7 +1,8 @@
 // Quando a cota volta: o horário que a própria mensagem de limite traz. Sem ele, ninguém adivinha.
 // Formatos aceitos, de mensagens do Claude Code e do Codex:
 //   "resets 3pm (America/Sao_Paulo)", "resets Dec 8, 10:30am (Europe/London)", "resets at 15:00"
-//   "try again in 2 hours 5 minutes", "try again in 3 days", "try again at 3:04 PM"
+//   "try again in 2 hours 5 minutes", "try again in 3 days", "try again at 3:04 PM",
+//   "try again at Dec 26th, 2026 3:05 PM"
 //   "usage limit reached|1748548800" (segundos Unix), "resets_in_seconds": 7200, "resets_at": "2026-12-04T18:00:00Z"
 
 /** Mais longe que isso é texto lido errado: nenhum limite das assinaturas passa de um mês. */
@@ -110,7 +111,7 @@ export function parseResetAt(text: string, now: Date): Date | undefined {
 	}
 
 	// "resets Dec 8, 3pm (Europe/London)", "resets 3:30pm", "try again at 3:04 PM", "will reset at 15:00"
-	const clock = /(?:resets?|try again)\s+(?:at\s+|on\s+)?(?:([a-z]{3})[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(?:at\s+)?)?(\d{1,2})(?::(\d{2}))?\s*([ap]\.?m\.?)?(?:\s*\(([A-Za-z_]+(?:\/[A-Za-z0-9_+-]+)*)\))?/i.exec(flat);
+	const clock = /(?:resets?|try again)\s+(?:at\s+|on\s+)?(?:([a-z]{3})[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(?:\d{4},?\s+)?(?:at\s+)?)?(\d{1,2})(?::(\d{2}))?\s*([ap]\.?m\.?)?(?:\s*\(([A-Za-z_]+(?:\/[A-Za-z0-9_+-]+)*)\))?/i.exec(flat);
 	if (clock) {
 		const [, monthName, dayText, hourText, minuteText, ampm, zone] = clock;
 		// Sem am/pm e sem minutos, "resets 3" não é hora: é outra coisa.

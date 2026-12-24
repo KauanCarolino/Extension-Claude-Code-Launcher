@@ -43,52 +43,25 @@ function cacheTitle(file: string, mtime: number, size: number, title: SessionTit
 	while (titleCache.size > MAX_TITLE_CACHE) { titleCache.delete(titleCache.keys().next().value as string); }
 }
 
+/** O Claude Code e o Codex gravam o caminho real da pasta (no macOS, em NFC), não o do link por onde ela foi aberta. */
+export function realFolder(folder: string): string {
+	let real = folder;
+	try { real = fs.realpathSync(folder); } catch { /* Pasta que não existe mais: fica o caminho recebido. */ }
+	return process.platform === 'darwin' ? real.normalize('NFC') : real;
+}
+
 export function sessionsDir(workspaceFolder: string): string {
 	const base = process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
-	return path.join(base, 'projects', workspaceFolder.replace(/[^a-zA-Z0-9]/g, '-'));
+	const real = realFolder(workspaceFolder);
+	let name = real.replace(/[^a-zA-Z0-9]/g, '-');
+	// Nome longo: o Claude Code corta em 200 e acrescenta um hash do caminho.
+	if (name.length > 200) {
+		let hash = 0;
+		for (let i = 0; i < real.length; i++) { hash = (hash << 5) - hash + real.charCodeAt(i) | 0; }
+		name = `${name.slice(0, 200)}-${Math.abs(hash).toString(36)}`;
+	}
+	return path.join(base, 'projects', name);
 }
-
-export function listSessions(workspaceFolder: string, limit: number): SessionInfo[] {
-	const dir = sessionsDir(workspaceFolder);
-	let names: string[];
-	try {
-		names = fs.readdirSync(dir);
-	} catch {
-		return [];
-	}
-
-	const files: Array<{ id: string; file: string; mtime: number; size: number }> = [];
-	for (const name of names) {
-		const id = name.endsWith('.jsonl') ? name.slice(0, -'.jsonl'.length) : '';
-		if (!SESSION_ID.test(id)) {
-			continue;
-		}
-		try {
-			const file = path.join(dir, name);
-			const stat = fs.lstatSync(file);
-			if (!stat.isFile() || stat.isSymbolicLink()) { continue; }
-			files.push({ id, file, mtime: stat.mtimeMs, size: stat.size });
-		} catch {
-			// Arquivo sumiu entre o readdir e o stat.
-		}
-	}
-	files.sort((a, b) => b.mtime - a.mtime);
-
-	const sessions: SessionInfo[] = [];
-	for (const item of files) {
-		if (sessions.length >= limit) {
-			break;
-		}
-		const cached = titleCache.get(item.file);
-		const title = cached && cached.mtime === item.mtime && cached.size === item.size ? cached.title : readTitle(item.file, item.size);
-		cacheTitle(item.file, item.mtime, item.size, title);
-		if (title) {
-			sessions.push({ id: item.id, title: title.title, aliases: title.aliases, updated: item.mtime });
-		}
-	}
-	return sessions;
-}
-
 
 export interface SessionListing {
 	sessions: SessionInfo[];
@@ -172,12 +145,6 @@ export async function readTranscript(workspaceFolder: string, id: string, limit 
 
 // Título escolhido pelo usuário > título gerado pelo Claude Code > primeira mensagem.
 // Sem nenhuma mensagem do usuário, a conversa está vazia e não entra na lista.
-function readTitle(file: string, size: number): SessionTitles | null {
-	const tail = readRange(file, Math.max(0, size - TAIL_BYTES), size);
-	const head = size <= TAIL_BYTES ? tail : readRange(file, 0, Math.min(size, HEAD_BYTES));
-	return titleFromRanges(tail, head);
-}
-
 function titleFromRanges(tail: string, head: string): SessionTitles | null {
 	let custom: string | null = null;
 	let generated: string | null = null;
@@ -237,23 +204,6 @@ function* parseLines(text: string): Generator<any> {
 		}
 	}
 }
-
-function readRange(file: string, start: number, end: number): string {
-	let fd: number | undefined;
-	try {
-		fd = fs.openSync(file, 'r');
-		const buffer = Buffer.alloc(end - start);
-		fs.readSync(fd, buffer, 0, end - start, start);
-		return buffer.toString('utf8');
-	} catch {
-		return '';
-	} finally {
-		if (fd !== undefined) {
-			fs.closeSync(fd);
-		}
-	}
-}
-
 
 const REASON_TAIL_BYTES = 4 * 1024 * 1024;
 const MAX_REASON_CHARS = 4000;

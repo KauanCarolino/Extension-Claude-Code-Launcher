@@ -45,6 +45,7 @@
 	const chips = el('div', 'chips');
 	const folder = tool('folder-opened', t('Pasta da nova conversa'), () => send('folder'));
 	folder.classList.add('chip');
+	folder.dataset.key = 'folder';
 	const warning = el('p', 'chat-warning');
 	warning.setAttribute('role', 'alert');
 	warning.hidden = true;
@@ -494,25 +495,26 @@
 	function renderBar() {
 		const current = state.models.find((item) => item.id === state.choice.model);
 		const name = current ? current.name : state.choice.model || providerName();
-		model.replaceChildren(state.starting ? icon('loading codicon-modifier-spin') : '', el('span', 'model-name', name), el('span', 'muted', state.choice.effort ? effortName(state.choice.effort) : ''));
+		update(model, [state.starting, name, state.choice.effort], () => [state.starting ? icon('loading codicon-modifier-spin') : '', el('span', 'model-name', name), el('span', 'muted', state.choice.effort ? effortName(state.choice.effort) : '')]);
 		model.setAttribute('aria-label', `${t('Agente, modelo e intensidade')}: ${providerName()}, ${model.textContent}`);
-		mode.replaceChildren(icon(MODES[state.choice.mode].icon), el('span', null, MODES[state.choice.mode].name));
+		update(mode, state.choice.mode, () => [icon(MODES[state.choice.mode].icon), el('span', null, MODES[state.choice.mode].name)]);
 		mode.setAttribute('aria-label', `${t('Modo de permissão')}: ${MODES[state.choice.mode].name}`);
-		folder.replaceChildren(icon('folder-opened'), el('span', 'chip-name', state.folder));
+		update(folder, state.folder, () => [icon('folder-opened'), el('span', 'chip-name', state.folder)]);
 		folder.title = t('Nova conversa em outra pasta (atual: {0})', state.folder || '');
 		folder.setAttribute('aria-label', folder.title);
-		chips.replaceChildren(...(state.chooseFolder ? [folder] : []), ...state.files.map((file, index) => chip(file, t('Remover {0}', file), () => send('detach', { key: String(index) }))),
-			...(state.openFile ? [chip(state.openFile, t('Não citar o arquivo aberto'), () => send('closeFile'), t('Arquivo aberto no editor: o agente recebe o caminho dele'))] : []));
+		update(chips, [state.chooseFolder, state.files, state.openFile], () => [...(state.chooseFolder ? [folder] : []), ...state.files.map((file, index) => chip('detach:' + file, file, t('Remover {0}', file), () => send('detach', { key: String(index) }))),
+			...(state.openFile ? [chip('closeFile', state.openFile, t('Não citar o arquivo aberto'), () => send('closeFile'), t('Arquivo aberto no editor: o agente recebe o caminho dele'))] : [])]);
 		input.placeholder = t('Pergunte ao {0}', providerName());
 		input.setAttribute('aria-label', input.placeholder);
 		document.body.dataset.provider = state.provider;
 		past.disabled = !state.hasFolder;
 		renderSubmit();
 	}
-	function chip(label, removeTitle, onRemove, title) {
-		const node = el('span', 'chip');
+	function chip(key, label, removeTitle, onRemove, title) {
+		const node = el('span', 'chip'), remove = tool('close', removeTitle, onRemove);
 		node.title = title || label;
-		node.append(icon('file'), el('span', 'chip-name', label), tool('close', removeTitle, onRemove));
+		remove.dataset.key = key;
+		node.append(icon('file'), el('span', 'chip-name', label), remove);
 		return node;
 	}
 	function providerName(id = state.provider) { return id === 'codex' ? 'Codex' : 'Claude Code'; }
@@ -651,6 +653,9 @@
 		filter.type = 'text';
 		filter.placeholder = t('Filtrar comandos…');
 		filter.setAttribute('aria-label', t('Filtrar comandos'));
+		// A lista é refeita quando os comandos do agente chegam: o digitado e o foco continuam.
+		filter.dataset.key = 'filter';
+		filter.value = /** @type {HTMLInputElement | null} */ (popup.querySelector('[data-key="filter"]'))?.value || '';
 		const actions = [
 			{ text: t('Buscar na conversa'), description: '', run: () => openMenu('find') },
 			{ text: t('Adicionar contexto à mensagem'), description: '@', run: () => { close(); send('mention'); } },
@@ -735,12 +740,14 @@
 	function installNotice() {
 		const install = el('button', 'btn-primary', t('Ver na loja'));
 		install.type = 'button';
+		install.dataset.key = 'install';
 		install.addEventListener('click', () => send('install'));
 		return [el('p', 'muted', t('Para usar este chat, instale a extensão oficial do {0}.', providerName())), install];
 	}
 	function loginButton(id) {
 		const node = el('button', 'btn-primary', t('Fazer login no {0}', providerName(id)));
 		node.type = 'button';
+		node.dataset.key = 'login:' + id;
 		node.addEventListener('click', () => send('login', { key: id }));
 		return node;
 	}
@@ -928,7 +935,8 @@
 		return blocks;
 	}
 	function inline(node, text) {
-		const pattern = /(`+)([\s\S]+?)\1(?!`)|\*\*(\S(?:[\s\S]*?\S)?)\*\*|\[([^\]\n]+)\]\(([^)\s]+)\)/g;
+		// Rotas como `app/(auth)/[[...slug]]/page.tsx` trazem parênteses e colchetes aos pares, no texto e no caminho.
+		const pattern = /(`+)([\s\S]+?)\1(?!`)|\*\*(\S(?:[\s\S]*?\S)?)\*\*|\[((?:[^[\]\n]|\[(?:[^[\]\n]|\[[^[\]\n]*\])*\]){1,500})\]\(((?:[^()\s]|\([^()\s]*\))+)\)/g;
 		let last = 0;
 		for (const match of text.matchAll(pattern)) {
 			node.append(text.slice(last, match.index));
@@ -962,8 +970,10 @@
 	const dirty = new Set();
 	function redraw(index) {
 		const old = log.children[index], next = renderAt(index);
+		const focused = !!old && old.classList.contains('call') && old.contains(document.activeElement);
 		if (old && old.classList.contains('call') && next instanceof HTMLDetailsElement) { next.open = /** @type {HTMLDetailsElement} */ (old).open; }
 		if (old && !old.matches('.working, .empty')) { old.replaceWith(next); } else { log.insertBefore(next, old || null); }
+		if (focused) { next.querySelector('summary')?.focus({ preventScroll: true }); }
 	}
 	window.addEventListener('message', (event) => {
 		const data = event.data;
@@ -985,13 +995,18 @@
 			input.dispatchEvent(new Event('input'));
 			input.focus();
 		} else if (data.type === 'edit') {
-			if (data.tab !== tab || !editText(data.text)) { return; }
+			if (data.tab !== tab) {
+				// A volta a uma mensagem terminou com a pessoa em outra aba: o texto espera como rascunho da aba dele.
+				if (!data.id) { const text = [data.text, drafts[data.tab]].filter(Boolean).join('\n\n'); if (text) { drafts[data.tab] = text; keepDrafts(); } }
+				return;
+			}
+			if (!editText(data.text)) { return; }
 			if (data.id) { send('queueTake', { id: data.id }); } else if (data.files.length) { warn(t('Anexe novamente antes de enviar: {0}', data.files.join(', '))); }
 		} else if (data.type === 'state') {
 			state = data;
 			for (const id of Object.keys(drafts)) { if (!data.tabs.some((item) => item.id === id)) { delete drafts[id]; } }
 			for (const key of Object.keys(filled)) { if (!data.tabs.some((item) => item.waiting && key.startsWith(`${item.id}:`))) { delete filled[key]; } }
-			renderTabs(); renderQueue(); renderBand(); renderBar(); renderCrew(); renderMeter(); refreshMenu(); keepingEnd(renderEmpty);
+			renderTabs(); renderQueue(); renderBand(); renderBar(); renderCrew(); renderMeter(); refreshMenu(); keepingEnd(() => keepingFocus(log, renderEmpty));
 		} else if (data.type === 'tasks') {
 			tasks = data;
 			renderCrew(); refreshTasks();
@@ -999,6 +1014,8 @@
 			items = data.items;
 			dirty.clear();
 			if (data.tab !== tab) {
+				// O digitado antes da primeira resposta ainda não tem aba: fica na que chegou.
+				if (!tab && input.value) { drafts[data.tab] = [drafts[data.tab], input.value].filter(Boolean).join('\n'); keepDrafts(); }
 				tab = data.tab;
 				warn('');
 				input.value = drafts[tab] || '';

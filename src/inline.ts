@@ -1,7 +1,7 @@
 import * as vscode from 'vscode';
 import { DiffLine, diffLines, Group, groupsOf, groupSignature } from './diff';
 import { DROP_REVIEW_COMMAND } from './changes';
-import { fileKey, RawEntry, Status } from './logic';
+import { fileKey, RawEntry } from './logic';
 import { ReviewDecisionRequest, SharedReview } from './review';
 import { blockedReviewResult, formatReviewItemResult, ReviewResultError } from './review-results';
 import { htmlLanguage, plural, t } from './i18n';
@@ -16,7 +16,6 @@ export interface EntrySource {
 	readonly onDidChangeEntries: vscode.Event<void>;
 	getEntries(): readonly RawEntry[];
 	isReviewed(id: string): boolean; 
-	setStatus(ids: readonly string[], status: Status | undefined): void;
 	/** Arquivos com mudanças pendentes, na ordem do painel. */
 	pendingFiles(): string[];
 	getSharedReview(file: string): SharedReview | undefined;

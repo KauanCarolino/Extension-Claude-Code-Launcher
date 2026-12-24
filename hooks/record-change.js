@@ -24,7 +24,8 @@ const DIAGNOSTIC_CODES = [
 ];
 const DEFAULT_EXCLUDED_PATTERNS = [
 	'**/.env', '**/.env.*', '**/*.pem', '**/*.key', '**/*.p12', '**/*.pfx',
-	'**/id_rsa', '**/id_ed25519', '**/*credential*',
+	'**/id_rsa', '**/id_ed25519', '**/id_ecdsa', '**/id_dsa', '**/*.crt', '**/*.cer', '**/*.jks', '**/*.keystore',
+	'**/.npmrc', '**/.netrc', '**/*credential*',
 ];
 const DEFAULT_POLICY = Object.freeze({
 	schemaVersion: 1, generation: 'legacy-default', paused: false,
@@ -535,6 +536,8 @@ const TURN_SKIPPED_NAMES = ['.git', '.hg', '.svn', 'node_modules', '.claude'];
 const TURN_LIMITS = Object.freeze({
 	files: 5000, depth: 24, mirrorFiles: 2000, mirrorBytes: 48 * 1024 * 1024, changes: 200,
 	millis: 4000, manifestBytes: 16 * 1024 * 1024, logBytes: 64 * 1024 * 1024, mirrorGraceMs: 10 * 60 * 1000,
+	/** A limpeza do espelho relê o manifesto de cada conversa: a cada pedido, ela atrasaria todos eles. */
+	collectEveryMs: 60 * 60 * 1000,
 });
 const SHA1 = /^[a-f0-9]{40}$/;
 
@@ -586,7 +589,7 @@ function gitignoreExpression(pattern) {
  */
 function gitignoreRules(text) {
 	const rules = [];
-	for (const raw of text.split(/\r?\n/)) {
+	for (const raw of text.replace(/^\uFEFF/, '').split(/\r?\n/)) {
 		// Espaços no fim são ignorados, a não ser que escapados com "\".
 		let line = raw.replace(/(^|[^\\])\s+$/, '$1');
 		if (!line || line.startsWith('#')) { continue; }
@@ -667,13 +670,13 @@ function walkProject(store, io, globs, deadline, now) {
 		for (const name of names.sort()) {
 			const child = relative ? `${relative}/${name}` : name;
 			if (TURN_SKIPPED_NAMES.includes(name.toLowerCase()) || matchesGlobs(child, globs)) { continue; }
-			// A name the format rejects leaves the list incomplete; it must not vanish silently.
-			if (!validTurnPath(child)) { complete = false; continue; }
 			const full = path.join(dir, name);
 			let stat;
 			try { stat = io.lstatSync(full); } catch { continue; }
 			if (stat.isSymbolicLink()) { continue; }
 			if (layers.length && gitignored(child, stat.isDirectory(), layers)) { continue; }
+			// A name the format rejects leaves the list incomplete; it must not vanish silently.
+			if (!validTurnPath(child)) { complete = false; continue; }
 			if (stat.isDirectory()) {
 				if (depth + 1 > TURN_LIMITS.depth) { complete = false; continue; }
 				stack.push({ dir: full, relative: child, depth: depth + 1, layers });
@@ -751,14 +754,17 @@ function turnStart(ctx) {
 	store.directory(ctx.turnsDir); store.directory(ctx.mirrorDir);
 	const walk = walkProject(store, io, ctx.globs, ctx.deadline, ctx.now);
 	const index = readOwnJson(store, path.join(ctx.turnsDir, TURN_INDEX), TURN_LIMITS.manifestBytes);
-	const previous = plain(index) && index.schemaVersion === 1 && validTurnFiles(index.files) ? index.files : {};
+	const usable = plain(index) && index.schemaVersion === 1 && validTurnFiles(index.files);
+	const previous = usable ? index.files : {};
+	const now = ctx.now(), last = usable && Number.isFinite(index.collectedAt) && index.collectedAt <= now ? index.collectedAt : 0;
+	const collect = now - last >= TURN_LIMITS.collectEveryMs;
 	const state = snapshotProject(ctx, walk, previous);
 	if (maintenanceExists(store, ctx.dir, io)) { return { state: 'paused', code: 'captureMaintenance' }; }
 	const manifest = { schemaVersion: 1, session: ctx.session, turnId: crypto.randomBytes(16).toString('hex'),
 		startedAt: new Date(ctx.now()).toISOString(), revision: 0, complete: walk.complete, limited: state.limited, files: state.files };
 	writeOwnJson(store, io, ctx.manifestFile, manifest);
-	writeOwnJson(store, io, path.join(ctx.turnsDir, TURN_INDEX), { schemaVersion: 1, files: state.files });
-	collectMirror(ctx, new Set(Object.values(state.files).flatMap((item) => item.hash ? [item.hash] : [])));
+	writeOwnJson(store, io, path.join(ctx.turnsDir, TURN_INDEX), { schemaVersion: 1, collectedAt: collect ? now : last, files: state.files });
+	if (collect) { collectMirror(ctx, new Set(Object.values(state.files).flatMap((item) => item.hash ? [item.hash] : []))); }
 	return { state: 'prepared', files: walk.files.size, limited: state.limited };
 }
 
@@ -834,7 +840,6 @@ function turnEnd(ctx, input) {
 		if (!previous && stat.ctimeMs < since) { continue; }
 		const absolute = store.checked(path.join(store.root, ...relative.split('/')));
 		const read = readSmall(absolute, io);
-		// Binário, ilegível ou sumido no meio: não há texto para revisar.
 		// Ilegível: o turno não prova o conteúdo. Binário ou sumido: não há texto para revisar.
 		if (read === null) { limited = true; continue; }
 		if (!read.exists || !read.large && typeof read.text !== 'string') { continue; }

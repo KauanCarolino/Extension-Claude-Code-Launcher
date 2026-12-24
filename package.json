@@ -2,7 +2,7 @@
   "name": "launcher-for-claude-code",
   "displayName": "Launcher for Claude Code & Codex",
   "description": "%extension.description%",
-  "version": "1.8.1",
+  "version": "1.8.2",
   "publisher": "KauanDeveloper",
   "license": "MIT",
   "icon": "media/icon.png",
@@ -524,6 +524,12 @@
     "configuration": {
       "title": "Launcher for Claude Code & Codex",
       "properties": {
+        "claudeCodeLauncher.chat.autoTransfer": {
+          "type": "boolean",
+          "scope": "application",
+          "default": true,
+          "description": "%config.chat.autoTransfer%"
+        },
         "claudeCodeLauncher.defaultChat": {
           "type": "string",
           "enum": [
@@ -613,6 +619,14 @@
             "**/*.pfx",
             "**/id_rsa",
             "**/id_ed25519",
+            "**/id_ecdsa",
+            "**/id_dsa",
+            "**/*.crt",
+            "**/*.cer",
+            "**/*.jks",
+            "**/*.keystore",
+            "**/.npmrc",
+            "**/.netrc",
             "**/*credential*"
           ],
           "description": "%config.historyExcludedPatterns%"

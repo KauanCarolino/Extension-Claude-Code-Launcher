@@ -79,3 +79,13 @@ test('a failed final restore commit does not overwrite a newer manual choice on 
   await manager.restore(); assert.equal(f.values.get('s.k.global'), 'manual');
   assert.equal(f.records.length, 0);
 });
+
+test('a failed preference write restores the previous record, so the key can be set again', async () => {
+  const f = fixture({ 's.k.global': 'old' }), manager = f.manager('A');
+  await manager.set('s', 'k', 'new', 'global');
+  const before = f.records;
+  f.writeFailure = 'k'; await assert.rejects(manager.set('s', 'k', 'newer', 'global'), /write failed/);
+  assert.deepEqual(f.records, before);
+  f.writeFailure = undefined; await manager.set('s', 'k', 'newer', 'global');
+  assert.equal(f.values.get('s.k.global'), 'newer');
+});

@@ -101,7 +101,7 @@ export class OrchestraController implements vscode.Disposable {
 		private readonly viewVisible: () => boolean = () => true) {
 		this.rewatch();
 		context.subscriptions.push(this.output,
-			vscode.workspace.onDidChangeWorkspaceFolders(() => { this.folderCache = undefined; this.selectFolder(0); this.rewatch(); this.refreshJobs(0); }),
+			vscode.workspace.onDidChangeWorkspaceFolders(() => this.foldersChanged()),
 			vscode.workspace.onDidChangeConfiguration((event) => {
 				if (event.affectsConfiguration(SETTING)) { this.cliChecked = false; this.providers = undefined; void this.refresh(true); }
 				if (event.affectsConfiguration(AUTO_RESUME)) { this.schedulePost(0); }
@@ -126,8 +126,8 @@ export class OrchestraController implements vscode.Disposable {
 			const due = (j: JobView) => j.state === 'blocked_quota' && !!j.resumeAt
 				&& Date.parse(j.resumeAt) + AUTO_RESUME_GRACE_MS <= now && !this.autoTried.has(`${j.id}@${j.resumeAt}`);
 			for (const folder of this.folders()) {
-				const jobs = folder.root === this.folder()?.root ? this.jobs : await readJobs(folder.root);
-				const job = jobs.find(due);
+				// Do disco também na pasta escolhida: `this.jobs` fica vazio até a aba ser aberta.
+				const job = (await readJobs(folder.root)).find(due);
 				if (!job?.resumeAt) { continue; }
 				// A leitura acima é assíncrona: outra ação pode ter começado nesse meio tempo.
 				if (this.disposed || this.running) { return; }
@@ -159,6 +159,16 @@ export class OrchestraController implements vscode.Disposable {
 	private folder(): Folder | undefined {
 		const folders = this.folders();
 		return folders[Math.min(this.folderIndex, folders.length - 1)];
+	}
+
+	/** Outra pasta entrou ou saiu do workspace: a escolhida, se continua aberta, fica com os anexos e os jobs dela. */
+	private foldersChanged(): void {
+		const root = this.folder()?.root;
+		this.folderCache = undefined;
+		const index = this.folders().findIndex((folder) => folder.root === root);
+		if (index >= 0) { this.folderIndex = index; } else { this.selectFolder(0); }
+		this.rewatch();
+		this.refreshJobs(0);
 	}
 
 	private selectFolder(index: number): void {

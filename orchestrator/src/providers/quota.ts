@@ -2,6 +2,7 @@
 // A lista começa pequena de propósito: cota mal classificada gastaria o outro modelo num bug.
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import type { RunResult } from '../types';
 
 /** `orchestrator/fixtures`, igual a partir de `src/providers` e de `out/src/providers`. */
 export const FIXTURES_DIR = (() => {
@@ -42,10 +43,19 @@ function normalize(text: string): string {
 }
 
 /** Casa a fixture inteira (sem diferença de espaço e caixa), nunca uma palavra solta como "limit". */
-export function matchesQuotaFixtures(text: string, fixtures: readonly string[]): boolean {
+export function matchesQuotaFixtures(text: string, fixtures: readonly string[], where: 'includes' | 'startsWith' = 'includes'): boolean {
 	const haystack = normalize(text);
 	return fixtures.some((f) => {
 		const needle = normalize(f);
-		return needle.length > 0 && haystack.includes(needle);
+		return needle.length > 0 && haystack[where](needle);
 	});
+}
+
+/**
+ * Cota pela saída de um CLI que põe a mensagem de limite no texto da resposta. Numa resposta normal (saída 0, sem
+ * erro), só quando ela começa pela mensagem: um plano recusado ou um "nada a mudar" que cita o texto não é cota.
+ */
+export function isQuotaResult(result: RunResult, fixtures: readonly string[]): boolean {
+	if (result.exitCode === 0 && !result.error) return matchesQuotaFixtures(result.output, fixtures, 'startsWith');
+	return matchesQuotaFixtures([result.raw, result.output, result.stderr, result.error].filter(Boolean).join('\n'), fixtures);
 }

@@ -2,6 +2,12 @@
 
 The project follows [Semantic Versioning](https://semver.org/) from 1.0.0 on. [Versão em português](https://github.com/KauanCarolino/Extension-Claude-Code-Launcher/blob/main/CHANGELOG.pt-BR.md).
 
+## 1.8.2 — 2026-12-24
+
+- When a usage limit is reached, Launcher Chat automatically sends the request, context and attachments to the other provider (Claude Code or Codex). If both reach their limits, keep the tab open to resume at the earliest known reset. To disable this, go to **Settings → General → Switch agents at the usage limit**.
+- The Orchestrator stops discarding changes if a backup fails and checks the worktree path before removal. Jobs with large images appear in the tab again.
+- History excludes more credential files by default. The MCP server list masks passwords in URLs and authorization headers. Review data cleanup now accepts up to 10,000 entries.
+
 ## 1.8.1 — 2026-12-23
 
 - In chat, each message sent to Claude gets **Go back to before this message**: its text returns to the box and the conversation continues in a copy, without what came after. You choose whether files changed from that point on go back too. Anything you accepted or edited later is not overwritten, and the original conversation stays in the history.

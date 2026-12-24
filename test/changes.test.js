@@ -288,6 +288,23 @@ test('retention removes only old reviewed records without undo, and log replacem
 	assert.equal(fs.existsSync(path.join(f.dir, history.CAPTURE_MAINTENANCE_FILE)), false);
 });
 
+test('above the log limit the capture only pauses when some entry can leave the log', async (t) => {
+	const f = fixture(t), store = await f.store(), { MAX_LOG_ENTRIES } = f.module('housekeeping.js'); f.policy();
+	const rows = Array.from({ length: MAX_LOG_ENTRIES + 1 }, (_, i) => ({ ...entry(f.root, 'e' + i, 'f.txt'), time: new Date(Date.now() - 1e6 + i * 1000).toISOString() }));
+	writeLog(f, rows); f.controller.entries = rows;
+	for (const row of rows) { f.controller.entryFolder.set(row.id, f.folder.uri.toString()); }
+	const guards = []; const writeFile = fs.promises.writeFile;
+	t.mock.method(fs.promises, 'writeFile', (file, ...rest) => { if (String(file).endsWith(history.CAPTURE_MAINTENANCE_FILE)) { guards.push(file); } return writeFile(file, ...rest); });
+	await f.controller.applyRetention(); assert.equal(guards.length, 0, 'nothing reviewed');
+	const undo = { id: 'u', operationId: 'o', file: rows[0].file, ids: ['e0'], previous: { kind: 'text', text: 'after' }, restored: { kind: 'text', text: 'before' }, phase: 'available' };
+	await store.update((state) => { state.statuses.e0 = 'rejected'; state.undo.push(undo); });
+	await f.controller.applyRetention(); assert.equal(guards.length, 0, 'the only reviewed entry can still be undone');
+	await store.update((state) => { state.statuses.e1 = 'accepted'; state.entryFingerprints = { e1: 'a'.repeat(64), e2: 'b'.repeat(64) }; });
+	await f.controller.applyRetention(); assert.equal(guards.length, 1);
+	assert.equal(readLog(f).length, MAX_LOG_ENTRIES);
+	assert.deepEqual(Object.keys(store.get().entryFingerprints), ['e2'], 'the fingerprint leaves with the entry');
+});
+
 test('capture quota is reflected in effective state, while active capture does not erase configuration warnings', async (t) => {
 	const f = fixture(t); f.configuredHooks(); f.policy(); writeLog(f, [entry(f.root, 'ordinary')]);
 	const key = f.folder.uri.toString(); f.controller.hookWarnings.set(key, 'configuration warning retained');

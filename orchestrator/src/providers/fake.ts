@@ -4,7 +4,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import type { Provider, ProviderId, RunHooks, RunResult, WorkPacket } from '../types';
-import { matchesQuotaFixtures, quotaFixture } from './quota';
+import { isQuotaResult, quotaFixture } from './quota';
 
 export interface FakeAction {
 	/** Conteúdo novo por caminho relativo; `null` apaga. Também é aplicado antes de uma cota, para simular edição pela metade. */
@@ -99,6 +99,6 @@ export class FakeProvider implements Provider {
 	}
 
 	isQuotaError(result: RunResult): boolean {
-		return matchesQuotaFixtures(`${result.output}\n${result.stderr}`, [this.quotaText]);
+		return isQuotaResult(result, [this.quotaText]);
 	}
 }

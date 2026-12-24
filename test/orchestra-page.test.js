@@ -28,19 +28,30 @@ function page(memo = new Map()) {
 		setAttribute(key, value) { this.attributes[key] = String(value); }
 		addEventListener(name, handler) { (this.events[name] = this.events[name] || []).push(handler); }
 		dispatch(name, event = {}) { for (const handler of this.events[name] || []) { handler({ stopPropagation() {}, preventDefault() {}, ...event }); } }
-		focus() {}
+		focus() { if (!this.disabled) { focused = this; } }
+		replaceChildren(...children) { this.children = []; this.append(...children); }
+		closest(selector) { return selector.split(', ').some((name) => this.classList.contains(name.slice(1))) ? this : this.parent && this.parent.closest(selector); }
+		setSelectionRange(start, end) { this.selectionStart = start; this.selectionEnd = end; }
+		querySelectorAll(selector) {
+			const tags = selector.split(', ');
+			return this.all().filter((node) => (selector === '[data-focus-key]' ? node.dataset.focusKey : tags.includes(node.tagName)));
+		}
 		all() { return this.children.flatMap((child) => [child, ...child.all()]); }
 		querySelector(selector) {
 			const key = /^\[data-focus-key="(.+)"\]$/.exec(selector);
+			if (selector === '[data-focus-key]') { return this.querySelectorAll(selector)[0] || null; }
 			return this.all().find((node) => (key ? node.dataset.focusKey === key[1] : node.classList.contains(selector.slice(1)))) || null;
 		}
 	}
 	let host = new Element('main');
+	let focused = null;
 	const clock = { now: Date.parse('2026-12-02T12:00:00Z') };
 	class FakeDate extends Date { static now() { return clock.now; } }
 	const document = {
-		documentElement: { lang: 'pt-BR' }, getElementById: () => null, createElement: (tag) => new Element(tag),
+		documentElement: { lang: 'pt-BR' }, getElementById: (id) => (id === 'root' ? host : null), createElement: (tag) => new Element(tag),
 		querySelector: (selector) => host.querySelector(selector), querySelectorAll: () => [],
+		// Como no navegador: um elemento tirado da página perde o foco.
+		get activeElement() { return host.all().includes(focused) ? focused : null; },
 	};
 	const window = {};
 	const context = vm.createContext({ window, document, Date: FakeDate, setInterval() {} });
@@ -51,6 +62,16 @@ function page(memo = new Map()) {
 	return {
 		clock, memo, messages,
 		render(state) { host = new Element('main'); window.renderOrchestra(host, state, send, store); },
+		/** A view inteira, com a home.js: devolve a função que entrega um estado da extensão. */
+		home() {
+			let deliver;
+			Object.assign(window, { scrollY: 0, scrollTo() {}, addEventListener: (_, handler) => { deliver = handler; } });
+			context.acquireVsCodeApi = () => ({ getState: () => ({ tab: 'orchestra' }), setState() {}, postMessage() {} });
+			vm.runInContext(fs.readFileSync(path.resolve(__dirname, '../media/home.js'), 'utf8'), context);
+			return (data) => deliver({ data });
+		},
+		focus(label) { const node = this.button(label); assert.ok(node, label); node.focus(); assert.equal(this.focused(), label); },
+		focused() { const node = document.activeElement; return node && (node.textContent || node.dataset.focusKey); },
 		field(key) { const node = host.querySelector(`[data-focus-key="${key}"]`); assert.ok(node, key); return node; },
 		type(key, text) { const area = this.field(key); area.value = text; area.dispatch('input'); },
 		choose(key, value) { const select = this.field(key); assert.equal(select.tagName, 'select'); select.value = value; select.dispatch('change'); },
@@ -439,4 +460,69 @@ test('a held PR shows the validation files and can open the tested diff', () => 
 	assert.match(card.textContent, /Arquivos de validação alteradosmath\.test\.jspackage\.json/);
 	ui.click('Ver diff');
 	assert.deepEqual(ui.messages.at(-1), ['orchestra.diff', { id: ID }]);
+});
+
+test('text pasted from a terminal loses its control characters in the box too, so what is sent is what is shown', () => {
+	const ui = page(new Map([['draft', 'saved \u001b[1mbefore']]));
+	ui.render(state({ jobs: [job()] }));
+	assert.equal(ui.field('oq-request').value, 'saved [1mbefore', 'a draft kept from before is cleaned as well');
+	const paste = (key, text, caret) => { ui.field(key).selectionEnd = caret; ui.type(key, text); };
+	paste('oq-request', 'fix \u001b[31mred\u001b[0m\n\tnow', 17);
+	assert.equal(ui.field('oq-request').value, 'fix [31mred[0m\n\tnow', 'line breaks and tabs stay');
+	assert.equal(ui.field('oq-request').selectionEnd, 15, 'the caret stays after the pasted text');
+	ui.click('Planejar');
+	assert.deepEqual(ui.messages.at(-1), ['orchestra.plan', { text: ui.field('oq-request').value }]);
+	paste(`oq-reply:${ID}`, 'README\u0007.md', 10);
+	ui.click('Responder e planejar');
+	assert.deepEqual(ui.messages.at(-1), ['orchestra.replan', { id: ID, text: 'README.md' }]);
+	assert.equal(ui.field(`oq-reply:${ID}`).value, 'README.md');
+});
+
+test('the chosen model survives the view being recreated', () => {
+	const ui = page();
+	ui.render(state({ jobs: [] }));
+	ui.choose('oq-provider', 'codex');
+	const again = page(ui.memo);
+	again.render(state({ jobs: [] }));
+	assert.deepEqual(again.field('oq-provider').children.filter((option) => option.selected).map((option) => option.value), ['codex']);
+	again.type('oq-request', 'fix the sum in math.js');
+	again.click('Planejar');
+	assert.equal(again.messages.at(-1)[1].key, 'codex');
+	again.choose('oq-provider', '');
+	assert.equal(again.memo.get('provider'), undefined);
+});
+
+test('every control has a key of its own, so a redraw gives the keyboard focus back to the same one', () => {
+	const ui = page();
+	const plan = { state: 'planning', reasonCode: undefined, questions: [], goal: 'g', actions: ['confirm', 'replan', 'drop'], request: 'improve the docs\nall of them',
+		steps: ['1', '2'].map((id) => ({ id, title: 't', files: [], context: [], status: 'pending', confidence: 1 })) };
+	const snapshot = { ...settings(), folders: ['a', 'b'], contextFiles: [{ name: 'spec.md', outside: false }], running: running('plan'),
+		jobs: [job(plan), job({ ...plan, id: '20261202-d4e5f6' })] };
+	ui.render(snapshot);
+	ui.field('oq-job:20261202-d4e5f6').dispatch('click');
+	const all = ui.field('oq-job:20261202-d4e5f6').parent.parent.parent.parent.all();
+	const controls = all.filter((node) => ['button', 'input', 'select', 'textarea', 'summary'].includes(node.tagName));
+	const keys = controls.map((node) => node.dataset.focusKey);
+	assert.ok(controls.length > 30, String(controls.length));
+	assert.deepEqual(controls.filter((node) => !node.dataset.focusKey).map((node) => node.textContent), []);
+	assert.equal(new Set(keys).size, keys.length, 'the same button of another job is another key');
+});
+
+test('a full redraw keeps the keyboard focus on the control, or on its card when the control is off or gone', () => {
+	const ui = page();
+	const deliver = ui.home();
+	const stopped = job({ reasonCode: 'worker_failed', questions: [], planConfirmed: true, actions: ['resume', 'archive'] });
+	const other = { ...stopped, id: '20261202-d4e5f6' };
+	deliver(state({ jobs: [other, stopped] }));
+	const mine = () => ui.field(`oq-in-job:${ID}:oq-btn:Retomar`);
+	mine().focus();
+	deliver(state({ jobs: [other, stopped], lastError: 'x' }));
+	assert.equal(ui.focused(), 'Retomar');
+	mine().dispatch('click');
+	deliver(state({ jobs: [other, stopped], running: running('resume') }));
+	assert.equal(mine().disabled, true);
+	assert.match(ui.focused(), /em andamento/, 'the CLI started: the focus waits on the same card, not at the top of the page');
+	ui.focus('Orquestrador');
+	deliver(state({ jobs: [other, stopped] }));
+	assert.equal(ui.focused(), 'Orquestrador');
 });

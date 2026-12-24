@@ -45,7 +45,7 @@ O passo a passo (**Launcher for Claude Code & Codex: Abrir o passo a passo**) ab
 
 ## Privacidade e dados locais
 
-- Tudo fica no seu disco. O launcher não envia nada a serviço externo; as mensagens da view Chat e do Orquestrador vão para a Anthropic ou a OpenAI pelo próprio Claude Code ou Codex, como no chat oficial.
+- O histórico de revisão fica no seu disco. O Chat do Launcher e o Orquestrador usam o Claude Code e o Codex para enviar pedidos à Anthropic ou à OpenAI. **Por padrão, se a cota acabar no chat, o outro provedor recebe o pedido, os anexos e o contexto da conversa.** Para impedir o envio automático, desative **Configurações → Geral → Trocar de agente ao atingir a cota** antes de enviar o pedido.
 - Com o Claude Code, o registro adiciona hooks ao `.claude/settings.local.json` do projeto e guarda as cópias em `.claude/launcher-changes/`, que ganha um `.gitignore` próprio. O hook só observa: ele nunca aprova nem bloqueia uma ferramenta, e nunca executa nada do seu projeto. Com o Codex, ele grava os hooks do turno em `.codex/hooks.json`, que o git não ignora: não o envie, porque o caminho do script é da sua máquina.
 - Para capturar o que os comandos mudaram, o hook anota o estado do projeto quando você envia o pedido e guarda cópias dos arquivos de texto, dentro de metade do orçamento de armazenamento e até 2.000 arquivos. `.git`, `node_modules`, `.claude` e o que os `.gitignore` do projeto listam (em qualquer pasta, com negações `!`) ficam de fora. Para desligar: `claudeCodeLauncher.captureCommandChanges`.
 - Arquivos `.env`, chaves privadas, certificados e arquivos de credenciais nunca são copiados (`claudeCodeLauncher.historyExcludedPatterns`). O histórico revisado é limpo depois de 30 dias.
@@ -74,6 +74,7 @@ O launcher roda onde o workspace está, como a extensão oficial: no WSL, por SS
 | `claudeCodeLauncher.historyRetentionDays` | `30` | Dias de histórico revisado; `0` mantém tudo |
 | `claudeCodeLauncher.historyMaxStorageMB` | `128` | Orçamento de armazenamento; ao atingi-lo, novas capturas pausam |
 | `claudeCodeLauncher.manageEditorGroups` | `false` | Deixa o launcher tirar abas de arquivo do grupo do chat |
+| `claudeCodeLauncher.chat.autoTransfer` | `true` | Ao atingir a cota, o Chat do Launcher espera as tarefas em segundo plano terminarem e envia o pedido, os anexos e o contexto recente ao outro provedor (Anthropic ou OpenAI). Se ambos atingirem a cota, aguarda a primeira renovação conhecida com a aba aberta. Use **Parar** para cancelar. Sem horário conhecido, retome pela fila. |
 | `claudeCodeLauncher.defaultChat` | `auto` | Chat dos atalhos e das novas abas |
 | `claudeCodeLauncher.showStatusBarItem` | `true` | Mostra o chat padrão na barra de status |
 | `claudeCodeLauncher.hookExecutionMode` | `auto` | Como o hook é registrado; `disabled` desliga |

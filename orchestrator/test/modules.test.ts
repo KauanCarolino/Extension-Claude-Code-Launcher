@@ -13,7 +13,6 @@ import { killActiveChildren, quoteForCmd, resolveOnPath, runProjectCommand } fro
 import { DEFAULT_DENY, DEFAULT_PROJECT, globToRegExp, isAllowed, isDenied, loadProject, parseProject } from '../src/project';
 import { findClaude } from '../src/providers/claude';
 import { findCodex, parseCodexOutput } from '../src/providers/codex';
-import { PendingProvider } from '../src/providers/pending';
 import { formatDuration, formatList, formatPlan, formatStatus } from '../src/status';
 import type { ProcResult } from '../src/proc';
 import { cleanEnv, makeRepo, runCli } from './helpers';
@@ -261,13 +260,6 @@ test('codex lookup: variable, PATH, then the newest Codex extension, in bin/ or 
 		assert.equal(findCodex({ PATH: binDir }), onPath);
 		assert.equal(findCodex({ PATH: binDir, ORQUESTRA_CODEX_BIN: '/custom/codex' }), '/custom/codex');
 	});
-});
-
-test('pending provider: never available and never quota', async () => {
-	const p = new PendingProvider('codex', 3);
-	assert.deepEqual(await p.available(), { ok: false, reason: 'the codex adapter arrives in phase 3' });
-	await assert.rejects(p.run({} as never), /not implemented yet/);
-	assert.equal(p.isQuotaError({ exitCode: 1, output: '', stderr: "You've hit your usage limit.", durationMs: 1 }), false);
 });
 
 // ---------------------------------------------------------------- jobs e lock

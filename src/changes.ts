@@ -1,6 +1,6 @@
 import * as vscode from 'vscode';
 import { computeDiff } from './diff';
-import { type ActiveChat, fileKey, isBlobHash, RawEntry, resolveSnapshot, Status } from './logic';
+import { type ActiveChat, fileKey, isBlobHash, RawEntry, resolveSnapshot } from './logic';
 import { RequestInfo, sessionsDir, clearTranscriptMetadataForRoots, transcriptMetadataCacheCount } from './sessions';
 import { activeReview, contentOfSnapshot, copyReview, ingestEntries, planReviewDecision, ReviewDecisionRequest, ReviewError, ReviewResolution, SharedReview } from './review';
 import { ReviewStore } from './review-store';
@@ -9,7 +9,7 @@ import { acceptTogether, executeDecisionDetailed, ResourceAdapter, undoItemDetai
 import { inspectHookConfiguration } from './hooks';
 import { CaptureSetup, LOG_DIR } from './capture-setup';
 import { localCodexHome } from './codex-sessions';
-import { collectLogBlobs, housekeep, MAX_LOG_ENTRIES, pruneReviewedLog } from './housekeeping';
+import { collectLogBlobs, housekeep, MAX_LOG_ENTRIES, prunableEntries, pruneReviewedLog } from './housekeeping';
 import { writeOwnedFile } from './owned-file';
 import { PURGE_STATE_FILE, resourceAdapter as reviewResourceAdapter } from './review-resource';
 import { showReviewReport } from './review-report';
@@ -333,13 +333,6 @@ export class ChangesController implements
 
 	isReviewed(id: string): boolean {
 		return this.status.has(id);
-	}
-
-	/** Compatibility entry point; actual user decisions always use the shared executor. */
-	async setStatus(ids: readonly string[], status: Status | undefined): Promise<void> {
-		if (status === undefined) { throw new ReviewError('explicitReopenRequired'); }
-		const files = new Set(this.entries.filter((entry) => ids.includes(entry.id)).map((entry) => entry.file));
-		for (const file of files) { await this.executeReviewDecision(file, { action: status === 'accepted' ? 'accept' : 'reject' }); }
 	}
 
 	getSharedReview(file: string): SharedReview | undefined {
@@ -1374,7 +1367,9 @@ export class ChangesController implements
 			const store = this.stores.get(folder.uri.toString()); if (!store?.writable) { continue; }
 			const entries = this.entries.filter((entry) => this.entryFolder.get(entry.id) === folder.uri.toString());
 			const days = vscode.workspace.getConfiguration('claudeCodeLauncher').get<number>('historyRetentionDays', 30);
-			if (entries.length <= MAX_LOG_ENTRIES && !retentionCandidates(entries, days, Date.now(), (id) => this.status.has(id)).length) { continue; }
+			// A limpeza pausa a captura: sem nenhuma edição que possa sair do log, ela pausaria à toa a cada atualização.
+			const prunable = prunableEntries(store.get());
+			if (!entries.some((entry) => prunable(entry.id)) || entries.length <= MAX_LOG_ENTRIES && !retentionCandidates(entries, days, Date.now(), prunable).length) { continue; }
 			try { const changed = await withCaptureMaintenance(store, () => this.pruneReviewedLog(folder, store, false)); if (changed) { this.refreshAgain = true; } }
 			catch (error) { this.coverageMessage = t('Retenção adiada: {0}. Pendências preservadas.', explain(error)); }
 		}

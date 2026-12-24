@@ -1,5 +1,6 @@
 // Testar: o comando de teste do projeto decide. Vermelho pede um reparo; verde passa pela revisão, se houver.
 import { calibrationFile, loadCalibration, recordOutcome, saveCalibration } from '../calibrate';
+import { debug } from '../debug';
 import * as g from '../git';
 import { transition } from '../job';
 import { commandLabel } from '../project';
@@ -41,7 +42,12 @@ export async function verifyAndRepair(ctx: Context, job: Job): Promise<Outcome> 
 				// Só a primeira rodada conta: é ela que diz se a confiança declarada acertou. Passo pulado não conta.
 				const file = ctx.calibrationPath ?? calibrationFile();
 				const confidences = job.steps.filter((s) => s.status !== 'skipped').map((s) => s.confidence);
-				saveCalibration(recordOutcome(loadCalibration(file), confidences, test.passed), file);
+				try {
+					saveCalibration(recordOutcome(loadCalibration(file), confidences, test.passed), file);
+				} catch (err) {
+					// Falhar ao gravar a calibração nunca para a tarefa.
+					debug('saving the outcome of the first test to the calibration', err);
+				}
 				job.calibrationRecorded = true;
 			}
 			save(ctx, job);

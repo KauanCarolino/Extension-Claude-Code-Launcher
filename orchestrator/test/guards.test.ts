@@ -39,6 +39,16 @@ test('a good answer that quotes a quota text is not quota: the step is committed
 	assert.equal(job.steps[0].status, 'done');
 });
 
+test('a useless answer that only quotes a quota text is a task failure: the model is not blocked', async () => {
+	const cwd = makeRepo();
+	const quote = `Nothing to change: "${quotaFixture('fake.txt')}" is already handled.`;
+	const claude = new FakeProvider({ id: 'claude', script: (p) => ({ output: p.kind === 'plan' ? planJson([step('1', ['a.txt'])]) : quote }) });
+	const ctx = context(cwd, [claude], project(['a.txt=A']));
+	const job = await runJob(ctx, await createJob(ctx, 'x'));
+	assert.deepEqual(job.quota, {});
+	assert.deepEqual([job.state, job.reasonCode], ['needs_human', 'no_change']);
+});
+
 test('codex: what the commands printed is not kept, so a grep of a limit text is not quota; the error event still is', () => {
 	const codex = new CodexProvider({ timeoutMs: 1000 });
 	const limit = 'You’ve hit your usage limit. Try again at 3:05 PM.';

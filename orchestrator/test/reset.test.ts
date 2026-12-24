@@ -48,6 +48,9 @@ test('reset: a date, a duration, a timestamp', () => {
 	assert.equal(iso('weekly limit · resets Dec 8, 10:30am (Europe/London)'), '2026-12-08T10:30:00.000Z');
 	assert.equal(iso('resets Jan 2, 9am (UTC)'), '2027-01-02T09:00:00.000Z', 'a date already past is next year');
 	assert.equal(iso("You've hit your usage limit. Upgrade to Pro, or try again in 2 hours 5 minutes."), '2026-12-04T14:05:00.000Z');
+	// O Codex escreve a data com ordinal e ano quando a volta é noutro dia, no fuso da máquina.
+	assert.equal(iso('or try again at Dec 26th, 2026 3:05 PM.'), new Date(2026, 11, 26, 15, 5).toISOString());
+	assert.equal(iso('try again at Jan 1st, 2027 12:30 AM (UTC)'), '2027-01-01T00:30:00.000Z');
 	assert.equal(iso('try again in 3 days 1 hour'), '2026-12-07T13:00:00.000Z');
 	assert.equal(iso('resets in 45m'), '2026-12-04T12:45:00.000Z');
 	assert.equal(iso(`Claude AI usage limit reached|${NOW.getTime() / 1000 + 3600}`), '2026-12-04T13:00:00.000Z');

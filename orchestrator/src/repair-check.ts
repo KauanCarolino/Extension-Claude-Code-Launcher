@@ -25,6 +25,8 @@ export const TEST_FILES: readonly string[] = [
 	'**/*_test.*',
 	'**/*_spec.*',
 	'**/test_*.py',
+	'**/test.*',
+	'**/tests.*',
 	'**/*.Tests/**',
 ];
 
@@ -48,8 +50,13 @@ async function packageManifest(cwd: string, ref: string, file: string): Promise<
 	}
 }
 
+/**
+ * Scripts do package.json que o comando chama, pulando opções como `-s` antes do nome.
+ * shortcut: só o package.json da raiz, e opção com valor separado (`npm --prefix app test`) ou `cd app && npm test` não
+ * chega ao script; ler a pasta do comando quando um projeto com o pacote numa subpasta precisar.
+ */
 function scriptNames(command: string): string[] {
-	return [...command.matchAll(/(?:^|[\s;&|])(?:npm|pnpm|yarn|bun)\s+(?:run(?:-script)?\s+)?([\w:-]+)/g)].map((match) => match[1]);
+	return [...command.matchAll(/(?:^|[\s;&|])(?:npm|pnpm|yarn|bun)\s+(?:-\S+\s+)*(?:run(?:-script)?\s+(?:-\S+\s+)*)?([\w:][\w:-]*)/g)].map((match) => match[1]);
 }
 
 function commandPaths(command: string | string[]): string[] {

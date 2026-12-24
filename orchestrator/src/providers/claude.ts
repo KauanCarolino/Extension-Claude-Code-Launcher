@@ -6,7 +6,7 @@ import * as path from 'node:path';
 import { resolveOnPath, runFile, type ProcResult } from '../proc';
 import type { Provider, RunHooks, RunResult, WorkPacket } from '../types';
 import { createProgress, type Progress } from './progress';
-import { loadQuotaFixtures, matchesQuotaFixtures } from './quota';
+import { isQuotaResult, loadQuotaFixtures } from './quota';
 
 /** Versões principais cujas flags este adapter conhece. Outra versão recusa com mensagem clara. */
 export const SUPPORTED_MAJORS: readonly number[] = [2];
@@ -309,6 +309,6 @@ export class ClaudeProvider implements Provider {
 	}
 
 	isQuotaError(result: RunResult): boolean {
-		return matchesQuotaFixtures([result.raw, result.output, result.stderr, result.error].filter(Boolean).join('\n'), this.fixtures);
+		return isQuotaResult(result, this.fixtures);
 	}
 }

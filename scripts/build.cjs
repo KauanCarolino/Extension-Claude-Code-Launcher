@@ -70,10 +70,20 @@ async function main() {
   // out/ e dist/ contêm só arquivos gerados. Uma compilação limpa não pode empacotar módulos antigos.
   for (const directory of ['out', 'dist']) { fs.rmSync(path.join(root, directory), { recursive: true, force: true }); }
   const esbuild = require('esbuild');
+  // Os dois projetos têm raízes TypeScript separadas. O chat reutiliza os formatos de cota da CLI.
+  const quota = {
+    ...orchestratorBundle(),
+    entryPoints: [path.join(orchestratorDir, 'src', 'chat-quota.ts')],
+    outfile: path.join(root, 'out', 'chat-quota.js'),
+  };
+  bundle.define = quota.define;
+  bundle.plugins = [{ name: 'chat-quota', setup(build) {
+    build.onResolve({ filter: /^\.\/chat-quota$/ }, () => ({ path: quota.entryPoints[0] }));
+  } }];
   if (watch) {
     // A saída do tsc vai direto para o terminal: a tarefa do editor reconhece os erros por ela.
     spawn(process.execPath, [tsc, '-watch', '-p', root], { cwd: root, stdio: 'inherit', shell: false });
-    const contexts = await Promise.all([esbuild.context(bundle), esbuild.context(orchestratorBundle())]);
+    const contexts = await Promise.all([esbuild.context(quota), esbuild.context(bundle), esbuild.context(orchestratorBundle())]);
     await Promise.all(contexts.map((context) => context.watch()));
     return;
   }
@@ -85,7 +95,7 @@ async function main() {
     process.exitCode = result.status ?? 1;
     return;
   }
-  await Promise.all([esbuild.build(bundle), esbuild.build(orchestratorBundle())]);
+  await Promise.all([esbuild.build(quota), esbuild.build(bundle), esbuild.build(orchestratorBundle())]);
 }
 
 main().catch((error) => {

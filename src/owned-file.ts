@@ -24,9 +24,13 @@ export async function writeOwnedFile(store: ReviewStore, file: string, text: str
 	if (read.kind === 'error' || (read.kind === 'content' ? read.text : undefined) !== expected) { throw new ReviewError('stateChanged'); }
 	const temp = `${file}.${crypto.randomUUID()}.tmp`;
 	await assertPermits?.();
+	// A troca mantém as permissões do arquivo que já existia; um novo nasce privado.
+	const mode = expected === undefined ? undefined : (await nodeFs.promises.stat(file).catch(() => undefined))?.mode;
 	let handle: nodeFs.promises.FileHandle | undefined; let created = false;
 	try {
 		handle = await nodeFs.promises.open(temp, 'wx', 0o600); created = true;
+		// Depois da criação, porque o `mode` do `open` passa pelo umask.
+		if (mode !== undefined) { await handle.chmod(mode & 0o777); }
 		await handle.writeFile(text, 'utf8'); await handle.sync(); await handle.close(); handle = undefined;
 		await assertPermits?.();
 		// Conferência por último: depois dela só código síncrono até o rename, sem janela de await.
