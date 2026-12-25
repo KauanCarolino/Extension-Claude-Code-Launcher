@@ -53,6 +53,8 @@ type Content =
 /** `by`: o agente que estava na aba. `imported`: veio do arquivo de outra pessoa, e nem o próprio agente o conhece. */
 export type ChatItem = Content & { by: ProviderId; imported?: true };
 interface Message { text: string; files: string[]; openFile?: string }
+/** Folga depois da hora dada pela mensagem de limite: o relógio do provedor e o daqui não batem no segundo. */
+const QUOTA_GRACE_MS = 60_000;
 interface QueuedMessage extends Message { id: string; paused: boolean; missing?: string[]; interrupted?: boolean }
 
 /** O que o outro agente ouviu e fez, para quem assume a aba. Preserva o começo do pedido e o trabalho recente quando o histórico é longo. */
@@ -90,10 +92,13 @@ class Conversation {
 	private agent: ChatAgent | undefined;
 	private current?: Message;
 	private stopped = false;
+	/** Até quando cada agente está sem cota. `Infinity`: a mensagem não disse a hora. */
 	private blocked: Partial<Record<ProviderId, number>> = {};
 	private resumeTimer?: NodeJS.Timeout;
+	/** Refaz a conta de quem continua o pedido, enquanto ele espera com o agente ainda aberto, pelo que está em segundo plano. */
 	private afterTasks?: () => void;
-	private requestIndex = -1;
+	/** O último pedido e o item dele: um turno que o agente começou sozinho, ao fim de uma tarefa em segundo plano, continua este pedido. */
+	private request?: { message: Message; item: ChatItem };
 	private lastSpeaker?: ProviderId;
 	private preparing = false;
 	/** Anexos já entregues podem ser relidos em turnos posteriores. */
@@ -129,11 +134,10 @@ class Conversation {
 		this.replay = !!resume; this.sessions[provider] = resume;
 		this.tasks = new ChatTasks(() => {
 			host.tasksChanged(this);
-			if (this.afterTasks && !this.tasks.running.length) {
+			// Sem subagentes, restam os comandos, que podem não acabar nunca: `afterTasks` confere e pergunta.
+			if (this.afterTasks && !this.tasks.running.some((task) => task.kind === 'agent')) {
 				const ready = this.afterTasks;
-				void Promise.resolve().then(() => {
-					if (this.afterTasks === ready && !this.tasks.running.length) { this.afterTasks = undefined; ready(); }
-				});
+				void Promise.resolve().then(() => { if (this.afterTasks === ready) { ready(); } });
 			}
 		});
 	}
@@ -464,14 +468,16 @@ class Conversation {
 
 	/** Encerrar o processo encerra os comandos dele; o próximo retoma a mesma sessão. */
 	private async restartToStop(): Promise<void> {
-		const { agent } = this;
-		if (this.busy) { throw new Error(t('Esta versão do Codex não encerra um comando sozinho. Espere a resposta terminar e tente de novo.')); }
+		// À espera de cota, a aba está ocupada sem haver resposta em andamento.
+		const { agent, afterTasks } = this, blocked = () => this.agent !== agent || this.afterTasks !== afterTasks || (afterTasks ? !this.preparing : this.busy);
+		if (blocked()) { throw new Error(t('Esta versão do Codex não encerra um comando sozinho. Espere a resposta terminar e tente de novo.')); }
 		const restart = t('Reiniciar');
 		if (await vscode.window.showWarningMessage(t('Reiniciar o agente desta aba?'), { modal: true, detail: t('Esta versão do Codex não encerra um comando sozinho. Reiniciar mantém a conversa, mas encerra tudo o que está em segundo plano ({0}) e o que foi liberado com "Permitir nesta conversa".', this.tasks.running.map((task) => task.name).join(', ')) }, restart) !== restart) { return; }
 		// Enquanto a pergunta estava na tela, a aba pode ter mudado.
-		if (this.busy || this.agent !== agent) { return; }
+		if (blocked()) { return; }
 		this.stopAgent();
 		this.close(() => true);
+		if (afterTasks) { this.busy = true; afterTasks(); return; }
 		await this.ensureAgent();
 	}
 
@@ -615,6 +621,8 @@ class Conversation {
 		clearTimeout(this.resumeTimer); this.afterTasks = undefined;
 		if (this.current) {
 			this.queue.unshift({ ...this.current, id: String(++this.lastQueued), paused: true, interrupted: true });
+			// Está na fila: um turno que o agente comece sozinho não pode enviá-lo outra vez.
+			this.request = undefined;
 		}
 		this.current = undefined; this.preparing = false; this.busy = false;
 		this.holdQueue();
@@ -622,6 +630,8 @@ class Conversation {
 
 	private async deliver(message: Message, resumeMode?: ChatChoice['mode']): Promise<void> {
 		this.stopped = false;
+		// Um limite sem hora marcada não vale para sempre: cada mensagem nova da pessoa dá outra chance ao agente.
+		if (!resumeMode && message.text !== COMPACT_COMMAND) { for (const id of ['claude', 'codex'] as const) { if (this.blocked[id] === Infinity) { delete this.blocked[id]; } } }
 		const { text, files, openFile } = message;
 		this.current = message;
 		this.busy = true; this.preparing = true;
@@ -637,12 +647,13 @@ class Conversation {
 				this.host.postState();
 			}
 			const alone = text === COMPACT_COMMAND || !PONYTAIL_ACTION.test(text) && (this.provider === 'claude' ? text.startsWith('/') : PONYTAIL_COMMAND.test(text));
-			const missed = this.items.slice(agent.sessionId ? this.seen[this.provider] : 0).filter((item) => (!resumeMode || item !== this.items[this.requestIndex]) && (item.imported || item.by !== this.provider));
+			const missed = this.items.slice(agent.sessionId ? this.seen[this.provider] : 0).filter((item) => (!resumeMode || item !== this.request?.item) && (item.imported || item.by !== this.provider));
 			const uuid = this.provider === 'claude' ? randomUUID() : undefined;
 			if (!resumeMode) {
 				this.lastSpeaker = undefined;
-				this.requestIndex = this.items.length;
 				this.push({ kind: 'user', text, files: files.map((file) => path.basename(file)), ...(uuid ? { uuid } : {}) });
+				// Compactar não é um pedido: o que está em segundo plano continua o anterior.
+				if (text !== COMPACT_COMMAND) { this.request = { message, item: this.items[this.items.length - 1] }; }
 			} else { this.lastSpeaker = this.provider; }
 			const end = this.items.length;
 			this.noteAnswering();
@@ -664,50 +675,87 @@ class Conversation {
 		this.host.postState();
 	}
 
+	/** O pedido em andamento ou, num turno que o agente começou sozinho, o último pedido, se ele ainda está na conversa. */
+	private unfinished(): Message | undefined {
+		if (this.current || !this.request || !this.items.includes(this.request.item)) { return this.current; }
+		const { message } = this.request;
+		return { ...message, files: message.files.filter((file) => fs.existsSync(file)) };
+	}
+
 	private onQuota(reason: string): void {
-		const message = this.current;
 		const from = this.provider, other = from === 'claude' ? 'codex' : 'claude';
 		const reset = parseResetAt(reason, new Date())?.getTime();
-		this.blocked[from] = reset && reset > Date.now() ? reset : Infinity;
-		// Comandos locais não têm equivalente garantido. Trocar o processo também encerraria tarefas em andamento.
-		if (!message || this.stopped || !this.host.canTransfer(other) ||
-			(!PONYTAIL_ACTION.test(message.text) && (message.text.startsWith('/') || PONYTAIL_COMMAND.test(message.text)))) {
-			this.fail(reason); this.recover(); this.host.postState(); return;
+		this.blocked[from] = reset ? reset + QUOTA_GRACE_MS : Infinity;
+		// Já esperava com o agente aberto: um turno que as tarefas acordaram também bateu no limite.
+		if (this.afterTasks && !this.stopped) { this.busy = this.preparing = true; this.host.postState(); this.afterTasks(); return; }
+		const message = this.unfinished();
+		// Comandos locais não têm equivalente garantido.
+		const local = !!message && !PONYTAIL_ACTION.test(message.text) && (message.text.startsWith('/') || PONYTAIL_COMMAND.test(message.text));
+		// Se ninguém puder continuar o pedido, ele volta para a fila, também num turno que o agente começou sozinho.
+		if (!this.stopped && !local) { this.current = message; }
+		if (!message || this.stopped || local || !this.host.canTransfer(other)) {
+			this.fail(reason); this.recover(); this.host.postState(); this.host.checkLogin(); return;
 		}
 		const mode = this.choice.mode === 'plan' ? 'plan' : 'manual';
-		const until = this.blocked[other] ?? 0;
-		const next = until <= this.blocked[from] ? other : from;
-		const at = Math.min(until, this.blocked[from]);
-		if (!Number.isFinite(at)) {
-			this.fail(t('Ambos os agentes estão sem cota e sem horário de renovação. Retome o pedido na fila quando houver cota.'));
-			this.recover(); this.host.postState(); return;
-		}
+		let told = false, asked = false, scheduled = false;
 		const resume = () => {
-			if (this.current !== message || this.stopped) { return; }
+			// Fora de `preparing`, um turno que as tarefas acordaram está trabalhando: o fim dele decide.
+			if (this.current !== message || this.stopped || !this.preparing) { return; }
 			if (!this.available) { this.recover(); this.host.postState(); return; }
-			if (this.tasks.running.length) {
+			clearTimeout(this.resumeTimer);
+			const left = this.tasks.running, now = Date.now(), until = this.blocked[other] ?? 0, back = this.blocked[from] ?? 0;
+			// Trocar o processo encerraria o que ele deixou em segundo plano: se a cota do próprio agente já voltou, ele continua.
+			const next = back < until || left.length && back <= now ? from : other, at = next === from ? back : until;
+			const wait = (time: number) => { this.resumeTimer = setTimeout(resume, Math.min(time - now, 2_000_000_000)); };
+			if (!Number.isFinite(at)) {
+				this.fail(t('Ambos os agentes estão sem cota e sem horário de renovação. Retome o pedido na fila quando houver cota.'));
+				this.recover(); this.host.postState(); return;
+			}
+			if (next !== from && left.length) {
 				this.afterTasks = resume;
-				this.busy = this.preparing = true;
-				this.fail(t('Cota esgotada. A troca de agente aguarda o fim das tarefas em segundo plano.'));
+				if (Number.isFinite(back)) { wait(back); }
+				if (left.some((task) => task.kind === 'agent')) {
+					if (told) { return; }
+					told = true;
+					this.fail(t('Cota esgotada. A troca de agente aguarda o fim das tarefas em segundo plano.'));
+				} else {
+					if (asked) { return; }
+					asked = true;
+					const stop = t('Encerrar e continuar'), shown = left.map((task) => task.id);
+					const question = t('Cota de {0} esgotada. Para continuar com {1}, espere ou encerre o que ficou em segundo plano: {2}.', NAMES[from], NAMES[next], left.map((task) => task.name).join(', '));
+					this.fail(question);
+					void vscode.window.showWarningMessage(question, stop).then((choice) => {
+						if (choice !== stop || this.afterTasks !== resume) { return; }
+						// O que começou com o aviso aberto não estava na lista que a pessoa aceitou encerrar.
+						if (this.preparing && this.tasks.running.every((task) => shown.includes(task.id))) { this.stopAgent(); this.busy = true; } else { asked = false; }
+						resume();
+					});
+				}
 				this.host.postState();
 				return;
 			}
-			if (at > Date.now()) {
-				this.resumeTimer = setTimeout(resume, Math.min(at - Date.now(), 2_000_000_000));
+			if (at > now) {
+				if (left.length) { this.afterTasks = resume; } else { this.stopAgent(); this.busy = true; }
+				wait(at);
+				if (!scheduled) {
+					scheduled = true;
+					this.fail(t('Ambos os agentes estão sem cota. Retomada prevista com {0} em {1}. Use Parar para cancelar.', NAMES[next], new Date(at).toLocaleString()));
+				}
+				this.host.postState();
 				return;
 			}
+			this.afterTasks = undefined;
 			if (!this.host.canTransfer(next)) { this.recover(); this.host.postState(); return; }
 			delete this.blocked[next];
-			void vscode.window.showInformationMessage(t('Cota de {0} esgotada. Retomando a tarefa com {1}.', NAMES[from], NAMES[next]));
-			this.switchTo(next);
+			if (next === from) {
+				void vscode.window.showInformationMessage(t('A cota de {0} voltou. Retomando a tarefa.', NAMES[from]));
+			} else {
+				void vscode.window.showInformationMessage(t('Cota de {0} esgotada. Retomando a tarefa com {1}.', NAMES[from], NAMES[next]));
+				this.switchTo(next);
+			}
 			void this.deliver({ ...message }, mode);
 		};
-		if (at > Date.now() && !this.tasks.running.length) {
-			this.stopAgent();
-			this.busy = this.preparing = true;
-			this.fail(t('Ambos os agentes estão sem cota. Retomada prevista com {0} em {1}. Use Parar para cancelar.', NAMES[next], new Date(at).toLocaleString()));
-			this.host.postState();
-		}
+		this.busy = this.preparing = true;
 		resume();
 	}
 
@@ -729,13 +777,17 @@ class Conversation {
 				if (!this.replaying) { this.lastSpeaker = undefined; this.ponytail.note(event.text); }
 				this.push({ kind: 'user', text: event.text, files: [], ...(event.uuid ? { uuid: event.uuid } : {}) });
 				if (!this.replaying) {
-					if (!this.current && PONYTAIL_ACTION.test(event.text)) {
-						this.current = { text: event.text, files: [] }; this.requestIndex = this.items.length - 1; this.stopped = false;
+					if (!this.current) {
+						this.request = { message: { text: event.text, files: [] }, item: this.items[this.items.length - 1] };
+						if (PONYTAIL_ACTION.test(event.text)) { this.current = this.request.message; this.stopped = false; }
 					}
 					this.busy = true; this.noteAnswering(); this.host.postState();
 				}
 				return;
-			case 'turn': if (!this.busy) { this.busy = true; this.noteAnswering(); this.host.postState(); } return;
+			case 'turn':
+				// Durante a espera por cota, Parar volta a valer para este turno.
+				if (this.afterTasks) { this.preparing = false; }
+				if (!this.busy) { this.busy = true; this.noteAnswering(); this.host.postState(); } return;
 			case 'band': this.band = event.band; this.host.postState(); return;
 			case 'notice': vscode.window.setStatusBarMessage(event.text, 5000); return;
 			case 'copy': void vscode.env.clipboard.writeText(event.text); return;
@@ -777,7 +829,8 @@ class Conversation {
 					this.onQuota(quota); return;
 				}
 				if (!event.error && this.current) { delete this.blocked[this.provider]; }
-				if (event.type === 'exit' && this.current) { this.recover(); }
+				// Com `afterTasks`, acabou um turno que as tarefas acordaram, e o pedido que esperava cota não pode se perder.
+				if (this.current && (event.type === 'exit' || this.afterTasks)) { this.recover(); }
 				for (const file of this.current?.files ?? []) {
 					const dir = path.dirname(file);
 					if (this.pasted.includes(dir)) { this.delivered.add(dir); }
@@ -830,7 +883,7 @@ export class ChatController implements vscode.WebviewViewProvider, vscode.Dispos
 	private readonly logChanged = new vscode.EventEmitter<vscode.Uri>();
 
 	constructor(private readonly context: vscode.ExtensionContext, private readonly preferred: () => ProviderId,
-		private readonly logins: Pick<LoginController, 'signedOut' | 'onDidChange' | 'refresh' | 'signIn'>,
+		private readonly logins: Pick<LoginController, 'signedOut' | 'notInstalled' | 'onDidChange' | 'refresh' | 'signIn'>,
 		/** Os arquivos que a IA mudou, para voltá-los junto com a conversa. */
 		readonly changes?: Pick<ChangesController, 'rewindPlan' | 'rewindFiles'>) {
 		const stored = context.workspaceState.get<SavedTabs>(TABS_KEY);
@@ -875,7 +928,7 @@ export class ChatController implements vscode.WebviewViewProvider, vscode.Dispos
 
 	has(tab: Conversation): boolean { return this.tabs.includes(tab); }
 	canTransfer(provider: ProviderId): boolean {
-		return !this.logins.signedOut.includes(provider) && vscode.workspace.getConfiguration().get<boolean>('claudeCodeLauncher.chat.autoTransfer', true);
+		return !this.logins.signedOut.includes(provider) && !this.logins.notInstalled.includes(provider) && vscode.workspace.getConfiguration().get<boolean>('claudeCodeLauncher.chat.autoTransfer', true);
 	}
 
 	checkLogin(): void { void this.logins.refresh(); }

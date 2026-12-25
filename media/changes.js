@@ -22,6 +22,9 @@
 	let layout = saved.layout === 'split' ? 'split' : 'unified';
 	let firstRender = !saved.openCards;
 	let lastState = null;
+	let pressing = false;
+	let waiting = false;
+	let releaseTimer;
 	/** Outra janela é a dona da revisão (ou o estado não abriu): nada que mude a revisão funciona. */
 	let readOnly = false;
 	const MUTATIONS = new Set(['enable', 'disable', 'clear', 'purge', 'clearAllReviewData',
@@ -30,9 +33,25 @@
 	window.addEventListener('message', (event) => {
 		if (event.data && event.data.type === 'state') {
 			lastState = event.data;
-			render(event.data);
+			rerender();
 		}
 	});
+	root.addEventListener('pointerdown', () => {
+		clearTimeout(releaseTimer);
+		pressing = true;
+	});
+	// `blur`: um menu ou outra janela pode ficar com o soltar, e o painel não pode parar de atualizar por isso.
+	for (const name of ['pointerup', 'pointercancel', 'blur']) {
+		window.addEventListener(name, () => {
+			if (!pressing) { return; }
+			clearTimeout(releaseTimer);
+			// O clique ainda precisa chegar ao botão antes de ele ser substituído.
+			releaseTimer = setTimeout(() => {
+				pressing = false;
+				if (waiting) { rerender(); }
+			});
+		});
+	}
 	vscode.postMessage({ command: 'ready' });
 	setInterval(updateTimes, 60 * 1000);
 
@@ -114,8 +133,14 @@
 
 	function rerender() {
 		if (lastState) {
-			render(lastState);
+			waiting = pressing;
+			if (!waiting) { render(lastState); }
 		}
+	}
+
+	/** @param {HTMLElement} node */
+	function canFocus(node) {
+		return !node.matches(':disabled') && node.getClientRects().length > 0;
 	}
 
 	// ---- Render ----------------------------------------------------------------------
@@ -127,7 +152,12 @@
 		readOnly = Boolean(state.readOnlyReason) || state.readOnly === true;
 		const scroll = window.scrollY;
 		const active = /** @type {HTMLElement | null} */ (document.activeElement);
-		const focus = active && active.dataset ? active.dataset.focusKey : null;
+		const hadFocus = active && root.contains(active) && active.matches('button, summary, [tabindex]');
+		const focus = hadFocus ? active.dataset.focusKey : undefined;
+		const focusType = focus?.split(':', 1)[0];
+		/** @param {HTMLElement} node */
+		const sameType = (node) => node.dataset.focusKey?.split(':', 1)[0] === focusType;
+		const position = active && focus ? [...root.querySelectorAll('[data-focus-key]')].filter(sameType).indexOf(active) : -1;
 
 		document.body.classList.toggle('wide', Boolean(state.wide));
 		document.body.classList.toggle('split', Boolean(state.wide) && layout === 'split');
@@ -145,11 +175,16 @@
 		}
 
 		window.scrollTo(0, scroll);
-		if (focus) {
-			const target = /** @type {HTMLElement[]} */ ([...root.querySelectorAll('[data-focus-key]')]).find((node) => node.dataset.focusKey === focus);
-			if (target) {
-				target.focus({ preventScroll: true });
+		if (hadFocus) {
+			const controls = /** @type {HTMLElement[]} */ ([...root.querySelectorAll('[data-focus-key]')]);
+			let target = focus ? controls.find((node) => node.dataset.focusKey === focus && canFocus(node)) : undefined;
+			const samePosition = controls.filter(sameType)[position];
+			if (!target && samePosition && canFocus(samePosition)) { target = samePosition; }
+			if (!target) {
+				const fallback = /** @type {HTMLElement[]} */ ([...root.querySelectorAll('summary, button')]).filter(canFocus);
+				target = fallback.find((node) => node.matches('summary')) || fallback[0];
 			}
+			target?.focus({ preventScroll: true });
 		}
 	}
 
@@ -732,8 +767,6 @@
 				ariaLabel: t('Aceitar pedido'),
 				focusKey: 'request-accept:' + entry.requestId,
 			}));
-		}
-		if (!readOnly && same.some((item) => item.status !== 'rejected')) {
 			meta.append(button({
 				className: compact ? 'icon-btn request-undo' : 'btn-ghost btn-sm request-undo',
 				icon: 'discard',
@@ -900,6 +933,10 @@
 			code.append(split ? renderSplitRow(row) : renderLine(row));
 		}
 		box.append(code);
+		if (expandedHunks.has(key)) {
+			box.tabIndex = -1;
+			box.dataset.focusKey = 'expand:' + key;
+		}
 
 		if (collapsed) {
 			const hidden = rows.length - COLLAPSED_LINES;
@@ -910,7 +947,9 @@
 				focusKey: 'expand:' + key,
 				onClick: () => {
 					expandedHunks.add(key);
-					box.replaceWith(renderHunk(entry, hunk, index));
+					const expanded = renderHunk(entry, hunk, index);
+					box.replaceWith(expanded);
+					expanded.focus({ preventScroll: true });
 				},
 			}));
 		}

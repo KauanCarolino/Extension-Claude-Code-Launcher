@@ -4,9 +4,12 @@ The project follows [Semantic Versioning](https://semver.org/) from 1.0.0 on. [V
 
 ## 1.8.2 — 2026-12-24
 
-- When a usage limit is reached, Launcher Chat automatically sends the request, context and attachments to the other provider (Claude Code or Codex). If both reach their limits, keep the tab open to resume at the earliest known reset. To disable this, go to **Settings → General → Switch agents at the usage limit**.
+- When a usage limit is reached, Launcher Chat automatically sends the request, context and attachments to the other provider (Claude Code or Codex). If both reach their limits, keep the tab open to resume at the earliest known reset. If a background command is running, such as a server, it asks before stopping it; without an answer, the same agent continues when its quota returns. To disable this, go to **Settings → General → Switch agents at the usage limit**.
 - The Orchestrator stops discarding changes if a backup fails and checks the worktree path before removal. Jobs with large images appear in the tab again.
 - History excludes more credential files by default. The MCP server list masks passwords in URLs and authorization headers. Review data cleanup now accepts up to 10,000 entries.
+- **Accept all** and **Reject all** in the changes panel act only on the listed files, no longer on those of other conversations. **Undo** in a notification undoes the rejection it describes.
+- On each update, the changes panel recalculates only the files that changed, which avoids the freezes with many pending files. It no longer loses clicks during an update and keeps the keyboard focus. A file deleted by the AI can be rejected while its tab is open.
+- Folders opened through a symbolic link show the project's conversations, plugins and MCP servers. The Orchestrator resumes a task paused by quota on its own even if the tab was never opened.
 
 ## 1.8.1 — 2026-12-23
 

@@ -1,6 +1,10 @@
 {
 	"Cota esgotada. A troca de agente aguarda o fim das tarefas em segundo plano.": "Usage limit reached. Waiting for background tasks to finish before switching agents.",
+	"Cota de {0} esgotada. Para continuar com {1}, espere ou encerre o que ficou em segundo plano: {2}.": "{0} reached its usage limit. To continue with {1}, wait for or stop what is still in the background: {2}.",
+	"Os arquivos deste pedido também têm mudanças de outros pedidos. Recuse-os um a um.": "This request's files also have changes from other requests. Reject them one by one.",
+	"Encerrar e continuar": "Stop and continue",
 	"Ambos os agentes estão sem cota e sem horário de renovação. Retome o pedido na fila quando houver cota.": "Both agents have reached their limits with no known reset time. Resume the queued request when quota returns.",
+	"A cota de {0} voltou. Retomando a tarefa.": "{0} has quota again. Resuming the task.",
 	"Cota de {0} esgotada. Retomando a tarefa com {1}.": "{0} reached its usage limit. Resuming the task with {1}.",
 	"Ambos os agentes estão sem cota. Retomada prevista com {0} em {1}. Use Parar para cancelar.": "Both agents have reached their limits. Scheduled to resume with {0} at {1}. Use Stop to cancel.",
 	"Erros e avisos da pasta (até 50)": "Errors and warnings in this folder (up to 50)",

@@ -196,9 +196,12 @@ class InlineChanges implements vscode.CodeLensProvider, vscode.Disposable {
 
 		const built = this.apply(editor);
 		if (!built) {
-			void vscode.window.showInformationMessage(
-				t('Este arquivo mudou depois da edição da IA, então as marcas não batem mais com o código. Use "Lado a lado" no painel Mudanças.'),
-			);
+			// Sem marcas porque já foi revisada, e não porque o arquivo mudou.
+			if (!this.source.isReviewed(entry.id)) {
+				void vscode.window.showInformationMessage(
+					t('Este arquivo mudou depois da edição da IA, então as marcas não batem mais com o código. Use "Lado a lado" no painel Mudanças.'),
+				);
+			}
 			return;
 		}
 		const line = new vscode.Range(built.firstLine, 0, built.firstLine, 0);

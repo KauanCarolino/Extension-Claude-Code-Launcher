@@ -4,9 +4,12 @@ O projeto segue [Versionamento Semântico](https://semver.org/lang/pt-BR/) a par
 
 ## 1.8.2 — 2026-12-24
 
-- Quando a cota acaba, o Chat do Launcher envia automaticamente o pedido, o contexto e os anexos ao outro provedor (Claude Code ou Codex). Se ambos estiverem sem cota, mantenha a aba aberta para retomar no primeiro horário de renovação conhecido. Para desativar, acesse **Configurações → Geral → Trocar de agente ao atingir a cota**.
+- Quando a cota acaba, o Chat do Launcher envia automaticamente o pedido, o contexto e os anexos ao outro provedor (Claude Code ou Codex). Se ambos estiverem sem cota, mantenha a aba aberta para retomar no primeiro horário de renovação conhecido. Com um comando em segundo plano, como um servidor, ele pergunta antes de encerrá-lo; sem resposta, o mesmo agente continua quando a cota voltar. Para desativar, acesse **Configurações → Geral → Trocar de agente ao atingir a cota**.
 - O Orquestrador interrompe o descarte se a cópia de segurança falhar e confere o caminho da worktree antes de removê-la. Tarefas com imagens grandes voltam a aparecer na aba.
 - O histórico exclui mais arquivos de credenciais por padrão e a lista de servidores MCP oculta senhas em URLs e cabeçalhos de autorização. A limpeza dos dados de revisão agora aceita até 10.000 entradas.
+- **Aceitar todos** e **Recusar todos** no painel de mudanças agem só nos arquivos listados, e não mais nos de outras conversas. O **Desfazer** de uma notificação desfaz a recusa que ela descreve.
+- A cada atualização, o painel de mudanças recalcula só os arquivos que mudaram, o que evita as travadas com muitos arquivos pendentes. Ele não perde mais cliques durante uma atualização e mantém o foco do teclado. Um arquivo apagado pela IA pode ser recusado com a aba dele aberta.
+- Pastas abertas por link simbólico mostram as conversas, os plugins e os servidores MCP do projeto. O Orquestrador retoma sozinho uma tarefa parada por cota mesmo sem abrir a aba.
 
 ## 1.8.1 — 2026-12-23
 

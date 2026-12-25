@@ -13,6 +13,8 @@ const binary = (id: ProviderId): Promise<string | undefined> => PROVIDERS[id].fi
 /** Quem está instalado e sem login, para as views oferecerem o botão. O login é o da própria CLI, num terminal. */
 export class LoginController implements vscode.Disposable {
 	signedOut: ProviderId[] = [];
+	/** Quem não está neste computador: a troca automática do chat não pode passar a tarefa a ele. */
+	notInstalled: ProviderId[] = [];
 	private generation = 0;
 	private readonly terminals = new Map<ProviderId, vscode.Terminal>();
 	private readonly changed = new vscode.EventEmitter<void>();
@@ -29,9 +31,14 @@ export class LoginController implements vscode.Disposable {
 
 	async refresh(): Promise<void> {
 		const generation = ++this.generation;
-		const out = await Promise.all(IDS.map(async (id) => { const bin = await binary(id); return !!bin && signedOut(id, bin); }));
+		const bins = await Promise.all(IDS.map(binary));
+		if (generation !== this.generation) { return; }
+		// Já vale antes da resposta sobre o login, que chama as CLIs e demora mais.
+		this.notInstalled = IDS.filter((_id, index) => !bins[index]);
+		const out = await Promise.all(IDS.map(async (id, index) => { const bin = bins[index]; return !!bin && await signedOut(id, bin); }));
+		if (generation !== this.generation) { return; }
 		const next = IDS.filter((_id, index) => out[index]);
-		if (generation !== this.generation || next.join() === this.signedOut.join()) { return; }
+		if (next.join() === this.signedOut.join()) { return; }
 		this.signedOut = next;
 		this.changed.fire();
 	}

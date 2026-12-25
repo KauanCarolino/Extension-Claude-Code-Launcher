@@ -257,9 +257,9 @@ function controller({ saved = {}, folder = '/p', bin = '/bin/x', failStart = fal
   const stubs = { vscode, './chat-agents': { ...agents, ClaudeAgent: Fake, CodexAgent: Fake, findCodex: async () => bin, rewindPoint: async (...args) => { state.asked = args; return state.point; } }, './plugins': { findClaude: async () => bin },
     './sessions': { listSessionsAsync: async () => ({ sessions: state.sessions }) },
     './codex-sessions': { CODEX_SESSION_PREFIX: 'codex:', localCodexHome: () => '/codex', listCodexSessionsAsync: async () => ({ sessions: state.codexSessions }) } };
-  const logins = { signedOut: [], asked: [], onDidChange: (fn) => { logins.fire = fn; return disposable(); }, refresh: async () => {}, signIn: async (id) => { logins.asked.push(id); } };
+  const logins = { signedOut: [], notInstalled: [], asked: [], onDidChange: (fn) => { logins.fire = fn; return disposable(); }, refresh: async () => {}, signIn: async (id) => { logins.asked.push(id); } };
   const module = { exports: {} }, filename = path.join(OUT, 'chat.js');
-  vm.runInNewContext(fs.readFileSync(filename, 'utf8'), { module, exports: module.exports, Error, setTimeout, clearTimeout, require: (id) => stubs[id] ?? require(id.startsWith('.') ? path.join(OUT, id) : id) }, { filename });
+  vm.runInNewContext(fs.readFileSync(filename, 'utf8'), { module, exports: module.exports, Error, Date, setTimeout, clearTimeout, require: (id) => stubs[id] ?? require(id.startsWith('.') ? path.join(OUT, id) : id) }, { filename });
   const chat = new module.exports.ChatController({ extensionUri: '/ext', storageUri: { fsPath: storage }, globalState: { get: () => state.saved, update: async (_key, value) => { state.saved = value; } },
     workspaceState: { get: () => state.tabs, update: async (_key, value) => { state.tabs = JSON.parse(JSON.stringify(value)); } } }, () => 'claude', logins, changes);
   let receive;
@@ -1581,17 +1581,23 @@ test('duas cotas sem previsão pausam o pedido sem ficar alternando', async () =
   f.chat.dispose();
 });
 
-test('duas cotas com horário retomam na primeira renovação e Parar cancela a espera', async () => {
+test('duas cotas com horário retomam um minuto depois da primeira renovação, e Parar cancela a espera', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.parse('2026-12-24T12:00:00Z') });
   for (const cancel of [false, true]) {
     const f = controller();
     await f.receive({ command: 'ready' });
     await f.receive({ command: 'send', text: 'continue' });
-    f.created[0].options.emit({ type: 'done', quota: "You've hit your weekly limit · resets in 1 second" });
+    f.created[0].options.emit({ type: 'done', quota: "You've hit your weekly limit · resets in 10 minutes" });
     await new Promise(setImmediate);
     f.created[1].options.emit({ type: 'done', quota: codexLimit });
     assert.equal(f.last().busy, true);
     if (cancel) await f.receive({ command: 'stop' });
-    await new Promise(resolve => setTimeout(resolve, 1100));
+    // Na hora exata o provedor ainda pode recusar por alguns segundos.
+    t.mock.timers.tick(10 * 60_000);
+    await new Promise(setImmediate);
+    assert.equal(f.created.length, 2);
+    t.mock.timers.tick(60_000);
+    await new Promise(setImmediate);
     assert.equal(f.created.length, cancel ? 2 : 3);
     if (!cancel) {
       assert.equal(f.last().provider, 'claude');
@@ -1601,18 +1607,258 @@ test('duas cotas com horário retomam na primeira renovação e Parar cancela a 
   }
 });
 
-test('sem troca em caso de parada, comando local, opção desligada, falta de login ou citação', async () => {
-  for (const reason of ['stop', 'command', 'disabled', 'login', 'quote']) {
+test('a cota que acaba num turno que o Claude começou sozinho passa o último pedido ao Codex', async () => {
+  const f = controller();
+  await f.receive({ command: 'ready' });
+  await f.receive({ command: 'send', text: 'corrija com agentes' });
+  const { emit } = f.created[0].options;
+  emit({ type: 'message', id: 'a', text: 'Os agentes estão trabalhando.' });
+  emit({ type: 'done' });
+  await new Promise(setImmediate);
+  emit({ type: 'turn' });
+  emit({ type: 'done', quota: claudeLimit });
+  await new Promise(setImmediate);
+  assert.equal(f.last().provider, 'codex');
+  assert.equal(f.created[1].calls[0][1], 'corrija com agentes');
+  assert.match(f.created[1].calls[0][3], /Os agentes estão trabalhando/);
+  assert.equal(f.items().filter((item) => item.kind === 'user').length, 1);
+  f.chat.dispose();
+
+  // O turno de um comando local da barra não é do pedido anterior, que já tinha acabado.
+  const g = controller();
+  await g.receive({ command: 'ready' });
+  await g.receive({ command: 'send', text: 'antigo' });
+  g.created[0].options.emit({ type: 'done' });
+  await new Promise(setImmediate);
+  g.created[0].options.emit({ type: 'user', text: '/p:review' });
+  g.created[0].options.emit({ type: 'done', quota: claudeLimit });
+  await new Promise(setImmediate);
+  assert.equal(g.created.length, 1);
+  g.chat.dispose();
+});
+
+test('sem subagentes, a troca não espera para sempre por um comando: pergunta uma vez e continua se a pessoa deixar', async () => {
+  for (const confirm of [undefined, 'Encerrar e continuar']) {
+    const f = controller();
+    f.state.confirm = confirm;
+    await f.receive({ command: 'ready' });
+    await f.receive({ command: 'send', text: 'suba o servidor e corrija' });
+    const { tasks, emit } = f.created[0].options;
+    tasks.add({ id: 'dev', kind: 'shell', name: 'npm run dev', background: true });
+    tasks.add({ id: 'a', kind: 'agent', name: 'Lento', background: true });
+    emit({ type: 'done', quota: claudeLimit });
+    // O fim do subagente acorda o Claude, que bate no limite de novo.
+    emit({ type: 'turn' });
+    emit({ type: 'done', quota: claudeLimit });
+    assert.equal(f.state.warnings.length, 0, 'o subagente ainda pode terminar sozinho');
+    tasks.finish('a', 'done');
+    await new Promise(setImmediate);
+    assert.equal(f.state.warnings.length, 1);
+    assert.match(f.state.warnings[0], /npm run dev/);
+    if (confirm) {
+      assert.equal(f.created[0].disposed, true);
+      assert.equal(f.created[1].calls[0][1], 'suba o servidor e corrija');
+    } else {
+      assert.equal(f.created.length, 1);
+      tasks.update('dev', { activity: 'x' });
+      await new Promise(setImmediate);
+      assert.equal(f.items().filter((item) => item.kind === 'error').length, 2, 'um aviso por motivo');
+      tasks.finish('dev', 'done');
+      await new Promise(setImmediate);
+      assert.equal(f.created.length, 2, 'o comando acabou sozinho');
+    }
+    f.chat.dispose();
+  }
+});
+
+const claudeSoon = "You've hit your 5-hour limit · resets in 10 minutes";
+/** Um pedido parado por cota, com um servidor em segundo plano. */
+async function waiting(options, before = async () => {}) {
+  const f = controller(options), flush = () => new Promise(setImmediate);
+  await f.receive({ command: 'ready' });
+  await f.receive({ command: 'send', text: 'corrija' });
+  await before(f, flush);
+  const agent = f.created.at(-1), { tasks, emit } = agent.options;
+  tasks.add({ id: 'dev', kind: 'shell', name: 'npm run dev', background: true });
+  emit({ type: 'done', quota: f.last().provider === 'claude' ? claudeSoon : codexLimit });
+  await flush();
+  return { f, agent, tasks, emit, flush, queue: () => Array.from(f.last().queue, (item) => [item.text, item.paused]) };
+}
+
+test('sem resposta ao aviso, o próprio agente continua quando a cota dele volta, sem encerrar o servidor', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.parse('2026-12-24T12:00:00Z') });
+  const { f, agent, tasks, flush } = await waiting();
+  assert.equal(f.state.warnings.length, 1);
+  t.mock.timers.tick(10 * 60_000); await flush();
+  assert.equal(agent.calls.length, 1, 'ainda falta a folga de um minuto');
+  t.mock.timers.tick(60_000); await flush();
+  assert.equal(f.created.length, 1);
+  assert.deepEqual([agent.calls.length, agent.calls[1][1], f.last().provider], [2, 'corrija', 'claude']);
+  assert.match(agent.calls[1][3], /stopped at a usage limit/);
+  assert.equal(tasks.isRunning('dev'), true);
+  assert.equal(f.items().filter((item) => item.kind === 'user').length, 1);
+  f.chat.dispose();
+});
+
+test('se o agente da aba é o primeiro a ter cota, ele espera a hora sem pedir para encerrar nada', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.parse('2026-12-24T12:00:00Z') });
+  const { f, agent, tasks, flush } = await waiting({ saved: { provider: 'codex' } }, async (f, flush) => {
+    f.created[0].options.emit({ type: 'done', quota: 'You’ve hit your usage limit. Try again in 9 hours.' });
+    await flush();
+  });
+  assert.equal(f.last().provider, 'claude');
+  assert.deepEqual([f.state.warnings.length, f.last().busy, !!agent.disposed], [0, true, false]);
+  assert.match(f.items().at(-1).text, /Retomada prevista com Claude Code/);
+  t.mock.timers.tick(11 * 60_000); await flush();
+  assert.deepEqual([f.created.length, agent.calls[1][1], tasks.isRunning('dev')], [2, 'corrija', true]);
+  f.chat.dispose();
+});
+
+test('durante a espera por cota, Parar interrompe o turno que uma tarefa acordou e devolve o pedido à fila', async () => {
+  const { f, agent, tasks, emit, flush, queue } = await waiting();
+  emit({ type: 'turn' });
+  await f.receive({ command: 'stop' });
+  assert.deepEqual(Array.from(agent.calls.at(-1)), ['interrupt']);
+  assert.equal(f.last().busy, true, 'só acaba quando o agente confirma');
+  // A tarefa que termina no meio não pode religar a troca.
+  tasks.finish('dev', 'done'); await flush();
+  emit({ type: 'done' }); await flush();
+  assert.deepEqual([f.created.length, f.last().busy, queue()], [1, false, [['corrija', true]]]);
+  f.chat.dispose();
+});
+
+test('um turno acordado durante a espera não faz o pedido sumir nem é cortado pela troca', async () => {
+  for (const error of ['API Error: 500 Internal server error', undefined]) {
+    const { f, tasks, emit, flush, queue } = await waiting();
+    emit({ type: 'turn' });
+    tasks.finish('dev', 'done'); await flush();
+    assert.equal(f.created.length, 1, 'o turno em andamento termina antes');
+    emit({ type: 'done', error }); await flush();
+    assert.deepEqual([f.created.length, f.last().busy, queue()], [1, false, [['corrija', true]]]);
+    f.chat.dispose();
+  }
+  // Se ele também bate no limite, a troca segue.
+  const { f, tasks, emit, flush } = await waiting();
+  emit({ type: 'turn' });
+  tasks.finish('dev', 'done'); await flush();
+  emit({ type: 'done', quota: claudeSoon }); await flush();
+  assert.deepEqual([f.created.length, f.last().provider, f.created[1]?.calls[0][1]], [2, 'codex', 'corrija']);
+  f.chat.dispose();
+});
+
+test('no Codex que não encerra um comando sozinho, encerrá-lo pela lista durante a espera libera a troca', async () => {
+  const { RestartNeeded } = require(path.join(OUT, 'chat-tasks.js'));
+  for (const confirm of [undefined, 'Reiniciar']) {
+    const { f, agent, flush } = await waiting({ saved: { provider: 'codex' } });
+    agent.stopTask = async () => { throw new RestartNeeded(); };
+    f.state.confirm = confirm;
+    await f.receive({ command: 'stopTask', id: 'dev' }); await flush();
+    assert.equal(f.state.warnings.length, 2);
+    assert.equal(f.items().filter((item) => item.kind === 'error').length, 1, 'sem pedir para esperar uma resposta que não existe');
+    assert.deepEqual([f.created.length, f.last().provider, f.last().busy], confirm ? [2, 'claude', true] : [1, 'codex', true]);
+    if (confirm) { assert.equal(f.created[1].calls[0][1], 'corrija'); }
+    f.chat.dispose();
+  }
+});
+
+test('encerrar o que o aviso listou não encerra o que começou depois dele', async () => {
+  const f = controller();
+  let answer;
+  f.state.confirm = new Promise((resolve) => { answer = resolve; });
+  await f.receive({ command: 'ready' });
+  await f.receive({ command: 'send', text: 'suba o servidor e corrija' });
+  const { tasks, emit } = f.created[0].options;
+  tasks.add({ id: 'dev', kind: 'shell', name: 'npm run dev', background: true });
+  emit({ type: 'done', quota: claudeLimit });
+  tasks.add({ id: 'novo', kind: 'agent', name: 'Novo', background: true });
+  answer('Encerrar e continuar');
+  await new Promise(setImmediate);
+  assert.ok(!f.created[0].disposed);
+  assert.equal(tasks.isRunning('novo'), true);
+  // Com o subagente pronto, o aviso volta com a lista atual.
+  tasks.finish('novo', 'done');
+  await new Promise(setImmediate);
+  assert.equal(f.state.warnings.length, 2);
+  assert.equal(f.created[1].calls[0][1], 'suba o servidor e corrija');
+  f.chat.dispose();
+});
+
+test('sem ninguém para continuar, o pedido volta uma vez só à fila, também num turno que o Claude começou sozinho', async () => {
+  const f = controller();
+  await f.receive({ command: 'ready' });
+  f.logins.notInstalled = ['codex'];
+  await f.receive({ command: 'send', text: 'corrija com agentes' });
+  const { emit } = f.created[0].options;
+  emit({ type: 'done' });
+  await new Promise(setImmediate);
+  const queued = () => Array.from(f.last().queue, (item) => [item.text, item.paused]);
+  emit({ type: 'turn' });
+  emit({ type: 'done', quota: claudeLimit });
+  assert.deepEqual(queued(), [['corrija com agentes', true]]);
+  // Outro turno sozinho, já com o Codex: o pedido está na fila e espera a pessoa.
+  f.logins.notInstalled = [];
+  emit({ type: 'turn' });
+  emit({ type: 'done', quota: claudeLimit });
+  await new Promise(setImmediate);
+  assert.equal(f.created.length, 1);
+  assert.deepEqual(queued(), [['corrija com agentes', true]]);
+  f.chat.dispose();
+});
+
+test('um limite sem hora marcada só vale até a mensagem seguinte, e compactar não é uma', async () => {
+ for (const compact of [false, true]) {
+  const f = controller();
+  await f.receive({ command: 'ready' });
+  await f.receive({ command: 'send', text: 'um' });
+  f.created[0].options.emit({ type: 'done', quota: "You've hit your weekly limit" });
+  await new Promise(setImmediate);
+  f.created[1].options.emit({ type: 'done' });
+  await new Promise(setImmediate);
+  await f.receive(compact ? { command: 'compact' } : { command: 'send', text: 'dois' });
+  if (compact) {
+    assert.equal(f.created[1].calls.at(-1)[1], '/compact');
+    f.created[1].options.emit({ type: 'done' });
+    await new Promise(setImmediate);
+    f.created[1].options.emit({ type: 'turn' });
+  }
+  f.created[1].options.emit({ type: 'done', quota: codexLimit });
+  await new Promise(setImmediate);
+  assert.equal(f.created.length, compact ? 2 : 3);
+  if (!compact) { assert.equal(f.last().provider, 'claude'); assert.equal(f.created[2].calls[0][1], 'dois'); }
+  f.chat.dispose();
+ }
+});
+
+test('o login separa quem não está instalado de quem está sem login', async () => {
+  let missingAtLogin;
+  const disposable = () => ({ dispose() {} }), bins = { claude: '/bin/claude' };
+  const stubs = { vscode: { EventEmitter: class { event = disposable; fire() {} dispose() {} }, window: { onDidCloseTerminal: disposable, onDidChangeWindowState: disposable }, extensions: { getExtension: () => undefined, onDidChange: disposable } },
+    './chat-agents': { findCodex: async () => bins.codex, signedOut: async () => { missingAtLogin = Array.from(logins.notInstalled); return true; } }, './plugins': { findClaude: async () => bins.claude }, './i18n': { t: String } };
+  const module = { exports: {} }, filename = path.join(OUT, 'login.js');
+  vm.runInNewContext(fs.readFileSync(filename, 'utf8'), { module, exports: module.exports, require: (id) => stubs[id] }, { filename });
+  const logins = new module.exports.LoginController();
+  await logins.refresh();
+  assert.deepEqual(missingAtLogin, ['codex'], 'vale antes da resposta das CLIs');
+  assert.deepEqual([Array.from(logins.signedOut), Array.from(logins.notInstalled)], [['claude'], ['codex']]);
+  bins.codex = '/bin/codex';
+  await logins.refresh();
+  assert.deepEqual([Array.from(logins.signedOut), Array.from(logins.notInstalled)], [['claude', 'codex'], []]);
+});
+
+test('sem troca em caso de parada, comando local, opção desligada, falta de login, agente não instalado ou citação', async () => {
+  for (const reason of ['stop', 'command', 'disabled', 'login', 'missing', 'quote']) {
     const f = controller();
     await f.receive({ command: 'ready' });
     if (reason === 'disabled') f.state.autoTransfer = false;
     if (reason === 'login') f.logins.signedOut = ['codex'];
+    if (reason === 'missing') f.logins.notInstalled = ['codex'];
     await f.receive({ command: 'send', text: reason === 'command' ? '/context' : 'continue' });
     if (reason === 'stop') await f.receive({ command: 'stop' });
     f.created[0].options.emit({ type: 'done', error: reason === 'quote' ? 'O teste citou ' + claudeLimit : claudeLimit });
     await new Promise(setImmediate);
     assert.equal(f.created.length, 1);
     assert.equal(f.last().busy, false);
+    assert.equal(f.last().provider, 'claude');
     f.chat.dispose();
   }
 });

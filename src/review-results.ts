@@ -134,14 +134,24 @@ export interface ReviewProjection {
 	pendingParts: number | null;
 	canAcceptCurrent: boolean;
 }
-export function projectReview(review: SharedReview | undefined, observed?: ReviewContent): ReviewProjection {
+/** Tamanho do diff de cada revisão. Só vale enquanto os dois textos são os mesmos: a revisão pode manter o número e trocar de texto. Quem guarda o cache tira dele o que saiu da tela. */
+export type ReviewDiffCache = Map<string, { file: string; base: string; expected: string; parts: number; added: number; removed: number }>;
+export function reviewDiff(file: string, firstId: string | undefined, base: string, expected: string, cache: ReviewDiffCache): { parts: number; added: number; removed: number } {
+	const key = `${file}\0${firstId}`, known = cache.get(key);
+	if (known?.base === base && known.expected === expected) { return known; }
+	const { lines } = diffLines(base, expected);
+	const diff = { file, base, expected, parts: groupsOf(lines).length, added: lines.filter((line) => line.kind === 'add').length, removed: lines.filter((line) => line.kind === 'del').length };
+	cache.set(key, diff);
+	return diff;
+}
+export function projectReview(review: SharedReview | undefined, observed?: ReviewContent, cache: ReviewDiffCache = new Map()): ReviewProjection {
 	if (!review) { return { phase: 'unavailable' as const, revision: undefined, blockedReason: null, acceptedParts: 0, rejectedParts: 0, pendingParts: null, canAcceptCurrent: false }; }
 	const external = observed && review.phase === 'pending' && !sameContent(review.expected, observed);
 	const reason = external ? 'externalChange' : review.blockReason;
 	const phase = external ? 'blocked' as const : review.phase;
 	let pendingParts: number | null = null;
 	if (review.base.kind !== 'unavailable' && review.expected.kind !== 'unavailable') {
-		pendingParts = phase === 'complete' ? 0 : groupsOf(diffLines(review.base.kind === 'text' ? review.base.text : '', review.expected.kind === 'text' ? review.expected.text : '').lines).length;
+		pendingParts = phase === 'complete' ? 0 : reviewDiff(review.file, review.firstId, review.base.kind === 'text' ? review.base.text : '', review.expected.kind === 'text' ? review.expected.text : '', cache).parts;
 		// Existence is a pending structural decision even when both textual projections are empty.
 		if (phase !== 'complete' && review.base.kind !== review.expected.kind && pendingParts === 0) { pendingParts = 1; }
 	}

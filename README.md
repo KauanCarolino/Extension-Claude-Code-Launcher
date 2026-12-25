@@ -74,7 +74,7 @@ The launcher runs where your workspace is, like the official extension: in WSL, 
 | `claudeCodeLauncher.historyRetentionDays` | `30` | Days to keep reviewed history; `0` keeps it |
 | `claudeCodeLauncher.historyMaxStorageMB` | `128` | Storage budget; new captures pause when it is reached |
 | `claudeCodeLauncher.manageEditorGroups` | `false` | Lets the launcher keep file tabs out of the chat's editor group |
-| `claudeCodeLauncher.chat.autoTransfer` | `true` | At a usage limit, Launcher Chat waits for background tasks to finish and sends the request, attachments and recent context to the other provider (Anthropic or OpenAI). If both reach their limits, keep the tab open to resume at the earliest known reset. Use **Stop** to cancel. If no reset time is known, resume from the queue. |
+| `claudeCodeLauncher.chat.autoTransfer` | `true` | At a usage limit, Launcher Chat waits for subagents to finish, asks before stopping background commands and sends the request, attachments and recent context to the other provider (Anthropic or OpenAI). If both reach their limits, keep the tab open to resume at the earliest known reset. Use **Stop** to cancel. If no reset time is known, resume from the queue. |
 | `claudeCodeLauncher.defaultChat` | `auto` | Chat for shortcuts and new tabs |
 | `claudeCodeLauncher.showStatusBarItem` | `true` | Shows the default chat in the status bar |
 | `claudeCodeLauncher.hookExecutionMode` | `auto` | How the hook is registered; `disabled` turns it off |

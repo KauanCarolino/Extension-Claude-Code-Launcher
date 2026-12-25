@@ -54,6 +54,8 @@ export interface SummaryItem {
 	file: string;
 	dir: string;
 	action: string;
+	created: boolean;
+	deleted: boolean;
 	added: number;
 	removed: number;
 	status: ReviewResolution | null;
@@ -80,8 +82,10 @@ export function changesSummary(items: readonly SummaryItem[]): string {
 		groups.set(key, group);
 		const path = (item.dir ? `${item.dir}/` : '') + item.file;
 		const prior = group.files.get(path);
+		// Editar o arquivo que o próprio pedido criou não muda a ação dele, a menos que ele tenha sido apagado no caminho.
+		const action = prior?.created && !prior.deleted && !item.deleted ? prior.action : item.action;
 		group.files.set(path, prior
-			? { ...prior, action: item.action, added: prior.added + item.added, removed: prior.removed + item.removed, status: item.status, count: prior.count + 1 }
+			? { ...prior, action, deleted: item.deleted, added: prior.added + item.added, removed: prior.removed + item.removed, status: item.status, count: prior.count + 1 }
 			: { ...item, count: 1 });
 		const reason = item.reason ? oneLine(item.reason.split(/\n\s*\n/)[0] ?? '', 280) : '';
 		if (reason && !group.reasons.includes(reason)) { group.reasons.push(reason); }

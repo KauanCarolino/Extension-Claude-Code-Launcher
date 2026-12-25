@@ -74,7 +74,7 @@ O launcher roda onde o workspace está, como a extensão oficial: no WSL, por SS
 | `claudeCodeLauncher.historyRetentionDays` | `30` | Dias de histórico revisado; `0` mantém tudo |
 | `claudeCodeLauncher.historyMaxStorageMB` | `128` | Orçamento de armazenamento; ao atingi-lo, novas capturas pausam |
 | `claudeCodeLauncher.manageEditorGroups` | `false` | Deixa o launcher tirar abas de arquivo do grupo do chat |
-| `claudeCodeLauncher.chat.autoTransfer` | `true` | Ao atingir a cota, o Chat do Launcher espera as tarefas em segundo plano terminarem e envia o pedido, os anexos e o contexto recente ao outro provedor (Anthropic ou OpenAI). Se ambos atingirem a cota, aguarda a primeira renovação conhecida com a aba aberta. Use **Parar** para cancelar. Sem horário conhecido, retome pela fila. |
+| `claudeCodeLauncher.chat.autoTransfer` | `true` | Ao atingir a cota, o Chat do Launcher espera os subagentes terminarem, pergunta antes de encerrar comandos em segundo plano e envia o pedido, os anexos e o contexto recente ao outro provedor (Anthropic ou OpenAI). Se ambos atingirem a cota, aguarda a primeira renovação conhecida com a aba aberta. Use **Parar** para cancelar. Sem horário conhecido, retome pela fila. |
 | `claudeCodeLauncher.defaultChat` | `auto` | Chat dos atalhos e das novas abas |
 | `claudeCodeLauncher.showStatusBarItem` | `true` | Mostra o chat padrão na barra de status |
 | `claudeCodeLauncher.hookExecutionMode` | `auto` | Como o hook é registrado; `disabled` desliga |

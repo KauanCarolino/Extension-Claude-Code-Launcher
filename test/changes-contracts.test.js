@@ -308,3 +308,79 @@ test('accepting everything records the good files together and accepts a file to
   assert.equal(results[2].content, 'unchanged'); assert.equal(fs.readFileSync(items[1].file, 'utf8'), 'after');
   assert.equal(store.get().statuses.a, 'accepted'); assert.equal(store.get().statuses.c, 'accepted'); assert.equal(store.get().statuses.b, 'accepted');
 });
+
+const conversationFiles = f => [{ ...captured(f, 'mine', 'mine.txt'), session: 'A' }, { ...captured(f, 'theirs', 'theirs.txt'), session: 'B' },
+  { ...captured(f, 'shared-b', 'shared.txt', 'v0', 'v1'), session: 'B' }, { ...captured(f, 'shared-a', 'shared.txt', 'v1', 'v2'), session: 'A' }];
+test('os botões gerais do painel decidem só os arquivos que ele lista; os comandos continuam em todos', async t => {
+  for (const [command, status, contents] of [['rejectAll', 'rejected', ['before', 'v0']], ['acceptAll', 'accepted', ['after', 'v2']]]) await t.test(command, async sub => {
+    const f = fixture(sub), store = await seed(f, conversationFiles(f)), read = name => fs.readFileSync(path.join(f.root, name), 'utf8');
+    f.controller.setActiveChat({ sessions: ['A'], title: 'Conversa A', elsewhere: ['B'] });
+    assert.deepEqual(published(f.controller).files.map(item => item.file).sort(), ['mine.txt', 'shared.txt']);
+    await f.controller.handleMessage({ command }, { postMessage: async () => undefined }, false);
+    const statuses = store.get().statuses;
+    assert.deepEqual([statuses.mine, statuses['shared-a'], statuses['shared-b'], statuses.theirs], [status, status, status, undefined]);
+    assert.deepEqual([read('mine.txt'), read('shared.txt'), read('theirs.txt')], [...contents, 'after']);
+    if (command === 'rejectAll') { assert.match(f.warnings[0], /em 2 arquivos\?/); }
+    await f.controller[command === 'rejectAll' ? 'rejectEverything' : 'acceptEverything']();
+    assert.equal(store.get().statuses.theirs, status);
+  });
+});
+
+test('"Desfazer" numa notificação desfaz a recusa dela, e nunca outra', async t => {
+  const f = fixture(t), a = captured(f, 'a', 'a.txt'), b = captured(f, 'b', 'b.txt'), store = await seed(f, [a, b]), notices = [];
+  f.vscode.window.showInformationMessage = (message, ...actions) => new Promise(resolve => { notices.push({ message, actions, resolve }); });
+  for (const item of [a, b]) { f.controller.report(await f.controller.revert(f.controller.pendingGroups().filter(([{ file }]) => file === item.file))); }
+  const [ofA, ofB] = notices, read = item => fs.readFileSync(item.file, 'utf8');
+  assert.equal(ofA.actions[0], 'Desfazer'); assert.deepEqual([read(a), read(b)], ['before', 'before']);
+  await f.controller.undoReject(); assert.deepEqual([read(a), read(b)], ['before', 'after'], 'o comando geral desfaz a última');
+  const shown = notices.length; ofB.resolve('Desfazer'); await until(() => notices.length > shown, 'sem resposta ao Desfazer');
+  assert.equal(notices.at(-1).message, 'Não há recusa para desfazer.');
+  assert.equal(read(a), 'before'); assert.equal(store.get().statuses.a, 'rejected');
+  f.controller.report(await f.controller.revert(f.controller.pendingGroups()));
+  ofA.resolve('Desfazer'); await until(() => read(a) === 'after' && !store.get().statuses.a, 'a recusa da notificação não foi desfeita');
+  assert.equal(read(b), 'before'); assert.equal(store.get().statuses.b, 'rejected');
+});
+
+test('publicar de novo reaproveita o diff das revisões que não mudaram e a limpeza completa o descarta', async t => {
+  const f = fixture(t), items = [captured(f, 'a1', 'a.txt', 'one\n', 'two\n'), captured(f, 'a2', 'a.txt', 'two\n', 'three\nfour\n'), captured(f, 'b', 'b.txt')];
+  f.policy(); await seed(f, items);
+  const project = () => { f.controller.summaryCache.clear(); return published(f.controller).files.find(item => item.file === 'a.txt'); };
+  const first = project(), diffs = [...f.controller.reviewDiffs.values()];
+  assert.equal(diffs.length, 2); assert.deepEqual([first.pendingParts, first.added, first.removed], [1, 2, 1]);
+  assert.deepEqual(project(), first); assert([...f.controller.reviewDiffs.values()].every((diff, index) => diff === diffs[index]), 'o diff foi refeito');
+  await f.controller.clearAllReviewData(); assert.equal(f.controller.reviewDiffs.size, 0);
+});
+
+test('com muitos arquivos pendentes, publicar de novo não refaz nenhum diff; os que saem da tela são descartados', async t => {
+  const options = {}, f = fixture(t, options); f.policy();
+  await seed(f, Array.from({ length: 600 }, (_, index) => captured(f, 'm' + index, `m${index}.txt`)));
+  const publish = () => { options.autoRefresh = true; f.controller.publish(); options.autoRefresh = false; };
+  const project = () => { f.controller.summaryCache.clear(); published(f.controller); publish(); return [...f.controller.reviewDiffs.values()]; };
+  const first = project(); assert.equal(first.length, 600);
+  const same = () => { const again = project(); return again.length === 600 && again.every((diff, index) => diff === first[index]); };
+  assert(same(), 'o diff foi refeito');
+  // A pasta aberta por link simbólico: a edição guarda outro caminho para a mesma revisão.
+  f.controller.entries.forEach((item) => { const real = item.file; item.file = real.replace(f.root, f.root + '-link'); f.controller.resourceAliases.set(item.file, real); });
+  assert(same(), 'o caminho do link descartou os diffs');
+  f.controller.entries.forEach((item) => { item.file = f.controller.resourceAliases.get(item.file); });
+  await f.controller.acceptEverything(); publish();
+  assert(f.controller.reviewDiffs.size <= 60, 'o que foi decidido e saiu do histórico exibido continua guardado');
+});
+
+test('a aba limpa de um arquivo que a IA apagou não bloqueia a recusa; recriado ou com alterações, bloqueia', async t => {
+  const f = fixture(t), item = captured(f, 'gone', 'gone.txt'); item.after = snapshot(undefined);
+  fs.writeFileSync(item.file, 'before'); const document = f.openDocument(item.file); fs.unlinkSync(item.file); await seed(f, [item]);
+  const phase = () => { f.controller.summaryCache.clear(); return published(f.controller).files[0].phase; };
+  assert.equal(phase(), 'pending');
+  document.isDirty = true; assert.equal(phase(), 'blocked'); document.isDirty = false;
+  fs.writeFileSync(item.file, 'before'); assert.equal(phase(), 'blocked'); fs.unlinkSync(item.file);
+  await f.controller.executeReviewDecision(item.file, { action: 'reject' }); assert.equal(fs.readFileSync(item.file, 'utf8'), 'before');
+});
+
+test('a chamada que não aparece no transcript é procurada um número limitado de vezes', async t => {
+  let reads = 0;
+  const f = fixture(t, { sessions: { async findTurnToolUse() { reads++; return undefined; } } });
+  f.policy(); await seed(f, [{ ...metadataEntry(f, 'command'), tool: 'Command', toolUseId: undefined }]);
+  for (let index = 0; index < 15; index++) { await f.controller.meta.fill(); }
+  assert.equal(reads, 10);
+});

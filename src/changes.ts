@@ -1,5 +1,4 @@
 import * as vscode from 'vscode';
-import { computeDiff } from './diff';
 import { type ActiveChat, fileKey, isBlobHash, RawEntry, resolveSnapshot } from './logic';
 import { RequestInfo, sessionsDir, clearTranscriptMetadataForRoots, transcriptMetadataCacheCount } from './sessions';
 import { activeReview, contentOfSnapshot, copyReview, ingestEntries, planReviewDecision, ReviewDecisionRequest, ReviewError, ReviewResolution, SharedReview } from './review';
@@ -19,7 +18,7 @@ import { htmlLanguage, plural, t, webviewDictionaryScript } from './i18n';
 import { remoteName } from './remote';
 import { assessStoragePath, readLogFile, readVerifiedBlob, safeReadText, validateMessage, validateSavedMeta, retentionCandidates, CaptureDiagnostics, readCaptureDiagnostics } from './history';
 import { captureHealth, CaptureConfiguration, retainCaptureEvidence } from './capture-health';
-import { projectReview, operationView, pendingOperationView, ReviewItemResult, blockedReviewResult, ReviewResultError, formatReviewItemResult } from './review-results';
+import { projectReview, reviewDiff, ReviewDiffCache, operationView, pendingOperationView, ReviewItemResult, blockedReviewResult, ReviewResultError, formatReviewItemResult } from './review-results';
 import { inventoryPurge, planPurge, summarizePurge, PurgeInventory, PurgeEffect, PurgeReport, PurgeReason, PurgeMemory, PURGE_MEMORY_PATHS } from './purge-plan';
 import { describeReason } from './messages';
 import { BaseView, FileSummary, ViewEntry, changesSummary, basename, capitalize, commandWarning, countFiles, errorCode, explain, purgeFailureReason, purgeInventoryText, purgeReportText, toViewEntry, HOOK_SCRIPT_DIFFERS, NODE_MISSING, MAX_HISTORY } from './changes-view';
@@ -149,6 +148,8 @@ export class ChangesController implements
 	/** Diff e textos de cada edição (a edição não muda depois de gravada). */
 	private readonly viewCache = new Map<string, BaseView>();
 	private readonly summaryCache = new Map<string, FileSummary>();
+	/** Diff de cada revisão, reaproveitado entre publicações enquanto o arquivo está pendente ou no histórico exibido. */
+	private readonly reviewDiffs: ReviewDiffCache = new Map();
 	/** Texto de cada blob já lido: hash → texto. */
 	private blobCache = new Map<string, string>();
 	/** Pasta do workspace (uri) de cujo log veio cada edição. */
@@ -250,7 +251,7 @@ export class ChangesController implements
 			this.stores.clear(); this.sharedReviews.clear(); this.fileStores.clear(); this.resourceAliases.clear(); this.ambiguousResources.clear();
 			this.entries = []; this.undoStack.splice(0); this.status.clear(); this.logCache.clear(); this.entryFolder.clear(); this.ordinals.clear();
 			clearTranscriptMetadataForRoots((vscode.workspace.workspaceFolders ?? []).filter((folder) => folder.uri.scheme === 'file').map((folder) => sessionsDir(folder.uri.fsPath)));
-			this.meta.clear(); this.blobCache.clear(); this.viewCache.clear(); this.summaryCache.clear();
+			this.meta.clear(); this.blobCache.clear(); this.viewCache.clear(); this.summaryCache.clear(); this.reviewDiffs.clear();
 			this.stateText.clear(); this.comparisonTexts.clear(); this.decorated.clear(); this.lastOperationResults.clear();
 			this.captureEvidence.clear(); this.captureHealthStates.clear(); this.captureWarnings.clear(); this.hookWarnings.clear(); this.runtimeWarnings.clear(); this.nextHousekeeping.clear(); this.recoveryOffered.clear(); this.storeErrors.clear();
 		});
@@ -389,7 +390,9 @@ export class ChangesController implements
 		const uri = vscode.Uri.file(review.file).toString();
 		const document = vscode.workspace.textDocuments.find((item) => item.uri.toString() === uri && !item.isClosed);
 		const bom = review.expected.kind === 'text' && review.expected.text.startsWith('\uFEFF') ? '\uFEFF' : '';
-		return projectReview(review, document && { kind: 'text', text: bom + document.getText() });
+		// Como em observeResource: a aba limpa de um arquivo que não existe mais só guarda o texto antigo.
+		const gone = review.expected.kind === 'absent' && document && !document.isDirty && !nodeFs.existsSync(review.file);
+		return projectReview(review, document && !gone ? { kind: 'text', text: bom + document.getText() } : undefined, this.reviewDiffs);
 	}
 
 	async compareReview(file: string): Promise<void> {
@@ -666,7 +669,7 @@ export class ChangesController implements
 				try { await this.context.workspaceState.update(UNDO_KEY, []); await this.context.workspaceState.update(STATUS_KEY, {}); await this.context.workspaceState.update(LEGACY_REVIEWED_KEY, []); this.undoStack.splice(0); }
 				catch { memorySucceeded = false; memoryFailed = true; }
 			} else { memorySucceeded = false; }
-			this.meta.clear(); this.blobCache.clear(); this.viewCache.clear(); this.summaryCache.clear(); this.comparisonTexts.clear(); this.lastOperationResults.clear(); this.stateText.clear();
+			this.meta.clear(); this.blobCache.clear(); this.viewCache.clear(); this.summaryCache.clear(); this.reviewDiffs.clear(); this.comparisonTexts.clear(); this.lastOperationResults.clear(); this.stateText.clear();
 			clearTranscriptMetadataForRoots(folders.filter((folder) => folder.uri.scheme === 'file').map((folder) => sessionsDir(folder.uri.fsPath)));
 			for (const run of runs) {
 				try {
@@ -694,7 +697,7 @@ export class ChangesController implements
 			const saved = this.context.workspaceState.get<unknown>(UNDO_KEY, []); if (!Array.isArray(saved)) { return { undoCount: null, cacheCount: null, complete: false }; }
 			const undoCount = saved.length + [...this.stores.values()].reduce((count, store) => count + store.get().undo.filter((item) => item.phase !== 'consumed').length, 0);
 			const roots = (vscode.workspace.workspaceFolders ?? []).filter((folder) => folder.uri.scheme === 'file').map((folder) => sessionsDir(folder.uri.fsPath));
-			return { undoCount, cacheCount: this.meta.size + this.blobCache.size + this.viewCache.size + this.summaryCache.size + this.comparisonTexts.size + this.lastOperationResults.size + this.stateText.size + transcriptMetadataCacheCount(roots), complete: true };
+			return { undoCount, cacheCount: this.meta.size + this.blobCache.size + this.viewCache.size + this.summaryCache.size + this.reviewDiffs.size + this.comparisonTexts.size + this.lastOperationResults.size + this.stateText.size + transcriptMetadataCacheCount(roots), complete: true };
 		} catch { return { undoCount: null, cacheCount: null, complete: false }; }
 	}
 	private forgetCapture(folder: vscode.WorkspaceFolder): void { const key = folder.uri.toString(); this.captureEvidence.delete(key); this.captureHealthStates.delete(key); this.captureWarnings.delete(key); this.runtimeWarnings.delete(key); }
@@ -732,15 +735,13 @@ export class ChangesController implements
 	// ---- Aceitar e recusar ---------------------------------------------------------
 
 	/** Mantém tudo como o Claude deixou e tira os arquivos da lista de pendentes. */
-	async acceptEverything(): Promise<void> {
-		const groups = this.pendingGroups();
+	async acceptEverything(groups = this.pendingGroups()): Promise<void> {
 		if (groups.length > 0) {
 			this.report(await this.accept(groups));
 		}
 	}
 
-	async rejectEverything(): Promise<void> {
-		const groups = this.pendingGroups();
+	async rejectEverything(groups = this.pendingGroups()): Promise<void> {
 		if (groups.length === 0) {
 			return;
 		}
@@ -754,21 +755,22 @@ export class ChangesController implements
 		}
 	}
 
-	/** Undo only successful individual items; conflicts retain their recovery. */
-	async undoReject(): Promise<void> {
+	/** Undo only successful individual items; conflicts retain their recovery. `results`: só a recusa que esta notificação descreve. */
+	async undoReject(results?: readonly ReviewItemResult[]): Promise<void> {
 		if (this.maintenance) { throw new ReviewError('maintenanceInProgress'); }
-		const all = [...this.stores.values()].flatMap((store) => store.get().undo.filter((item) => item.phase !== 'consumed').map((item) => ({ store, item })));
+		const operations = results && new Set(results.map((result) => result.operationId));
+		const all = [...this.stores.values()].flatMap((store) => store.get().undo.filter((item) => item.phase !== 'consumed' && (!operations || operations.has(item.operationId))).map((item) => ({ store, item })));
 		const last = all.sort((a, b) => String(a.item.completedAt || a.item.createdAt || '').localeCompare(String(b.item.completedAt || b.item.createdAt || ''))).at(-1);
 		if (!last) { void vscode.window.showInformationMessage(t('Não há recusa para desfazer.')); return; }
-		const batch = last.item.batchId || last.item.id; const results: ReviewItemResult[] = [];
+		const batch = last.item.batchId || last.item.id; const undone: ReviewItemResult[] = [];
 		for (const { store, item } of all.filter(({ item }) => (item.batchId || item.id) === batch).reverse()) {
 			const operation = undoItemDetailed(store, item.id, this.resourceAdapter(store)); this.activeOperations.add(operation);
-			try { const outcome = await operation; results.push(outcome.result); this.rememberOperation(outcome.result); }
-			catch (error) { const result = blockedReviewResult(item.file, item.ids, 'undo', error); result.content = 'unknown'; result.outcome = 'failed'; this.rememberOperation(result); results.push(result); }
+			try { const outcome = await operation; undone.push(outcome.result); this.rememberOperation(outcome.result); }
+			catch (error) { const result = blockedReviewResult(item.file, item.ids, 'undo', error); result.content = 'unknown'; result.outcome = 'failed'; this.rememberOperation(result); undone.push(result); }
 			finally { this.activeOperations.delete(operation); }
 		}
 		this.synchronizeViews(); this.summaryCache.clear(); this.publish();
-		this.report(results);
+		this.report(undone);
 	}
 
 	/** `tools`: as ferramentas que a conversa usou depois do ponto; as edições de subagentes e de comandos vêm pela sessão e pela hora. */
@@ -831,6 +833,12 @@ export class ChangesController implements
 		return this.entries.filter((entry) => focus.has(entry.session ?? '') || !this.status.has(entry.id) && !elsewhere.has(entry.session ?? ''));
 	}
 
+	/** Os arquivos pendentes que o painel lista agora, cada um com todas as suas edições: decidir vale para o arquivo inteiro. */
+	private visibleGroups(): RawEntry[][] {
+		const visible = new Set(this.visibleEntries());
+		return this.pendingGroups().filter((list) => list.some((entry) => visible.has(entry)));
+	}
+
 	/** Copia um resumo em markdown das mudanças visíveis, agrupado por pedido, para a descrição de um PR. */
 	async copySummary(): Promise<void> {
 		if (this.disposed) { return; }
@@ -839,7 +847,8 @@ export class ChangesController implements
 		const markdown = changesSummary(entries.map((entry) => {
 			const view = this.viewOf(entry), request = this.meta.requestCache.get(entry.id);
 			return { file: view.file, dir: view.dir, action: view.action, added: view.added + view.modified, removed: view.removed + view.modified,
-				status: this.status.get(entry.id) ?? null, requestId: request?.id ?? null, request: request?.text ?? null, reason: this.reasonOf(entry) };
+				status: this.status.get(entry.id) ?? null, requestId: request?.id ?? null, request: request?.text ?? null, reason: this.reasonOf(entry),
+				created: entry.before?.exists === false && entry.after?.exists === true, deleted: entry.after?.exists === false };
 		}));
 		await vscode.env.clipboard.writeText(markdown);
 		const files = new Set(entries.map((entry) => entry.file)).size;
@@ -854,8 +863,8 @@ export class ChangesController implements
 		if (!requestId || entries.length === 0) {
 			return;
 		}
-		const requestIds = new Set(entries.map((entry) => entry.id));
-		const groups = this.pendingGroups().filter((list) => list.some((entry) => requestIds.has(entry.id)) && this.getSharedReview(list[0].file)?.ids.every((id) => requestIds.has(id)));
+		const groups = this.requestGroups(requestId);
+		if (!groups.length) { void vscode.window.showInformationMessage(t('Os arquivos deste pedido também têm mudanças de outros pedidos. Recuse-os um a um.')); return; }
 		const text = this.meta.requestCache.get(entries[0].id)?.text ?? '';
 		const ok = await confirm(
 			t('Desfazer o pedido "{0}"?', text),
@@ -908,7 +917,7 @@ export class ChangesController implements
 	}
 
 	private report(results: readonly ReviewItemResult[]): void {
-		showReviewReport(results, { isDisposed: () => this.disposed, undo: () => this.undoReject() });
+		showReviewReport(results, { isDisposed: () => this.disposed, undo: () => this.undoReject(results) });
 	}
 
 	private resourceAdapter(store: ReviewStore): ResourceAdapter { return reviewResourceAdapter(store.root, () => this.disposed); }
@@ -962,10 +971,10 @@ export class ChangesController implements
 				await this.openFile(message.id);
 				return;
 			case 'acceptAll':
-				await this.acceptEverything();
+				await this.acceptEverything(this.visibleGroups());
 				return;
 			case 'rejectAll':
-				await this.rejectEverything();
+				await this.rejectEverything(this.visibleGroups());
 				return;
 			case 'acceptFile':
 				await this.acceptFile(message.key, message.revision);
@@ -1065,6 +1074,9 @@ export class ChangesController implements
 		}
 
 		const groups = this.pendingGroups();
+		// Numa pasta aberta por link simbólico, a revisão usa o caminho real, e a edição, o do link.
+		const shown = new Set([...groups.map((list) => list[0].file), ...this.entries.slice(0, MAX_HISTORY).map((entry) => entry.file)].flatMap((file) => [file, this.resourceKey(file) ?? file]));
+		for (const [key, { file }] of this.reviewDiffs) { if (!shown.has(file)) { this.reviewDiffs.delete(key); } }
 		this.updateViewChrome(groups.length);
 		const next = new Map(
 			groups.filter((list) => list[0].after?.exists !== false).map((list) => [fileKey(list[0].file), list[0].file]),
@@ -1230,9 +1242,7 @@ export class ChangesController implements
 			added = view.added + view.modified;
 			removed = view.removed + view.modified;
 		} else if (first && last && !first.large && !last.large && last.text !== null && !(first.exists && first.text === null)) {
-			const diff = computeDiff(first.text ?? '', last.text);
-			added = diff.added + diff.modified;
-			removed = diff.removed + diff.modified;
+			({ added, removed } = reviewDiff(shared?.file ?? newest.file, shared?.firstId, first.text ?? '', last.text, this.reviewDiffs));
 		} else {
 			for (const item of list.map((entry) => this.viewOf(entry))) {
 				added += item.added + item.modified;

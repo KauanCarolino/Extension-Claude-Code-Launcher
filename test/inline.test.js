@@ -226,3 +226,12 @@ test('o atalho decide só o trecho em que está o cursor, com a mesma assinatura
 	assert.deepEqual(JSON.parse(JSON.stringify(f.calls.at(-1).request)), { action: 'reject', index: 1, signature: diff.groupSignature(groups[1]), revision });
 	assert.equal(f.document.getText(), 'ONE\ntwo\nTHREE\n', 'o efeito no conteúdo fica com o executor comum');
 });
+
+test('abrir uma mudança já revisada não diz que o arquivo mudou; uma pendente que mudou, diz', async t => {
+	const f = fixture(); t.after(() => f.dispose());
+	const show = f.commands.get('claude-code-launcher.showInlineChanges'), original = f.document.content;
+	f.document.content += 'HUMAN'; await show('a');
+	assert.match(f.messages[0], /mudou depois da edição da IA/);
+	f.document.content = original; await f.commands.get('claude-code-launcher.acceptAllChanges')(f.document.uri.toString()); await show('a');
+	assert.equal(f.state.statuses.a, 'accepted'); assert.deepEqual(f.opened, ['/fixture/a.txt', '/fixture/a.txt']); assert.equal(f.messages.length, 1);
+});
