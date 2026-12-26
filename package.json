@@ -2,7 +2,7 @@
   "name": "launcher-for-claude-code",
   "displayName": "Launcher for Claude Code & Codex",
   "description": "%extension.description%",
-  "version": "1.8.2",
+  "version": "1.8.3",
   "publisher": "KauanDeveloper",
   "license": "MIT",
   "icon": "media/icon.png",
