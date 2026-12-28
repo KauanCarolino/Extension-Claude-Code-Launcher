@@ -1570,6 +1570,36 @@ test('Codex distingue usageLimitExceeded de falha genérica mesmo com texto loca
   assert.equal((await f.until('done')).quota, 'sem cota');
 });
 
+test('Codex preserva o histórico longo no limite de contexto e na transferência por cota para Claude', async (t) => {
+  for (const quota of [false, true]) {
+    const f = controller({ saved: { provider: 'codex' } });
+    t.after(() => f.chat.dispose());
+    await f.receive({ command: 'ready' });
+    await f.receive({ command: 'mode', key: 'plan' });
+    await f.receive({ command: 'send', text: 'pedido inicial' });
+    const emit = f.created[0].options.emit;
+    emit({ type: 'message', id: 'a', text: 'inicio' + 'x'.repeat(80000) + 'fim' });
+    emit({ type: 'done' });
+    await new Promise(setImmediate);
+    await f.receive({ command: 'send', text: 'continue' });
+    emit({ type: 'message', id: 'b', text: 'plano parcial' });
+    const before = f.items();
+    assert.ok(before.some(item => item.text?.length > 80000));
+    emit(quota ? { type: 'done', quota: codexLimit } : { type: 'done', error: 'Context window exceeded' });
+    await new Promise(setImmediate);
+    assert.equal(f.last().provider, quota ? 'claude' : 'codex');
+    if (!quota) {
+      await f.receive({ command: 'provider', key: 'claude' });
+      assert.equal(f.last().provider, 'claude');
+    }
+    assert.deepEqual(f.items().slice(0, before.length), before);
+    const offset = f.posted.length;
+    await f.receive({ command: 'ready' });
+    const snapshot = f.posted.slice(offset).find(message => message.type === 'items');
+    assert.deepEqual(snapshot.items.slice(0, before.length), before);
+  }
+});
+
 test('cota transfere nos dois sentidos, com progresso, permissão de plano, anexos e fila na ordem', async () => {
   for (const provider of ['claude', 'codex']) {
     const f = controller({ saved: { provider } });
