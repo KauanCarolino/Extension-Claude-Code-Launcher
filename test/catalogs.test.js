@@ -158,6 +158,16 @@ test('criar agente gera YAML válido e nunca sobrescreve', async (t) => {
 
 // ---- MCP ---------------------------------------------------------------------------
 
+test('pasta aberta por um link acha os servidores locais e os plugins gravados no caminho real', async (t) => {
+  const f = mcpFixture(t, { global: (project) => ({ projects: { [fs.realpathSync(project)]: { mcpServers: { local1: { command: 'x' } } } } }) });
+  const link = path.join(f.base, 'atalho');
+  try { fs.symlinkSync(f.project, link, 'junction'); } catch (error) { if (error.code === 'EPERM') { return t.skip('sem permissão para criar link simbólico'); } throw error; }
+  const { servers } = await mcp.loadMcp({ ...f.loc, project: link });
+  assert.deepEqual(servers.map((s) => [s.id, s.keyPath[1]]), [['local:local1', fs.realpathSync(f.project)]]);
+  const listed = require(path.join(OUT, 'plugins.js')).parsePlugins(JSON.stringify([{ id: 'a@mk', scope: 'local', projectPath: fs.realpathSync(f.project) }]), link);
+  assert.deepEqual(listed.map((p) => p.id), ['local:a@mk']);
+});
+
 function mcpFixture(t, { global = {}, mcpJson, local, shared, user, managed } = {}) {
   const base = tempRoot(t), project = path.join(base, 'projeto'), config = path.join(base, 'config');
   fs.mkdirSync(project, { recursive: true });
@@ -226,6 +236,10 @@ test('descrições de MCP escondem segredos aparentes em argumentos e URLs', () 
     ['--api-key=•••', '--token', '•••', 'API_TOKEN=•••', '-y', '@scope/pacote', '•••', '•••']);
   assert.equal(mcp.redactUrl('https://u:p@h.example:8080/a/b?k=1#x'), 'https://h.example:8080/a/b?…');
   assert.equal(mcp.redactUrl('https://h.example/'), 'https://h.example');
+  assert.deepEqual(mcp.redactArgs(['postgresql://admin:S3nha@db.example/app', '--url=redis://:S3nha@h:6379/0', 'DATABASE_URL=mysql://u:S3nha@h/db', 'https://h.example/sse?api_key=abc',
+    'mongodb://u:S3nha@a:27017,b:27017/db', 'postgresql://u:S3#nha@h/db', '--header', 'Authorization: Bearer abc', 'X-Api-Key:abc', 'Accept: text/plain', 'C:\\tools\\key.exe']),
+  ['postgresql://db.example/app', '--url=redis://h:6379/0', 'DATABASE_URL=mysql://h/db', 'https://h.example/sse?…',
+    'mongodb://a:27017,b:27017/db', 'postgresql://h/db', '--header', 'Authorization: •••', 'X-Api-Key:•••', 'Accept: text/plain', 'C:\\tools\\key.exe']);
   assert.equal(mcp.describeEntry({ type: 'ws', url: 'wss://x' }).transport, 'ws');
   assert.match(mcp.describeEntry([]).problem, /objeto/);
   assert.match(mcp.describeEntry({ type: 'http' }).problem, /url/);
@@ -536,6 +550,17 @@ test('hooks mostram evento, matcher e comando sem segredos, e reconhecem os do p
   assert.equal(settings.isLauncherHook({ type: 'command', command: 'node', args: ['/p/outro.js', 'pre'] }), false);
 });
 
+test('o comando de um hook esconde segredos e mantém aspas e caminhos', async (t) => {
+  const file = path.join(tempRoot(t), 'settings.json');
+  const readable = ['node "/home/u/Meus Projetos/app2/hooks/check.js" pre', '/home/u/projetos/app2/.claude/hooks/verificar-segredos', '"$CLAUDE_PROJECT_DIR"/.claude/hooks/x.sh',
+    'bash -c "echo veja https://h.example/a && echo ok"', "jq -r '.tool_input.file_path' | xargs prettier --write", "echo don't stop"];
+  const secret = ['curl -H "Authorization: Bearer SEGREDO1" https://u:SEGREDO2@h.example/x', 'API_TOKEN="SEGREDO3 x" deploy --token SEGREDO4', 'sh -c "curl --token SEGREDO5 h.example"', 'x --token /SEG/REDO6'];
+  write(file, JSON.stringify({ hooks: { Stop: [{ hooks: [...readable, ...secret].map((command) => ({ type: 'command', command })) }] } }));
+  const names = (await settings.loadHooks([{ scope: 'user', file, label: 'x' }])).items.map((item) => item.name);
+  assert.deepEqual(names, [...readable,
+    'curl -H "Authorization: •••" https://h.example/x', 'API_TOKEN=••• deploy --token •••', 'sh -c "curl --token ••• h.example"', 'x --token •••']);
+});
+
 test('pela view, criar uma regra pergunta tipo e texto e grava no arquivo do escopo; remover pede confirmação', async (t) => {
   const roots = catalogRoots(t);
   const answers = { pick: (items) => items.find((item) => item.permission === 'ask'), input: [() => 'Bash(git push:*)'], warning: () => 'Remover' };
@@ -563,6 +588,9 @@ test('a gravação condicional mantém a permissão do arquivo e o link simbóli
   try { fs.symlinkSync(real, link); } catch (error) { if (error.code === 'EPERM') { return t.skip('sem permissão para criar link simbólico'); } throw error; }
   await catalog.writeTextIfUnchanged(link, 'b', 'c');
   assert.equal(fs.lstatSync(link).isSymbolicLink(), true); assert.equal(fs.readFileSync(real, 'utf8'), 'c');
+  fs.rmSync(real);
+  await assert.rejects(catalog.writeTextIfUnchanged(link, undefined, 'd'), /link quebrado/);
+  assert.equal(fs.lstatSync(link).isSymbolicLink(), true);
 });
 
 test('todo comando que as abas de catálogo enviam passa pelo filtro de mensagens da view', () => {

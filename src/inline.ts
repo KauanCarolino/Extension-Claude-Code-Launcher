@@ -1,7 +1,7 @@
 import * as vscode from 'vscode';
 import { DiffLine, diffLines, Group, groupsOf, groupSignature } from './diff';
 import { DROP_REVIEW_COMMAND } from './changes';
-import { fileKey, RawEntry, Status } from './logic';
+import { fileKey, RawEntry } from './logic';
 import { ReviewDecisionRequest, SharedReview } from './review';
 import { blockedReviewResult, formatReviewItemResult, ReviewResultError } from './review-results';
 import { htmlLanguage, plural, t } from './i18n';
@@ -16,7 +16,6 @@ export interface EntrySource {
 	readonly onDidChangeEntries: vscode.Event<void>;
 	getEntries(): readonly RawEntry[];
 	isReviewed(id: string): boolean; 
-	setStatus(ids: readonly string[], status: Status | undefined): void;
 	/** Arquivos com mudanças pendentes, na ordem do painel. */
 	pendingFiles(): string[];
 	getSharedReview(file: string): SharedReview | undefined;
@@ -197,9 +196,12 @@ class InlineChanges implements vscode.CodeLensProvider, vscode.Disposable {
 
 		const built = this.apply(editor);
 		if (!built) {
-			void vscode.window.showInformationMessage(
-				t('Este arquivo mudou depois da edição da IA, então as marcas não batem mais com o código. Use "Lado a lado" no painel Mudanças.'),
-			);
+			// Sem marcas porque já foi revisada, e não porque o arquivo mudou.
+			if (!this.source.isReviewed(entry.id)) {
+				void vscode.window.showInformationMessage(
+					t('Este arquivo mudou depois da edição da IA, então as marcas não batem mais com o código. Use "Lado a lado" no painel Mudanças.'),
+				);
+			}
 			return;
 		}
 		const line = new vscode.Range(built.firstLine, 0, built.firstLine, 0);

@@ -118,7 +118,8 @@ export const CAPTURE_MAINTENANCE_FILE = 'capture-maintenance.lock';
 export const MAX_SNAPSHOT_BYTES = 512 * 1024;
 export const DEFAULT_EXCLUDED_PATTERNS = [
 	'**/.env', '**/.env.*', '**/*.pem', '**/*.key', '**/*.p12', '**/*.pfx',
-	'**/id_rsa', '**/id_ed25519', '**/*credential*',
+	'**/id_rsa', '**/id_ed25519', '**/id_ecdsa', '**/id_dsa', '**/*.crt', '**/*.cer', '**/*.jks', '**/*.keystore',
+	'**/.npmrc', '**/.netrc', '**/*credential*',
 ];
 export interface CapturePolicy {
 	schemaVersion: 1;

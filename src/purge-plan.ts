@@ -73,7 +73,8 @@ export async function inventoryPurge(historyDir: string, workspaceRoot: string, 
 } = {}): Promise<PurgeInventory> {
 	const result: PurgeInventory = { coverage: 'complete', issues: [], items: [], unknown: [], protectedDirectories: [], activeProducer: false, memory: memory(options.memory) };
 	const issue = (reason: PurgeReason) => { result.coverage = 'partial'; if (!result.issues.includes(reason)) { result.issues.push(reason); } };
-	const io = options.io ?? fs, maximum = options.maxEntries ?? 4096, maximumDepth = options.maxDepth ?? 8;
+	// O mesmo teto do inventário do hook (`storageBytes`): o que ele pode gravar, isto precisa conseguir apagar.
+	const io = options.io ?? fs, maximum = options.maxEntries ?? 10000, maximumDepth = options.maxDepth ?? 8;
 	if (!validPath(historyDir) || !validPath(workspaceRoot) || !path.isAbsolute(historyDir) || !path.isAbsolute(workspaceRoot)
 		|| path.relative(path.resolve(workspaceRoot), path.resolve(historyDir)) !== path.join('.claude', 'launcher-changes')
 		|| !Number.isSafeInteger(maximum) || maximum < 1 || maximum > 10000 || !Number.isSafeInteger(maximumDepth) || maximumDepth < 1 || maximumDepth > 16) {

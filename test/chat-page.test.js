@@ -1,0 +1,146 @@
+// Página do chat (media/chat.js) num DOM mínimo: o que a pessoa digita, clica ou foca não se perde a cada estado.
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+
+/** `div.a[data-x="y"]`, ou várias separadas por vírgula. É só o que a página usa nos caminhos testados. */
+function matches(node, selector) {
+	return selector.split(', ').some((one) => {
+		const [, tag, rest] = /^([a-z]*)(.*)$/.exec(one);
+		return (!tag || node.tagName === tag) && (rest.match(/\.[\w-]+|\[[^\]]+\]/g) || []).every((part) => {
+			if (part.startsWith('.')) { return node.classList.contains(part.slice(1)); }
+			const [, name, value] = /^\[([\w-]+)(?:="(.*)")?\]$/.exec(part);
+			const found = name.startsWith('data-') ? node.dataset[name.slice(5)] : name === 'type' ? node.type : name === 'open' ? (node.open ? '' : undefined) : node.attributes[name];
+			return found !== undefined && (value === undefined || found === value);
+		});
+	});
+}
+
+function page() {
+	let focused = null, listener, memo;
+	class Element {
+		constructor(tag) { Object.assign(this, { tagName: tag, children: [], dataset: {}, attributes: {}, events: {}, className: '', own: '', value: '', parentElement: null, hidden: false, disabled: false, selectionStart: 0, selectionEnd: 0 }); this.style = { setProperty() {} }; }
+		get classList() {
+			const parts = () => this.className.split(' ').filter(Boolean);
+			const toggle = (name, on) => { this.className = [...parts().filter((part) => part !== name), ...(on ? [name] : [])].join(' '); };
+			return { contains: (name) => parts().includes(name), add: (name) => toggle(name, true), remove: (name) => toggle(name, false), toggle };
+		}
+		set textContent(value) { this.replaceChildren(); this.own = String(value); }
+		get textContent() { return this.own + this.children.map((child) => (typeof child === 'string' ? child : child.textContent)).join(''); }
+		set innerHTML(_) { throw new Error('the chat must not build HTML from what the agent writes'); }
+		get elements() { return this.children.filter((child) => typeof child !== 'string'); }
+		get childElementCount() { return this.elements.length; }
+		get lastElementChild() { return this.elements.at(-1) || null; }
+		all() { return this.elements.flatMap((child) => [child, ...child.all()]); }
+		contains(node) { return node === this || this.all().includes(node); }
+		querySelectorAll(selector) { return this.all().filter((node) => matches(node, selector)); }
+		querySelector(selector) { return this.querySelectorAll(selector)[0] || null; }
+		matches(selector) { return matches(this, selector); }
+		/** Como no navegador: o que sai da página perde o foco, mesmo que volte em seguida. */
+		detach() { if (this.parentElement) { if (this.contains(focused)) { focused = null; } this.parentElement.children.splice(this.parentElement.children.indexOf(this), 1); this.parentElement = null; } }
+		adopt(node) { if (typeof node !== 'string') { node.detach(); node.parentElement = this; } return node; }
+		append(...nodes) { for (const node of nodes) { this.children.push(this.adopt(node)); } }
+		prepend(...nodes) { this.children.unshift(...nodes.map((node) => this.adopt(node))); }
+		insertBefore(node, before) { this.adopt(node); this.children.splice(before ? this.children.indexOf(before) : this.children.length, 0, node); }
+		replaceChildren(...nodes) { for (const child of [...this.elements]) { child.detach(); } this.own = ''; this.children = []; this.append(...nodes); }
+		replaceWith(node) { this.parentElement.insertBefore(node, this); this.detach(); }
+		remove() { this.detach(); }
+		setAttribute(key, value) { this.attributes[key] = String(value); }
+		removeAttribute(key) { delete this.attributes[key]; }
+		addEventListener(name, handler) { (this.events[name] ||= []).push(handler); }
+		dispatch(name, event = {}) { for (const handler of this.events[name] || []) { handler({ preventDefault() {}, target: this, ...event }); } }
+		dispatchEvent(event) { this.dispatch(event.type); }
+		focus() { if (!this.disabled) { focused = this; this.dispatch('focus'); } }
+		setRangeText(text) { this.value = text + this.value; }
+		scrollIntoView() {}
+	}
+	const root = new Element('main'), messages = [];
+	const document = {
+		documentElement: { lang: 'pt-BR' }, body: new Element('body'), getElementById: (id) => (id === 'root' ? root : null),
+		createElement: (tag) => new Element(tag), createElementNS: (_, tag) => new Element(tag), addEventListener() {},
+		get activeElement() { return focused; },
+	};
+	const window = { addEventListener(name, handler) { if (name === 'message') { listener = handler; } } };
+	const context = vm.createContext({ window, document, Intl, Event: class { constructor(type) { this.type = type; } }, setInterval() {}, setTimeout() {},
+		HTMLDetailsElement: { [Symbol.hasInstance]: (node) => node.tagName === 'details' },
+		acquireVsCodeApi: () => ({ getState: () => memo, setState: (value) => { memo = JSON.parse(JSON.stringify(value)); }, postMessage: (message) => messages.push(JSON.parse(JSON.stringify(message))) }) });
+	for (const name of ['l10n.js', 'chat.js']) { vm.runInContext(fs.readFileSync(path.resolve(__dirname, '../media', name), 'utf8'), context); }
+	const send = (data) => listener({ data: JSON.parse(JSON.stringify(data)) });
+	const find = (selector) => root.querySelector(selector);
+	return { root, messages, send, find, input: find('textarea'), drafts: () => memo?.drafts, focused: () => focused,
+		state: (extra) => send({ type: 'state', tab: '1', tabs: [{ id: '1', title: '', provider: 'claude' }], provider: 'claude', models: [], commands: [], modes: [], choice: { mode: 'manual' },
+			files: [], queue: [], signedOut: [], hasFolder: true, folder: 'p', ...extra }),
+		items: (items = [], tab = '1') => send({ type: 'items', tab, items }),
+		button: (title) => root.querySelectorAll('button').find((node) => node.title === title || node.textContent === title) };
+}
+
+test('o filtro de comandos continua com o texto e o foco quando os comandos do agente chegam', () => {
+	const ui = page();
+	ui.items(); ui.state();
+	ui.button('Comandos (/)').dispatch('click');
+	const filter = () => ui.find('input[type="text"]');
+	filter().value = 'rev';
+	filter().dispatch('input');
+	ui.state({ commands: [{ text: '/review', description: '' }] });
+	assert.equal(filter().value, 'rev');
+	assert.equal(ui.focused(), filter());
+	assert.match(ui.find('.popup').textContent, /\/review/);
+	assert.doesNotMatch(ui.find('.popup').textContent, /Anexar/, 'a lista já abre filtrada');
+});
+
+test('links com parênteses e colchetes no caminho abrem o caminho inteiro', () => {
+	const ui = page();
+	const paths = ['app/(auth)/login/page.tsx#L10', 'app/[id]/page.tsx#L10', 'app/[[...slug]]/page.tsx'];
+	ui.items([{ kind: 'assistant', by: 'claude', text: paths.map((item) => `[${item}](${item})`).join(' e ') + ' (ver [a](b.ts)) [w](https://x.org/A_(b))' }]);
+	for (const item of [...paths, 'b.ts']) {
+		ui.button(`Abrir ${item}`).dispatch('click');
+		assert.equal(ui.messages.at(-1).key, item);
+	}
+	assert.equal(ui.find('a').href, 'https://x.org/A_(b)');
+});
+
+test('um estado igual não troca os botões da barra, e o diferente mantém o foco no chip', () => {
+	const ui = page();
+	ui.items();
+	const extra = { chooseFolder: true, files: ['a.txt'], openFile: 'b.txt' };
+	ui.state(extra);
+	const bar = () => [ui.find('.mode'), ui.find('.model-name'), ui.find('.chip-name'), ui.button('Remover a.txt')].map((node) => node.children[0]);
+	const before = bar();
+	ui.state(extra);
+	assert.ok(bar().every((node, index) => node === before[index]));
+	for (const title of ['Remover a.txt', 'Não citar o arquivo aberto', 'Nova conversa em outra pasta (atual: p)']) {
+		ui.button(title).focus();
+		ui.state({ ...extra, files: ['a.txt', title] });
+		assert.equal(ui.focused(), ui.button(title), title);
+		ui.state(extra);
+	}
+});
+
+test('o agente escolhido na tela vazia e a ferramenta que termina não perdem o foco', () => {
+	const ui = page();
+	ui.items(); ui.state();
+	ui.button('Codex').focus();
+	ui.state({ provider: 'codex' });
+	assert.equal(ui.focused(), ui.button('Codex'));
+	const tool = { kind: 'tool', by: 'claude', id: 't', name: 'Bash', summary: 'ls', detail: 'ls', status: 'running' };
+	ui.items([tool]);
+	ui.find('summary').focus();
+	ui.send({ type: 'item', index: 0, item: { ...tool, status: 'done' } });
+	assert.equal(ui.focused(), ui.find('summary'));
+});
+
+test('o digitado antes da primeira resposta vira o rascunho da aba, e o texto devolvido a outra aba também', () => {
+	const ui = page();
+	ui.input.value = 'oi';
+	ui.input.dispatch('input');
+	ui.items();
+	assert.equal(ui.input.value, 'oi');
+	ui.state({ tabs: [{ id: '1' }, { id: '2' }] });
+	ui.send({ type: 'edit', tab: '2', text: 'voltou', files: [] });
+	assert.equal(ui.input.value, 'oi');
+	ui.items([], '2');
+	assert.equal(ui.input.value, 'voltou');
+});

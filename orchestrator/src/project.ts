@@ -13,6 +13,14 @@ export const DEFAULT_DENY: readonly string[] = [
 	'**/*.pfx',
 	'**/id_rsa',
 	'**/id_ed25519',
+	'**/id_ecdsa',
+	'**/id_dsa',
+	'**/*.crt',
+	'**/*.cer',
+	'**/*.jks',
+	'**/*.keystore',
+	'**/.npmrc',
+	'**/.netrc',
 	'**/*credential*',
 	// A configuração do próprio orquestrador: um worker que troca o comando de teste não pode se aprovar.
 	'.orquestra/**',
@@ -219,13 +227,13 @@ export function isDenied(file: string, deny: readonly string[]): boolean {
 	return deny.some((d) => globToRegExp(d).test(normalized));
 }
 
-/** O arquivo está entre os permitidos do passo? Uma entrada terminada em `/` libera a pasta. */
+/** O arquivo está entre os permitidos do passo? Uma entrada que é uma pasta, com ou sem `/` no fim, libera o que há nela. */
 export function isAllowed(file: string, allowed: readonly string[]): boolean {
 	const f = file.replace(/\\/g, '/').toLowerCase();
 	return allowed.some((a) => {
 		const n = a.replace(/\\/g, '/').replace(/^\.\//, '').toLowerCase();
 		if (n.endsWith('/')) return f.startsWith(n);
 		if (/[*?]/.test(n)) return globToRegExp(n).test(f);
-		return f === n;
+		return f === n || f.startsWith(`${n}/`);
 	});
 }

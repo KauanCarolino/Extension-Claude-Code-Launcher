@@ -12,7 +12,7 @@ import { acquireRepoLock, loadJob, saveJob } from '../src/job';
 import { repairSubject } from '../src/phases/repair';
 import { prBody, type Publisher } from '../src/pr';
 import { FakeProvider } from '../src/providers/fake';
-import { checkRepair, concernText } from '../src/repair-check';
+import { checkRepair, concernText, validationChanges } from '../src/repair-check';
 import { createJob, resumeJob, runJob } from '../src/runner';
 import { formatStatus } from '../src/status';
 import { cleanEnv, context, git, makeRepo, planJson, project, runCli, step } from './helpers';
@@ -104,6 +104,7 @@ test('repair check: only deleting, test files and translation files are flagged'
 	assert.deepEqual(checkRepair([change('l10n/en.json', 0, 3)]), { concerns: ['deletions_only', 'translation_files'], files: ['l10n/en.json'] });
 	assert.deepEqual(checkRepair([change('src/latest.ts', 0, 2)]), { concerns: ['deletions_only'], files: [] }, '"test" inside a word is not a test file');
 	assert.deepEqual(checkRepair([change('src/sum.test.ts', 0, 10, 'deleted')]).concerns, ['deletions_only', 'test_files']);
+	for (const file of ['polls/tests.py', 'tests.py', 'test.js']) assert.deepEqual(checkRepair([change(file, 1, 1)]).concerns, ['test_files'], file);
 	assert.deepEqual(checkRepair([change('Tests/Sum.cs', 1, 1)]), { concerns: ['test_files'], files: ['Tests/Sum.cs'] }, 'case does not matter');
 	assert.deepEqual(checkRepair([change('test/l10n/x.json', 2, 0)]), { concerns: ['test_files'], files: ['test/l10n/x.json'] }, 'a test fixture counts once, as a test');
 	assert.deepEqual(checkRepair([change('src/a.ts', 1, 5), change('src/b.ts', 0, 2)]).concerns, [], 'one line in is a fix, not only a deletion');
@@ -276,6 +277,22 @@ test('a step changing test code and package scripts holds the PR and exposes the
 	const resumed = await resumeJob(ctx, job.id, { pr: true });
 	assert.equal(resumed.state, 'pr_open', resumed.prError);
 	assert.match(prBody(resumed), /## Validation changes\n\n- "math\.test\.js"/);
+});
+
+test('validation changes: options before the script name still lead to the file the test runs', async () => {
+	const cwd = makeRepo();
+	fs.writeFileSync(path.join(cwd, 'package.json'), '{"scripts":{"test":"node verify-project.cjs"}}\n');
+	git(cwd, 'add', '.');
+	git(cwd, 'commit', '--quiet', '-m', 'package');
+	const base = git(cwd, 'rev-parse', 'HEAD');
+	fs.writeFileSync(path.join(cwd, 'verify-project.cjs'), 'process.exit(0);\n');
+	git(cwd, 'add', '.');
+	git(cwd, 'commit', '--quiet', '-m', 'verify');
+	const tip = git(cwd, 'rev-parse', 'HEAD');
+	for (const command of ['npm test', 'npm -s test', 'npm run -s test', 'yarn --silent test', ['npm', '--silent', 'run', 'test']]) {
+		assert.deepEqual(await validationChanges(cwd, base, tip, command), ['verify-project.cjs'], String(command));
+	}
+	assert.deepEqual(await validationChanges(cwd, base, tip, 'npm -s'), []);
 });
 
 test('a stop between the repair commit and saving the job does not lose the flag: resume reads it from the commit', async () => {

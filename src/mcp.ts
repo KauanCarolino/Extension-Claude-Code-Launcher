@@ -1,3 +1,4 @@
+import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { readText, type TextRead } from './catalog';
@@ -114,8 +115,12 @@ export function redactArgs(args: readonly string[]): string[] {
 		hideNext = false;
 		if (eq && SECRET_FLAG.test(eq[1])) { out.push(`${eq[1]}=•••`); continue; }
 		if (/^--?[\w.-]+$/.test(arg) && SECRET_FLAG.test(arg)) { hideNext = true; out.push(arg); continue; }
-		const kv = /^([A-Za-z_][\w]*)=(.*)$/.exec(arg);
-		if (kv && SECRET_FLAG.test(kv[1])) { out.push(`${kv[1]}=•••`); continue; }
+		// `NOME=valor` e o cabeçalho `Nome: valor` (`mcp-remote --header`).
+		const kv = /^([A-Za-z_][\w-]*)(=|:\s*)/.exec(arg);
+		if (kv && SECRET_FLAG.test(kv[1])) { out.push(`${kv[0]}•••`); continue; }
+		// Senha e chave dentro do endereço (`postgresql://usuario:senha@host/banco`), sozinho ou depois de `--url=`.
+		const url = /^(.*?)([a-z][a-z0-9+.-]*:\/\/.*)$/i.exec(arg);
+		if (url) { out.push(url[1] + redactUrl(url[2])); continue; }
 		out.push(SECRET_VALUE.test(arg) ? '•••' : arg);
 	}
 	return out;
@@ -126,7 +131,8 @@ export function redactUrl(url: string): string {
 	try {
 		const u = new URL(url);
 		return `${u.protocol}//${u.host}${u.pathname === '/' ? '' : u.pathname}${u.search ? '?…' : ''}`;
-	} catch { return url.replace(/[?#].*$/, '?…').slice(0, 200); }
+	// `mongodb://usuario:senha@a:1,b:2/banco` não é uma URL válida para o Node: a senha sai antes, até o último `@`.
+	} catch { return url.replace(/\/\/.*@/, '//').replace(/[?#].*$/, '?…').slice(0, 200); }
 }
 
 function clip(text: string, max = 200): string { return text.length > max ? `${text.slice(0, max - 1)}…` : text; }
@@ -181,7 +187,9 @@ export async function loadMcp(loc: McpLocations): Promise<McpListing> {
 	]) : [undefined, undefined, undefined];
 
 	const projects = isObject(global?.projects) ? global.projects : {};
-	const key = loc.project ? projectKey(projects, loc.project, platform) : undefined;
+	// O Claude Code usa o caminho real; o aberto só vale se o real não tiver entrada.
+	const real = loc.project ? await fs.realpath(loc.project).catch(() => loc.project as string) : undefined;
+	const key = loc.project ? projectKey(projects, real as string, platform) ?? projectKey(projects, loc.project, platform) : undefined;
 	const projectConfig = key && isObject(projects[key]) ? projects[key] : undefined;
 	// Desligados pelo `/mcp` neste projeto: vale para servidores de qualquer escopo.
 	const toggledOff = new Set(strings(projectConfig?.disabledMcpServers));

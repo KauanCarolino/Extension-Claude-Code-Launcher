@@ -17,7 +17,8 @@ export class PreferenceManager {
 		return this.enqueue(async () => {
 			const scope = this.workspaceScope;
 			const current = this.adapter.read(section, key, target);
-			const records = this.adapter.load().map((record) => ({ ...record }));
+			const saved = this.adapter.load();
+			const records = saved.map((record) => ({ ...record }));
 			const existing = records.find((r) => r.section === section && r.key === key && r.target === target && r.scope === scope);
 			if (existing?.relinquished) { return; }
 			if (!existing && equal(current, value)) { records.push({ section, key, target, scope, previous: current, written: value, observedOnly: true }); await this.adapter.persist(records); return; }
@@ -26,7 +27,11 @@ export class PreferenceManager {
 			if (existing) { existing.written = value; existing.observedOnly = false; }
 			else { records.push({ section, key, target, scope, previous: current, written: value }); }
 			await this.adapter.persist(records);
-			await this.adapter.write(section, key, value, target);
+			try { await this.adapter.write(section, key, value, target); } catch (error) {
+				// Sem isto, o registro do valor que não foi gravado faria a chave ser abandonada para sempre.
+				await this.adapter.persist(saved);
+				throw error;
+			}
 		});
 	}
 	restore(): Promise<void> {

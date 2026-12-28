@@ -259,6 +259,17 @@ test('owned writes: swap atomically, refuse concurrent or doubtful content, and 
 	assert.equal(fs.readFileSync(file, 'utf8'), 'concurrent');
 });
 
+test('owned writes keep the permissions of the replaced file; a new file is private', { skip: process.platform === 'win32' }, async t => {
+	const { writeOwnedFile } = require('../out/owned-file.js');
+	const root = await fixture(t), store = await ReviewStore.open(root); t.after(() => store.close());
+	const file = path.join(root, 'owned.json'), mode = () => fs.statSync(file).mode & 0o777, cancelled = () => false;
+	await writeOwnedFile(store, file, 'one', undefined, { cancelled });
+	assert.equal(mode(), 0o600);
+	fs.chmodSync(file, 0o664);
+	await writeOwnedFile(store, file, 'two', 'one', { cancelled });
+	assert.equal(mode(), 0o664);
+});
+
 test('blob collection is cancelled, deleting nothing, when a reference source cannot be read', async t => {
 	const root = await fixture(t), store = await ReviewStore.open(root); t.after(() => store.close());
 	await store.update(s => ingestEntries(s, [entry(root, 'a', 'before', 'after')]));

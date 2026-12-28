@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { realpathSync } from 'node:fs';
 import * as path from 'node:path';
 import { isFile, readText } from './catalog';
 import { t } from './i18n';
@@ -67,8 +68,11 @@ function parse(stdout: string): unknown {
 }
 
 function samePath(a: string, b: string): boolean {
+	const same = (x: string, y: string) => process.platform === 'win32' ? x.toLowerCase() === y.toLowerCase() : x === y;
+	// O Claude Code grava o caminho real; o workspace pode ter sido aberto por um link.
+	const real = (p: string) => { try { return realpathSync(p); } catch { return p; } };
 	const [x, y] = [path.resolve(a), path.resolve(b)];
-	return process.platform === 'win32' ? x.toLowerCase() === y.toLowerCase() : x === y;
+	return same(x, y) || same(real(x), real(y));
 }
 
 function scopeOf(entry: Json, marketplace: string): PluginScope {

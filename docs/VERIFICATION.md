@@ -4,6 +4,8 @@ Verification details for Launcher for Claude Code & Codex, kept out of the READM
 
 ## Verification scope
 
+The tests in `test/chat.test.js` simulate the Claude Code and Codex protocols. They cover switching in both directions, queue order, attachments, Plan mode, waiting for subagents, quota resets and cancellation. After compiling, run `node --test test/chat.test.js` to repeat them. These tests use simulated accounts.
+
 The test journeys cover activation, commands, preservation of preferences with group management off, CRLF, UTF-8 with BOM, rejecting a creation, undo, partial review and a human edit between captures. BOM, Unicode and line endings are checked in the document and in the saved bytes. A change in the presence of the BOM, mixed line endings and invalid UTF-8 must block the reversal.
 
 In VSIX mode, an extra journey runs the installed hook on a synthetic file and checks its ingestion and review in the editor. The adapter tests cover write failures, recovery and concurrency. Notebooks with unsaved changes and virtual providers get real negative tests, which prove that buffers are preserved and mutations are blocked; this does not enable review of those resources, and reviewing resources that are not admitted blocks content changes.

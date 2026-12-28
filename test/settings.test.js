@@ -138,6 +138,9 @@ test('o cache soma só as pastas descartáveis e separa as sessões inteiras sem
   assert.equal(await claudeCache.stillUnused(path.join(temp, 'p', 'conversa-ativa'), Date.now(), config), false);
   assert.equal(await claudeCache.stillUnused(path.join(temp, 'p', 'mista'), Date.now(), config), false);
   assert.equal(await claudeCache.stillUnused(path.join(temp, 'sumiu'), Date.now(), config), false, 'na dúvida, mantém');
+  // A pasta da sessão ao lado da conversa também conta como uso.
+  fs.mkdirSync(path.join(config, 'projects', 'p', 'velha'));
+  assert.equal(await claudeCache.stillUnused(path.join(temp, 'p', 'velha'), Date.now(), config), false);
 });
 
 test('limpar o cache exige confirmação, confere cada item de novo e segue depois de uma falha', async () => {

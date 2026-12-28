@@ -7,7 +7,8 @@ const MAX_CONFIG = 2 * 1024 * 1024;
 
 const NAME = String.raw`"(?:[^"\\]|\\.)*"|'[^']*'|[A-Za-z0-9_-]+`;
 const SERVER_HEADER = new RegExp(String.raw`^\s*\[\s*mcp_servers\s*\.\s*(${NAME})\s*\]\s*(?:#.*)?$`);
-const STRING = /"((?:[^"\\]|\\.)*)"|'([^']*)'/g;
+/** Strings e comentários: um `#` dentro de aspas é texto, e uma string dentro de comentário não conta. */
+const STRING = /"((?:[^"\\]|\\.)*)"|'([^'\n]*)'|#.*/g;
 
 function unquote(basic: string | undefined, literal: string | undefined): string {
 	if (literal !== undefined) { return literal; }
@@ -21,7 +22,7 @@ const firstString = (value: string): string | undefined => {
 
 /** Colchetes fora de strings: diz quando um array de várias linhas termina. */
 const bracketDepth = (text: string): number => {
-	const bare = text.replace(STRING, '').replace(/#.*$/, '');
+	const bare = text.replace(STRING, '');
 	return (bare.match(/\[/g)?.length ?? 0) - (bare.match(/\]/g)?.length ?? 0);
 };
 
@@ -57,7 +58,7 @@ export function parseCodexServers(text: string): CodexServerEntry[] {
 		else if (key === 'args') {
 			let whole = value, depth = bracketDepth(value);
 			while (depth > 0 && index + 1 < lines.length) { index++; whole += `\n${lines[index]}`; depth += bracketDepth(lines[index]); }
-			current.args = [...whole.matchAll(STRING)].map((match) => unquote(match[1], match[2]));
+			current.args = [...whole.matchAll(STRING)].filter((match) => !match[0].startsWith('#')).map((match) => unquote(match[1], match[2]));
 		}
 	}
 	return servers;

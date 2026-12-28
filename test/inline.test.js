@@ -26,7 +26,7 @@ function fixture(before = 'one\ntwo\nthree\n', after = 'ONE\ntwo\nTHREE\n', crea
 	review.ingestEntries(state, entries);
 	const calls = [];
 	const source = options.source || { onDidChangeEntries: () => disposable, getEntries: () => entries, isReviewed: id => Object.hasOwn(state.statuses, id),
-		setStatus() { throw new Error('inline must not change legacy statuses'); }, pendingFiles: () => [document.uri.fsPath],
+		pendingFiles: () => [document.uri.fsPath],
 		getSharedReview: file => review.activeReview(state, file),
 		async executeReviewDecision(file, request) {
 			calls.push({ file, request });
@@ -60,7 +60,7 @@ async function bomFixture(t, before, after) {
 	fs.writeFileSync(item.file, after); writeLog(f, [item]); const store = await f.store(); f.controller.entries = await f.controller.loadEntries();
 	const document = f.openDocument(item.file); document.languageId = 'plaintext';
 	const submitted = [], source = { onDidChangeEntries: f.controller.onDidChangeEntries,
-		getEntries: () => f.controller.getEntries(), isReviewed: id => f.controller.isReviewed(id), setStatus: (...args) => f.controller.setStatus(...args),
+		getEntries: () => f.controller.getEntries(), isReviewed: id => f.controller.isReviewed(id),
 		pendingFiles: () => f.controller.pendingFiles(), getSharedReview: file => f.controller.getSharedReview(file),
 		executeReviewDecision: async (...args) => { submitted.push(args); return f.controller.executeReviewDecision(...args); } };
 	const projection = fixture(before, after, false, { document, source }); t.after(() => projection.dispose());
@@ -225,4 +225,13 @@ test('o atalho decide só o trecho em que está o cursor, com a mesma assinatura
 	await f.commands.get('claude-code-launcher.rejectChangeAtCursor')();
 	assert.deepEqual(JSON.parse(JSON.stringify(f.calls.at(-1).request)), { action: 'reject', index: 1, signature: diff.groupSignature(groups[1]), revision });
 	assert.equal(f.document.getText(), 'ONE\ntwo\nTHREE\n', 'o efeito no conteúdo fica com o executor comum');
+});
+
+test('abrir uma mudança já revisada não diz que o arquivo mudou; uma pendente que mudou, diz', async t => {
+	const f = fixture(); t.after(() => f.dispose());
+	const show = f.commands.get('claude-code-launcher.showInlineChanges'), original = f.document.content;
+	f.document.content += 'HUMAN'; await show('a');
+	assert.match(f.messages[0], /mudou depois da edição da IA/);
+	f.document.content = original; await f.commands.get('claude-code-launcher.acceptAllChanges')(f.document.uri.toString()); await show('a');
+	assert.equal(f.state.statuses.a, 'accepted'); assert.deepEqual(f.opened, ['/fixture/a.txt', '/fixture/a.txt']); assert.equal(f.messages.length, 1);
 });
