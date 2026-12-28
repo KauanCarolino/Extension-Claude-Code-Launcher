@@ -79,3 +79,10 @@ test('batch aggregation retains all item identities and every result category', 
   assert.equal(summary.total, 5); for (const outcome of ['complete', 'partial', 'blocked', 'failed', 'recovered']) assert.equal(summary[outcome], 1);
   assert.deepEqual(summary.items.map(item => item.ids[0]), ['0', '1', '2', '3', '4']);
 });
+test('the diff of a review is reused only while both texts are the same', () => {
+  const current = review().current(), cache = new Map(), parts = value => projectReview(value, undefined, cache).pendingParts;
+  assert.equal(parts(current), 2);
+  [...cache.values()][0].parts = 99; assert.equal(parts(current), 99, 'same texts must not be compared again');
+  assert.equal(parts({ ...current, expected: { kind: 'text', text: 'ONE\ntwo\nthree\n' } }), 1, 'a new text under the same revision');
+  assert.equal(parts({ ...current, base: current.expected }), 0); assert.equal(cache.size, 1);
+});

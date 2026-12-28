@@ -18,6 +18,8 @@ export const CAPS: Record<RoutePath, { maxTurns: number; maxTokens: number }> = 
 export const MAX_REVIEW_PROBLEMS = 5;
 
 export const TEST_TAIL_LINES = 80;
+/** Teto de uma linha da saída do teste: um bundle minificado na mensagem de erro tem megabytes numa linha só. */
+export const LINE_MAX_CHARS = 2000;
 /** Falas da conversa sobre o plano que voltam ao planner: as mais recentes, até este total de caracteres. */
 export const DIALOG_IN_PROMPT = 8;
 export const DIALOG_PROMPT_CHARS = 16000;
@@ -29,7 +31,7 @@ export function estimateTokens(text: string): number {
 
 export function tailLines(text: string, n = TEST_TAIL_LINES): string {
 	const lines = text.replace(/\s+$/, '').split(/\r?\n/);
-	return lines.slice(-n).join('\n');
+	return lines.slice(-n).map((l) => truncateMiddle(l, LINE_MAX_CHARS)).join('\n');
 }
 
 const WORKER_RULES = [
@@ -70,7 +72,7 @@ function plannerRules(input: PacketInput): string[] {
 		'- doneWhen stands on its own: it says what is true once the step is done.',
 		'- title becomes the commit subject: one line, imperative, at most 72 characters. Put the details in doneWhen.',
 		`- Write goal, title and doneWhen ${language}.`,
-		...(input.deny.length ? [`- Never list files that match the deny list: ${input.deny.join(', ')}.`] : []),
+		...(input.deny.length ? [`- Never read or list files that match the deny list: ${input.deny.join(', ')}.`] : []),
 		...(p?.testCommand ? [`- The project test is: ${p.testCommand}`] : []),
 		'If the request is too ambiguous to plan even after reading the repository, reply instead with {"questions":["..."]}: at most 3 short questions, only about what the repository cannot tell you.',
 		'Reply with JSON only, no prose, in exactly this shape:',
@@ -131,6 +133,7 @@ function renderReview(input: PacketInput, diff: string | undefined): string {
 		`The project test (${r?.testCommand || 'the project test'}) already passes. Judge whether the change does what the person asked, completely, without breaking anything else.`,
 		'Look for: parts of the request that were not done; wrong behavior; code that only makes the test pass (special cases for the test, tests weakened or deleted); leftovers such as debug or commented-out code; changes nobody asked for.',
 		'Do not report style preferences or optional improvements: only problems a careful reviewer would ask to fix before merging. You may read files of the repository to check what the diff does not show.',
+		...(input.deny.length ? [`Never read files that match the deny list: ${input.deny.join(', ')}.`] : []),
 		`Reply with JSON only, no prose: {"approved":true} or {"approved":false,"problems":["..."]}. At most ${MAX_REVIEW_PROBLEMS} problems, each one sentence that names the file, written ${language}.`,
 		'',
 		`Request: ${input.request ?? input.goal}`,
@@ -218,7 +221,10 @@ function truncateMiddle(text: string, maxChars: number): string {
 	return `${text.slice(0, head)}\n... [${text.length - keep} characters cut by the orchestrator] ...\n${text.slice(text.length - (keep - head))}`;
 }
 
-/** Monta o pacote e corta contexto até caber no teto do caminho: primeiro o diff, depois o histórico, por fim o teste. */
+/**
+ * Monta o pacote e corta contexto até caber no teto do caminho: primeiro o diff, depois o histórico e as linhas do
+ * teste. Se nem sem o diff couber, o que resta do teste também perde o meio.
+ */
 export function buildPacket(input: PacketInput): WorkPacket {
 	const cap = CAPS[input.path];
 	let doneTitles = [...input.doneTitles];
@@ -243,6 +249,10 @@ export function buildPacket(input: PacketInput): WorkPacket {
 	if (overBy() > 0 && diff) {
 		diff = undefined;
 		prompt = render(input, doneTitles, '(diff omitted: over budget)', testTail);
+	}
+	if (overBy() > 0 && testTail) {
+		testTail = truncateMiddle(testTail, Math.max(400, testTail.length - overBy() * 4 - 200));
+		prompt = render(input, doneTitles, input.diff && '(diff omitted: over budget)', testTail);
 	}
 
 	return {

@@ -1,3 +1,4 @@
+import { isChatQuota, parseResetAt } from './chat-quota';
 import { randomBytes, randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -51,7 +52,9 @@ type Content =
 	| { kind: 'error'; text: string };
 /** `by`: o agente que estava na aba. `imported`: veio do arquivo de outra pessoa, e nem o próprio agente o conhece. */
 export type ChatItem = Content & { by: ProviderId; imported?: true };
-interface Message { text: string; files: string[]; openFile?: string }
+interface Message { text: string; files: string[]; openFile?: string; openLines?: string }
+/** Folga depois da hora dada pela mensagem de limite: o relógio do provedor e o daqui não batem no segundo. */
+const QUOTA_GRACE_MS = 60_000;
 interface QueuedMessage extends Message { id: string; paused: boolean; missing?: string[]; interrupted?: boolean }
 
 /** O que o outro agente ouviu e fez, para quem assume a aba. Preserva o começo do pedido e o trabalho recente quando o histórico é longo. */
@@ -88,6 +91,15 @@ class Conversation {
 	missing = false;
 	private agent: ChatAgent | undefined;
 	private current?: Message;
+	private stopped = false;
+	/** Até quando cada agente está sem cota. `Infinity`: a mensagem não disse a hora. */
+	private blocked: Partial<Record<ProviderId, number>> = {};
+	private resumeTimer?: NodeJS.Timeout;
+	/** Refaz a conta de quem continua o pedido, enquanto ele espera com o agente ainda aberto, pelo que está em segundo plano. */
+	private afterTasks?: () => void;
+	/** O último pedido e o item dele: um turno que o agente começou sozinho, ao fim de uma tarefa em segundo plano, continua este pedido. */
+	private request?: { message: Message; item: ChatItem };
+	private lastSpeaker?: ProviderId;
 	private preparing = false;
 	/** Anexos já entregues podem ser relidos em turnos posteriores. */
 	private readonly delivered = new Set<string>();
@@ -120,7 +132,14 @@ class Conversation {
 	/** `resume`: conversa do histórico a retomar. */
 	constructor(private readonly host: ChatController, readonly id: string, public provider: ProviderId, resume?: string, private name = '', public folder = host.folder()) {
 		this.replay = !!resume; this.sessions[provider] = resume;
-		this.tasks = new ChatTasks(() => host.tasksChanged(this));
+		this.tasks = new ChatTasks(() => {
+			host.tasksChanged(this);
+			// Sem subagentes, restam os comandos, que podem não acabar nunca: `afterTasks` confere e pergunta.
+			if (this.afterTasks && !this.tasks.running.some((task) => task.kind === 'agent')) {
+				const ready = this.afterTasks;
+				void Promise.resolve().then(() => { if (this.afterTasks === ready) { ready(); } });
+			}
+		});
 	}
 
 	static restore(host: ChatController, { id, provider, name, sessions, choices, pending, folder, ponytail, imported, tasks, rewound }: SavedTab): Conversation {
@@ -135,13 +154,14 @@ class Conversation {
 		return tab;
 	}
 	/** Salva só o texto pendente e os nomes dos anexos. Depois de recarregar, é preciso anexá-los novamente. */
-	saved(): SavedTab | undefined {
+	saved(keep = false): SavedTab | undefined {
 		// Reabre com quem respondeu por último: a sessão dele já tem o que o outro disse. Quem só assumiu a aba ainda não ouviu nada.
-		const speaker = this.items.filter((item) => item.kind === 'user').at(-1)?.by ?? this.provider;
+		const speaker = this.lastSpeaker ?? this.items.filter((item) => item.kind === 'user').at(-1)?.by ?? this.provider;
 		const provider = [speaker, 'claude' as const, 'codex' as const].find((id) => this.sessionId(id));
 		const pending: Pending[] = this.queue.map((item) => ({ text: item.text, attachments: item.missing ?? item.files.map((file) => path.basename(file)), interrupted: item.interrupted }));
 		if (this.current) { pending.unshift({ text: this.current.text, attachments: this.current.files.map((file) => path.basename(file)), interrupted: true }); }
-		if (!provider && !pending.length && !this.name && !this.source) { return undefined; }
+		// `keep`: a aba à vista volta mesmo vazia, porque a página guarda o rascunho pelo id dela.
+		if (!keep && !provider && !pending.length && !this.name && !this.source) { return undefined; }
 		const lead = this.lead;
 		return { id: this.id, folder: this.folder, pending, provider: provider ?? this.provider, name: this.summary().title, sessions: { claude: this.sessionId('claude'), codex: this.sessionId('codex') },
 			choices: { ...this.choices, ...(this.agent ? { [this.provider]: this.choice } : {}) }, ponytail: this.ponytail.state, tasks: this.tasks.size ? this.taskFile : undefined, rewound: this.isRewound ? this.rewound : undefined,
@@ -208,6 +228,7 @@ class Conversation {
 			}
 			// Parar é parar: o que estava na fila espera a pessoa liberar.
 			case 'stop':
+				this.stopped = true;
 				this.holdQueue();
 				if (this.preparing) { this.recover(); } else { this.agent?.interrupt(); }
 				this.host.postState(); return;
@@ -422,6 +443,7 @@ class Conversation {
 	// ---- Agente ----------------------------------------------------------------------
 
 	private stopAgent(): void {
+		clearTimeout(this.resumeTimer); this.afterTasks = undefined;
 		if (this.agent) { this.sessions[this.provider] = this.sessionId(this.provider); this.choices[this.provider] = this.choice; }
 		this.agent?.dispose();
 		this.tasks.stopAll();
@@ -446,14 +468,16 @@ class Conversation {
 
 	/** Encerrar o processo encerra os comandos dele; o próximo retoma a mesma sessão. */
 	private async restartToStop(): Promise<void> {
-		const { agent } = this;
-		if (this.busy) { throw new Error(t('Esta versão do Codex não encerra um comando sozinho. Espere a resposta terminar e tente de novo.')); }
+		// À espera de cota, a aba está ocupada sem haver resposta em andamento.
+		const { agent, afterTasks } = this, blocked = () => this.agent !== agent || this.afterTasks !== afterTasks || (afterTasks ? !this.preparing : this.busy);
+		if (blocked()) { throw new Error(t('Esta versão do Codex não encerra um comando sozinho. Espere a resposta terminar e tente de novo.')); }
 		const restart = t('Reiniciar');
 		if (await vscode.window.showWarningMessage(t('Reiniciar o agente desta aba?'), { modal: true, detail: t('Esta versão do Codex não encerra um comando sozinho. Reiniciar mantém a conversa, mas encerra tudo o que está em segundo plano ({0}) e o que foi liberado com "Permitir nesta conversa".', this.tasks.running.map((task) => task.name).join(', ')) }, restart) !== restart) { return; }
 		// Enquanto a pergunta estava na tela, a aba pode ter mudado.
-		if (this.busy || this.agent !== agent) { return; }
+		if (blocked()) { return; }
 		this.stopAgent();
 		this.close(() => true);
+		if (afterTasks) { this.busy = true; afterTasks(); return; }
 		await this.ensureAgent();
 	}
 
@@ -513,6 +537,7 @@ class Conversation {
 		const rel = path.relative(this.folder, file);
 		return path.isAbsolute(rel) || rel === '..' || rel.startsWith('..' + path.sep) ? undefined : file;
 	}
+	get openLines(): string | undefined { return this.openFile && this.host.openLines; }
 	folderChanged(): void {
 		this.folder ??= this.host.folder();
 		if (this.available) { return; }
@@ -582,7 +607,7 @@ class Conversation {
 
 	private async send(text: string): Promise<void> {
 		if (!text.trim() && !this.files.length) { return; }
-		const message = { text, files: this.files, openFile: this.openFile };
+		const message = { text, files: this.files, openFile: this.openFile, openLines: this.openLines };
 		this.files = [];
 		if (this.busy) {
 			this.queue.push({ ...message, id: String(++this.lastQueued), paused: false });
@@ -594,15 +619,21 @@ class Conversation {
 
 	/** Só uma ação explícita pode reenviar algo interrompido. */
 	private recover(): void {
+		clearTimeout(this.resumeTimer); this.afterTasks = undefined;
 		if (this.current) {
 			this.queue.unshift({ ...this.current, id: String(++this.lastQueued), paused: true, interrupted: true });
+			// Está na fila: um turno que o agente comece sozinho não pode enviá-lo outra vez.
+			this.request = undefined;
 		}
 		this.current = undefined; this.preparing = false; this.busy = false;
 		this.holdQueue();
 	}
 
-	private async deliver(message: Message): Promise<void> {
-		const { text, files, openFile } = message;
+	private async deliver(message: Message, resumeMode?: ChatChoice['mode']): Promise<void> {
+		this.stopped = false;
+		// Um limite sem hora marcada não vale para sempre: cada mensagem nova da pessoa dá outra chance ao agente.
+		if (!resumeMode && message.text !== COMPACT_COMMAND) { for (const id of ['claude', 'codex'] as const) { if (this.blocked[id] === Infinity) { delete this.blocked[id]; } } }
+		const { text, files, openFile, openLines } = message;
 		this.current = message;
 		this.busy = true; this.preparing = true;
 		this.host.postState();
@@ -611,21 +642,122 @@ class Conversation {
 			if (this.current !== message) { return; }
 			if (!agent) { this.recover(); this.host.postState(); return; }
 			this.preparing = false;
+			if (resumeMode) {
+				if (!this.host.canTransfer(this.provider)) { this.recover(); this.host.postState(); return; }
+				this.choice = { ...this.choice, mode: resumeMode };
+				this.host.postState();
+			}
 			const alone = text === COMPACT_COMMAND || !PONYTAIL_ACTION.test(text) && (this.provider === 'claude' ? text.startsWith('/') : PONYTAIL_COMMAND.test(text));
-			const missed = this.items.slice(agent.sessionId ? this.seen[this.provider] : 0).filter((item) => item.imported || item.by !== this.provider);
+			const missed = this.items.slice(agent.sessionId ? this.seen[this.provider] : 0).filter((item) => (!resumeMode || item !== this.request?.item) && (item.imported || item.by !== this.provider));
 			const uuid = this.provider === 'claude' ? randomUUID() : undefined;
-			this.push({ kind: 'user', text, files: files.map((file) => path.basename(file)), ...(uuid ? { uuid } : {}) });
+			if (!resumeMode) {
+				this.lastSpeaker = undefined;
+				this.push({ kind: 'user', text, files: files.map((file) => path.basename(file)), ...(uuid ? { uuid } : {}) });
+				// Compactar não é um pedido: o que está em segundo plano continua o anterior.
+				if (text !== COMPACT_COMMAND) { this.request = { message, item: this.items[this.items.length - 1] }; }
+			} else { this.lastSpeaker = this.provider; }
 			const end = this.items.length;
 			this.noteAnswering();
 			this.ponytail.note(text);
-			await agent.send({ text, files, uuid, openFile: alone ? undefined : openFile, context: alone ? undefined : handoff(missed, this.source) }, this.choice);
+			let context = alone ? undefined : handoff(missed, this.source);
+			if (resumeMode) {
+				context = [context, 'The previous turn stopped at a usage limit. Continue the original request below. Check current files and completed work first. Do not repeat completed actions or assume any pending approval was granted.'].filter(Boolean).join('\n\n');
+			}
+			const prompt = resumeMode && PONYTAIL_ACTION.test(text) ? text.replace(/^[$\/]/, this.provider === 'claude' ? '/' : '$') : text;
+			await agent.send({ text: prompt, files, uuid, openFile: alone ? undefined : openFile, openLines, context }, this.choice);
 			if (this.agent !== agent) { return; }
 			if (!alone) { this.seen[this.provider] = end; }
 		} catch (error) {
 			if (this.current !== message) { return; }
+			const reason = error instanceof Error ? error.message : String(error);
+			if (this.agent && isChatQuota(this.provider, reason)) { this.onQuota(reason); return; }
 			this.fail(error); this.recover();
 		}
 		this.host.postState();
+	}
+
+	/** O pedido em andamento ou, num turno que o agente começou sozinho, o último pedido, se ele ainda está na conversa. */
+	private unfinished(): Message | undefined {
+		if (this.current || !this.request || !this.items.includes(this.request.item)) { return this.current; }
+		const { message } = this.request;
+		return { ...message, files: message.files.filter((file) => fs.existsSync(file)) };
+	}
+
+	private onQuota(reason: string): void {
+		const from = this.provider, other = from === 'claude' ? 'codex' : 'claude';
+		const reset = parseResetAt(reason, new Date())?.getTime();
+		this.blocked[from] = reset ? reset + QUOTA_GRACE_MS : Infinity;
+		// Já esperava com o agente aberto: um turno que as tarefas acordaram também bateu no limite.
+		if (this.afterTasks && !this.stopped) { this.busy = this.preparing = true; this.host.postState(); this.afterTasks(); return; }
+		const message = this.unfinished();
+		// Comandos locais não têm equivalente garantido.
+		const local = !!message && !PONYTAIL_ACTION.test(message.text) && (message.text.startsWith('/') || PONYTAIL_COMMAND.test(message.text));
+		// Se ninguém puder continuar o pedido, ele volta para a fila, também num turno que o agente começou sozinho.
+		if (!this.stopped && !local) { this.current = message; }
+		if (!message || this.stopped || local || !this.host.canTransfer(other)) {
+			this.fail(reason); this.recover(); this.host.postState(); this.host.checkLogin(); return;
+		}
+		const mode = this.choice.mode === 'plan' ? 'plan' : 'manual';
+		let told = false, asked = false, scheduled = false;
+		const resume = () => {
+			// Fora de `preparing`, um turno que as tarefas acordaram está trabalhando: o fim dele decide.
+			if (this.current !== message || this.stopped || !this.preparing) { return; }
+			if (!this.available) { this.recover(); this.host.postState(); return; }
+			clearTimeout(this.resumeTimer);
+			const left = this.tasks.running, now = Date.now(), until = this.blocked[other] ?? 0, back = this.blocked[from] ?? 0;
+			// Trocar o processo encerraria o que ele deixou em segundo plano: se a cota do próprio agente já voltou, ele continua.
+			const next = back < until || left.length && back <= now ? from : other, at = next === from ? back : until;
+			const wait = (time: number) => { this.resumeTimer = setTimeout(resume, Math.min(time - now, 2_000_000_000)); };
+			if (!Number.isFinite(at)) {
+				this.fail(t('Ambos os agentes estão sem cota e sem horário de renovação. Retome o pedido na fila quando houver cota.'));
+				this.recover(); this.host.postState(); return;
+			}
+			if (next !== from && left.length) {
+				this.afterTasks = resume;
+				if (Number.isFinite(back)) { wait(back); }
+				if (left.some((task) => task.kind === 'agent')) {
+					if (told) { return; }
+					told = true;
+					this.fail(t('Cota esgotada. A troca de agente aguarda o fim das tarefas em segundo plano.'));
+				} else {
+					if (asked) { return; }
+					asked = true;
+					const stop = t('Encerrar e continuar'), shown = left.map((task) => task.id);
+					const question = t('Cota de {0} esgotada. Para continuar com {1}, espere ou encerre o que ficou em segundo plano: {2}.', NAMES[from], NAMES[next], left.map((task) => task.name).join(', '));
+					this.fail(question);
+					void vscode.window.showWarningMessage(question, stop).then((choice) => {
+						if (choice !== stop || this.afterTasks !== resume) { return; }
+						// O que começou com o aviso aberto não estava na lista que a pessoa aceitou encerrar.
+						if (this.preparing && this.tasks.running.every((task) => shown.includes(task.id))) { this.stopAgent(); this.busy = true; } else { asked = false; }
+						resume();
+					});
+				}
+				this.host.postState();
+				return;
+			}
+			if (at > now) {
+				if (left.length) { this.afterTasks = resume; } else { this.stopAgent(); this.busy = true; }
+				wait(at);
+				if (!scheduled) {
+					scheduled = true;
+					this.fail(t('Ambos os agentes estão sem cota. Retomada prevista com {0} em {1}. Use Parar para cancelar.', NAMES[next], new Date(at).toLocaleString()));
+				}
+				this.host.postState();
+				return;
+			}
+			this.afterTasks = undefined;
+			if (!this.host.canTransfer(next)) { this.recover(); this.host.postState(); return; }
+			delete this.blocked[next];
+			if (next === from) {
+				void vscode.window.showInformationMessage(t('A cota de {0} voltou. Retomando a tarefa.', NAMES[from]));
+			} else {
+				void vscode.window.showInformationMessage(t('Cota de {0} esgotada. Retomando a tarefa com {1}.', NAMES[from], NAMES[next]));
+				this.switchTo(next);
+			}
+			void this.deliver({ ...message }, mode);
+		};
+		this.busy = this.preparing = true;
+		resume();
 	}
 
 	private noteAnswering(): void {
@@ -643,11 +775,20 @@ class Conversation {
 	private receive(event: ChatEvent): void {
 		switch (event.type) {
 			case 'user':
-				if (!this.replaying) { this.ponytail.note(event.text); }
+				if (!this.replaying) { this.lastSpeaker = undefined; this.ponytail.note(event.text); }
 				this.push({ kind: 'user', text: event.text, files: [], ...(event.uuid ? { uuid: event.uuid } : {}) });
-				if (!this.replaying) { this.busy = true; this.noteAnswering(); this.host.postState(); }
+				if (!this.replaying) {
+					if (!this.current) {
+						this.request = { message: { text: event.text, files: [] }, item: this.items[this.items.length - 1] };
+						if (PONYTAIL_ACTION.test(event.text)) { this.current = this.request.message; this.stopped = false; }
+					}
+					this.busy = true; this.noteAnswering(); this.host.postState();
+				}
 				return;
-			case 'turn': if (!this.busy) { this.busy = true; this.noteAnswering(); this.host.postState(); } return;
+			case 'turn':
+				// Durante a espera por cota, Parar volta a valer para este turno.
+				if (this.afterTasks) { this.preparing = false; }
+				if (!this.busy) { this.busy = true; this.noteAnswering(); this.host.postState(); } return;
 			case 'band': this.band = event.band; this.host.postState(); return;
 			case 'notice': vscode.window.setStatusBarMessage(event.text, 5000); return;
 			case 'copy': void vscode.env.clipboard.writeText(event.text); return;
@@ -675,7 +816,7 @@ class Conversation {
 			// A fila e as escolhas são da aba, e ficam.
 			case 'reset':
 				this.dropImport();
-				this.items = []; this.name = ''; this.sessions = {}; this.seen = {}; this.ponytail.reset(); this.band = undefined; this.tasks.clearFinished();
+				this.lastSpeaker = undefined; this.items = []; this.name = ''; this.sessions = {}; this.seen = {}; this.ponytail.reset(); this.band = undefined; this.tasks.clearFinished();
 				this.post({ type: 'items', items: [] }); this.host.postState();
 				return;
 			case 'askClosed': this.close((item) => item.kind === 'ask' && item.id === event.id); this.host.postState(); return;
@@ -683,7 +824,14 @@ class Conversation {
 			case 'done': case 'exit':
 				// O que roda em segundo plano passa do fim do turno, e o pedido de um subagente ainda espera a pessoa.
 				this.close((item) => event.type === 'exit' || !(item.kind === 'tool' && this.tasks.isRunning(item.id)) && !(item.kind === 'ask' && this.tasks.isRunning(item.task)));
-				if (event.type === 'exit' && this.current) { this.recover(); }
+				const quota = event.type === 'done' && event.quota || (event.error && isChatQuota(this.provider, event.error) ? event.error : undefined);
+				if (quota && !this.replaying) {
+					if (event.type === 'exit') { this.stopAgent(); }
+					this.onQuota(quota); return;
+				}
+				if (!event.error && this.current) { delete this.blocked[this.provider]; }
+				// Com `afterTasks`, acabou um turno que as tarefas acordaram, e o pedido que esperava cota não pode se perder.
+				if (this.current && (event.type === 'exit' || this.afterTasks)) { this.recover(); }
 				for (const file of this.current?.files ?? []) {
 					const dir = path.dirname(file);
 					if (this.pasted.includes(dir)) { this.delivered.add(dir); }
@@ -725,6 +873,10 @@ export class ChatController implements vscode.WebviewViewProvider, vscode.Dispos
 	private tabs: Conversation[];
 	private active: Conversation;
 	openFile: string | undefined;
+	/** As linhas selecionadas no arquivo aberto, como `12-18`. */
+	openLines: string | undefined;
+	/** A última seleção que vale um link, para reconhecer o trecho quando ele for colado. */
+	private copied: { file: string; lines: string; text: string } | undefined;
 	private readonly subscriptions: vscode.Disposable[] = [];
 	private signedOut: ProviderId[] = [];
 	private savedTabs = '';
@@ -736,7 +888,7 @@ export class ChatController implements vscode.WebviewViewProvider, vscode.Dispos
 	private readonly logChanged = new vscode.EventEmitter<vscode.Uri>();
 
 	constructor(private readonly context: vscode.ExtensionContext, private readonly preferred: () => ProviderId,
-		private readonly logins: Pick<LoginController, 'signedOut' | 'onDidChange' | 'refresh' | 'signIn'>,
+		private readonly logins: Pick<LoginController, 'signedOut' | 'notInstalled' | 'onDidChange' | 'refresh' | 'signIn'>,
 		/** Os arquivos que a IA mudou, para voltá-los junto com a conversa. */
 		readonly changes?: Pick<ChangesController, 'rewindPlan' | 'rewindFiles'>) {
 		const stored = context.workspaceState.get<SavedTabs>(TABS_KEY);
@@ -744,7 +896,8 @@ export class ChatController implements vscode.WebviewViewProvider, vscode.Dispos
 			const folder = tab.folder ?? stored?.folder;
 			return folder && this.folders().includes(folder) ? [Conversation.restore(this, { ...tab, folder })] : [];
 		});
-		this.dropLostTasks((stored?.tabs ?? []).map((tab) => tab.tasks));
+		this.dropLost('chat-tasks', (stored?.tabs ?? []).map((tab) => tab.tasks));
+		this.dropLost('chat-imports', (stored?.tabs ?? []).map((tab) => tab.imported?.file));
 		this.lastTab = Math.max(0, ...(stored?.tabs ?? []).map((tab) => Number(tab.id)));
 		if (!this.tabs.length) { this.tabs.push(this.create()); }
 		this.active = this.tabs.find((tab) => tab.id === stored?.active) ?? this.tabs[0];
@@ -760,6 +913,7 @@ export class ChatController implements vscode.WebviewViewProvider, vscode.Dispos
 		}));
 		this.subscriptions.push(logins.onDidChange(() => this.loginChanged()));
 		this.subscriptions.push(vscode.window.onDidChangeActiveTextEditor((editor) => this.trackEditor(editor)),
+			vscode.window.onDidChangeTextEditorSelection(({ textEditor }) => this.trackSelection(textEditor)),
 			vscode.workspace.onDidChangeWorkspaceFolders(() => { this.tabs.forEach((tab) => tab.folderChanged()); this.postState(); }),
 			vscode.extensions.onDidChange(() => this.tabs.filter((tab) => tab.missing).forEach((tab) => void tab.ensureAgent())));
 	}
@@ -779,6 +933,10 @@ export class ChatController implements vscode.WebviewViewProvider, vscode.Dispos
 	}
 
 	has(tab: Conversation): boolean { return this.tabs.includes(tab); }
+	canTransfer(provider: ProviderId): boolean {
+		return !this.logins.signedOut.includes(provider) && !this.logins.notInstalled.includes(provider) && vscode.workspace.getConfiguration().get<boolean>('claudeCodeLauncher.chat.autoTransfer', true);
+	}
+
 	checkLogin(): void { void this.logins.refresh(); }
 	private loginChanged(): void {
 		const entered = this.signedOut.filter((id) => !this.logins.signedOut.includes(id));
@@ -791,7 +949,7 @@ export class ChatController implements vscode.WebviewViewProvider, vscode.Dispos
 	save(change: Saved): void { void this.context.globalState.update(SAVED_KEY, { ...this.saved(), ...change }); }
 	/** Chamado a cada mudança de estado; só grava quando algo que se reabre mudou. */
 	saveTabs(): void {
-		const state: SavedTabs = { folder: this.folder(), active: this.active.id, tabs: this.tabs.map((tab) => tab.saved()).filter((tab) => tab !== undefined) };
+		const state: SavedTabs = { folder: this.folder(), active: this.active.id, tabs: this.tabs.map((tab) => tab.saved(tab === this.active)).filter((tab) => tab !== undefined) };
 		const next = JSON.stringify(state);
 		if (next === this.savedTabs) { return; }
 		this.savedTabs = next;
@@ -807,7 +965,38 @@ export class ChatController implements vscode.WebviewViewProvider, vscode.Dispos
 	private trackEditor(editor: vscode.TextEditor | undefined): void {
 		if (!editor && vscode.window.visibleTextEditors.length) { return; }
 		this.openFile = editor?.document.uri.scheme === 'file' ? editor.document.uri.fsPath : undefined;
+		this.openLines = editor && this.selectedLines(editor);
 		this.postState();
+	}
+
+	private trackSelection(editor: vscode.TextEditor): void {
+		const lines = this.selectedLines(editor);
+		// Só o arquivo citado muda a etiqueta: depois do `×`, selecionar não o traz de volta.
+		if (editor.document.uri.fsPath !== this.openFile || lines === this.openLines) { return; }
+		this.openLines = lines;
+		this.postState();
+	}
+
+	private selectedLines({ document, selection }: vscode.TextEditor): string | undefined {
+		if (document.uri.scheme !== 'file' || !selection || selection.isEmpty) { return undefined; }
+		const { start, end } = selection;
+		// Uma seleção que termina no começo de uma linha não a inclui.
+		const last = end.character === 0 && end.line > start.line ? end.line : end.line + 1;
+		const lines = last > start.line + 1 ? `${start.line + 1}-${last}` : String(start.line + 1);
+		const text = document.getText(selection).replace(/\r\n/g, '\n');
+		// Uma palavra solta colada continua sendo uma palavra: só viram link a linha inteira ou um trecho de várias.
+		// shortcut: copiar a linha sem selecioná-la não passa por aqui; o VS Code não avisa o que foi copiado.
+		if (text.includes('\n') || text.trim() === document.lineAt(start.line).text.trim()) { this.copied = { file: document.uri.fsPath, lines, text }; }
+		return lines;
+	}
+
+	/** O `caminho#L1-L9` do trecho colado, se ele é a última seleção feita num arquivo da pasta. */
+	copiedLink(text: string, folder?: string): string | undefined {
+		const copied = this.copied;
+		if (!folder || !copied || !copied.text.trim() || copied.text !== text.replace(/\r\n/g, '\n')) { return undefined; }
+		const relative = path.relative(folder, copied.file);
+		if (path.isAbsolute(relative) || relative === '..' || relative.startsWith('..' + path.sep)) { return undefined; }
+		return `\`${relative.split(path.sep).join('/')}#L${copied.lines.replace('-', '-L')}\``;
 	}
 
 	// ---- Página ----------------------------------------------------------------------
@@ -830,13 +1019,16 @@ export class ChatController implements vscode.WebviewViewProvider, vscode.Dispos
 
 	private post(message: object): void { void this.view?.webview.postMessage(message); }
 	/** Só a aba à vista escreve na página; as outras chegam inteiras ao serem abertas. */
-	postFrom(tab: Conversation, message: object): void { if (tab === this.active) { this.post({ ...message, tab: tab.id }); } }
+	postFrom(tab: Conversation, message: object): void {
+		// O texto devolvido por voltar a uma mensagem chega mesmo fora de vista: a página o guarda como rascunho.
+		if (tab === this.active || (message as { type?: string }).type === 'edit') { this.post({ ...message, tab: tab.id }); }
+	}
 
 	postState(): void {
 		this.saveTabs();
 		if (!this.view) { return; }
 		this.post({ type: 'state', ...this.active.state(), tab: this.active.id, tabs: this.tabs.map((tab) => tab.summary()),
-			openFile: this.active.openFile && path.basename(this.active.openFile), hasFolder: this.active.available,
+			openFile: this.active.openFile && path.basename(this.active.openFile), openLines: this.active.openLines, hasFolder: this.active.available,
 			folder: this.active.folder && path.basename(this.active.folder), chooseFolder: this.folders().length > 1 || !this.active.available && !!this.folder(), signedOut: this.signedOut });
 		const waiting = this.tabs.reduce((sum, tab) => sum + tab.waiting, 0);
 		this.view.badge = waiting ? { value: waiting, tooltip: t('O chat espera a sua resposta') } : undefined;
@@ -857,9 +1049,9 @@ export class ChatController implements vscode.WebviewViewProvider, vscode.Dispos
 		this.unsavedTasks.clear();
 	}
 	/** Arquivos de abas que não existem mais, como as de uma janela que caiu ao fechar uma. */
-	private dropLostTasks(used: (string | undefined)[]): void {
+	private dropLost(kind: string, used: (string | undefined)[]): void {
 		try {
-			const folder = path.dirname(this.taskPath('x'));
+			const folder = path.dirname(this.storagePath(kind, 'x'));
 			for (const name of fs.readdirSync(folder)) { if (!used.includes(name)) { fs.rmSync(path.join(folder, name), { force: true }); } }
 		} catch { /* Ainda não há pasta. */ }
 	}
@@ -898,6 +1090,16 @@ export class ChatController implements vscode.WebviewViewProvider, vscode.Dispos
 				await this.open(this.create(tab.provider, undefined, undefined, picked.description));
 				return;
 			}
+			case 'moveTab': {
+				const from = this.tabs.findIndex((item) => item.id === key);
+				const to = this.tabs.findIndex((item) => item.id === message.id);
+				if (from < 0 || to < 0 || from === to) { return; }
+				const [moving] = this.tabs.splice(from, 1);
+				this.tabs.splice(to, 0, moving);
+				this.postState();
+				this.postTasks();
+				return;
+			}
 			case 'selectTab': { const next = this.tabs.find((item) => item.id === key); if (next) { this.select(next); if (next.replay) { await next.ensureAgent(); } } return; }
 			case 'closeTab': { const closing = this.tabs.find((item) => item.id === key); if (closing) { await this.closeTab(closing); } return; }
 			case 'history': await this.pickHistory(tab.folder); return;
@@ -907,7 +1109,12 @@ export class ChatController implements vscode.WebviewViewProvider, vscode.Dispos
 				await vscode.commands.executeCommand('claude-code-launcher.showSettings');
 				return;
 			case 'openLink': await this.openLink(key ?? '', tab.folder); return;
-			case 'closeFile': this.openFile = undefined; this.postState(); return;
+			case 'closeFile': this.openFile = this.openLines = undefined; this.postState(); return;
+			case 'pasteCode': {
+				const pasted = message.text ?? '', link = this.copiedLink(pasted, tab.folder);
+				if (link) { this.post({ type: 'pasteLink', text: pasted, link, tab: tab.id }); }
+				return;
+			}
 			case 'provider':
 				if ((key !== 'claude' && key !== 'codex') || key === tab.provider || tab.busy) { return; }
 				// Leia a sessão original antes de passar o contexto ao outro agente.

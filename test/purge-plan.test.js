@@ -88,6 +88,13 @@ test('ownership, producer activity, missing memory knowledge and scan limits blo
 		{ owned: true, quiescent: true }).reason, 'changedSincePlan');
 });
 
+test('everything the hook may store fits in one purge', async t => {
+	const f = await fixture(t);
+	for (let i = 0; i < 4200; i += 1) { await f.put(`turn-blobs/${i.toString(16).padStart(40, '0')}.txt`); }
+	const result = plan(await f.scan(), { owned: true, quiescent: true });
+	assert.equal(result.kind, 'ready'); assert.equal(result.items.length, 4201);
+});
+
 test('unsafe parents and simulated links are never traversed or offered for deletion', async t => {
 	const f = await fixture(t); const file = await f.put('meta.json');
 	const io = { ...fs, lstat: async target => target === file ? { isSymbolicLink: () => true, isFile: () => true, isDirectory: () => false } : fs.lstat(target) };

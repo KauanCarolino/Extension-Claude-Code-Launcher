@@ -1,5 +1,6 @@
 // Validação do JSON do planner. JSON inválido ganha uma nova tentativa; a segunda falha para a tarefa.
 // O planner também pode responder com perguntas, quando o pedido não basta para planejar.
+import * as path from 'node:path';
 import { isDenied } from './project';
 import { clipAtWord } from './text';
 import type { Plan, PlanStep, Risk } from './types';
@@ -14,24 +15,48 @@ export const MAX_QUESTIONS = 3;
 
 export type PlannerReply = { kind: 'plan'; plan: Plan } | { kind: 'questions'; questions: string[] };
 
+/** Quantos `{` do texto são tentados como começo do JSON: cada um custa ler o resto da resposta. */
+const MAX_JSON_STARTS = 200;
+
+function isJson(text: string): boolean {
+	try {
+		JSON.parse(text);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
 /** Tira cercas de markdown e texto em volta: o modelo às vezes embrulha o JSON. */
 function extractJson(text: string): string {
+	// Até o último `}` primeiro: um bloco ``` dentro de uma string do JSON não é o fim da cerca.
+	const last = text.lastIndexOf('}');
+	let whole = '';
+	for (let at = text.indexOf('{'), n = 0; !whole && at >= 0 && at < last && n < MAX_JSON_STARTS; at = text.indexOf('{', at + 1), n++) {
+		const slice = text.slice(at, last + 1);
+		if (isJson(slice)) whole = slice;
+	}
 	const fenced = /```(?:json)?\s*([\s\S]*?)```/i.exec(text);
 	const body = fenced ? fenced[1] : text;
 	const start = body.indexOf('{');
 	const end = body.lastIndexOf('}');
-	if (start < 0 || end <= start) throw new Error('no JSON object in the answer');
-	return body.slice(start, end + 1);
+	const block = start < 0 || end <= start ? '' : body.slice(start, end + 1);
+	// Um `{}` na prosa depois da cerca também é JSON: vale o maior dos dois.
+	if (whole && (whole.length >= block.length || !isJson(block))) return whole;
+	if (!block) throw new Error('no JSON object in the answer');
+	return block;
 }
 
 /** Caminho relativo à raiz, com barras normais. Recusa o que sai do repositório e o que a deny list cobre. */
 function repoPaths(value: unknown, where: string, deny: readonly string[]): string[] {
 	if (!Array.isArray(value) || !value.every((f) => typeof f === 'string' && f.trim())) throw new Error(`${where} must be a list of paths`);
-	const files = (value as string[]).map((f) => f.trim().replace(/\\/g, '/').replace(/^\.\//, ''));
+	const files = (value as string[]).map((f) => path.posix.normalize(f.trim().replace(/\\/g, '/')));
 	for (const f of files) {
-		if (f.startsWith('/') || /^[A-Za-z]:/.test(f) || f.split('/').includes('..')) throw new Error(`${where} has a path outside the repository: ${f}`);
+		if (f === '.' || f === './') throw new Error(`${where} must name files or folders, not the whole repository`);
+		if (f.startsWith('/') || f.startsWith('~/') || /^[A-Za-z]:/.test(f) || f.split('/').includes('..')) throw new Error(`${where} has a path outside the repository: ${f}`);
 		if (f.split('/')[0].toLowerCase() === '.git') throw new Error(`${where} points inside .git: ${f}`);
-		if (isDenied(f, deny)) throw new Error(`${where} includes a denied file: ${f}`);
+		// Com a barra também: `secrets/**` não casa com a pasta escrita `secrets`.
+		if (isDenied(f, deny) || isDenied(`${f}/`, deny)) throw new Error(`${where} includes a denied file: ${f}`);
 	}
 	return [...new Set(files)];
 }

@@ -144,6 +144,8 @@ export async function writeTextIfUnchanged(file: string, expected: string | unde
 		return (now.kind === 'content' ? now.text : undefined) === expected;
 	};
 	if (!(await same())) { throw new Error(t('{0} mudou enquanto era editado. Tente de novo.', path.basename(file))); }
+	// O rename trocaria o próprio link por um arquivo comum.
+	if (expected === undefined && await isBrokenLink(file)) { throw new Error(t('{0} é um link quebrado. Corrija ou apague o link antes.', path.basename(file))); }
 	await fs.mkdir(path.dirname(file), { recursive: true });
 	const target = expected === undefined ? file : await fs.realpath(file);
 	const mode = expected === undefined ? undefined : (await fs.stat(target)).mode & 0o777;

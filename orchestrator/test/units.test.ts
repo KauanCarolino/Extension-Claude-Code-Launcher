@@ -4,11 +4,10 @@ import { buildPacket, CAPS, estimateTokens, tailLines } from '../src/budget';
 import { bandIsDemoted, bandKey, isConfident, learnedTurns, recordOutcome, recordTurns, TURN_SAMPLES, type Calibration } from '../src/calibrate';
 import { newJob, slugify, transition, wallMs } from '../src/job';
 import { commitMessage, SUBJECT_MAX } from '../src/git';
-import { parsePlan } from '../src/plan';
+import { parsePlan, parseReviewReply } from '../src/plan';
 import { DEFAULT_DENY, isAllowed, isDenied, parseProject } from '../src/project';
 import { FakeProvider } from '../src/providers/fake';
-import { PendingProvider } from '../src/providers/pending';
-import { loadQuotaFixtures, matchesQuotaFixtures, quotaFixture } from '../src/providers/quota';
+import { isQuotaResult, loadQuotaFixtures, matchesQuotaFixtures, quotaFixture } from '../src/providers/quota';
 import { baseTurns, choosePath, MAX_TURNS, pickProvider, stepTurns } from '../src/router';
 import { formatStatus } from '../src/status';
 import { step } from './helpers';
@@ -88,7 +87,6 @@ test('router: skips a model with quota and one that is unavailable', async () =>
 	const none = await pickProvider(job, [claude, codex]);
 	assert.equal(none.provider, null);
 	assert.deepEqual(!none.provider && none.reasons, ['claude: quota (full)', 'codex: not installed']);
-	assert.equal((await pickProvider(job, [new PendingProvider('claude', 1)])).provider, null);
 });
 
 test('quota: only full captured messages count, never a loose word', () => {
@@ -97,7 +95,16 @@ test('quota: only full captured messages count, never a loose word', () => {
 	assert.equal(matchesQuotaFixtures('Error: usage limit', [fixture]), false);
 	assert.equal(matchesQuotaFixtures('anything', []), false);
 	assert.equal(matchesQuotaFixtures('anything', ['   ']), false);
-	assert.equal(new PendingProvider('claude', 1).isQuotaError({ exitCode: 1, output: fixture, stderr: '', durationMs: 0 }), false);
+});
+
+test('quota: a normal answer counts only when it starts with the limit message, not when it quotes one', () => {
+	const fixtures = loadQuotaFixtures('claude');
+	const limit = "You’ve hit your 5-hour limit · resets 3pm (America/Sao_Paulo)";
+	const run = (output: string, extra: object = {}) => isQuotaResult({ exitCode: 0, output, stderr: '', durationMs: 0, raw: JSON.stringify({ type: 'result', result: output }), ...extra }, fixtures);
+	assert.equal(run(`\n${limit}`), true);
+	assert.equal(run(`Nothing to change: the CLI already prints "${limit}".`), false);
+	assert.equal(run(`API Error: ${limit}`, { exitCode: 1 }), true, 'a call that failed counts anywhere in the output');
+	assert.equal(run('', { error: `claude success: ${limit}` }), true);
 });
 
 test('quota: the Claude and Codex limit lines count; capacity errors and loose words do not', () => {
@@ -115,6 +122,7 @@ test('quota: the Claude and Codex limit lines count; capacity errors and loose w
 	for (const text of [
 		'You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits or try again at 3:05 PM.',
 		"You've hit your usage limit. Try again later.",
+		"You've hit your usage limit for GPT-5-Codex. Switch to another model now, or try again at Dec 26th, 2026 3:05 PM.",
 		'Quota exceeded. Check your plan and billing details.',
 	]) {
 		assert.ok(matchesQuotaFixtures(text, codex), text);
@@ -155,6 +163,22 @@ test('budget: the packet is cut to the cap of its path', () => {
 	assert.equal(tailLines('a\nb\nc\n', 2), 'b\nc');
 });
 
+test('budget: a giant line of test output is cut, and the prompt still fits the cap', () => {
+	const tail = tailLines(`first\n${'x'.repeat(3_000_000)}\nAssertionError: 1 !== 2`);
+	assert.ok(tail.length < 2200, `${tail.length} characters`);
+	assert.match(tail, /^first\nx+\n\.\.\. \[\d+ characters cut by the orchestrator\] \.\.\.\nx+\nAssertionError: 1 !== 2$/);
+	assert.equal(tailLines(tail), tail, 'cutting again changes nothing');
+
+	const input = { jobId: 'j', kind: 'repair' as const, cwd: '.', path: 'repair' as const, goal: 'g', doneTitles: [], allowedFiles: ['a'], deny: [...DEFAULT_DENY] };
+	const wide = Array.from({ length: 80 }, (_, i) => `${i} ${'y'.repeat(1900)}`).join('\n');
+	for (const diff of ['+changed\n'.repeat(2000), undefined]) {
+		const packet = buildPacket({ ...input, diff, testTail: `${wide}\nthe last line` });
+		assert.ok(packet.estimatedTokens <= CAPS.repair.maxTokens, `${packet.estimatedTokens} tokens`);
+		assert.match(packet.prompt, /the last line/);
+		assert.equal(/diff omitted: over budget/.test(packet.prompt), !!diff);
+	}
+});
+
 test('plan: validation of the planner JSON', () => {
 	const ok = parsePlan(`Here:\n\`\`\`json\n{"goal":"g","steps":[{"id":1,"title":"t","files":["./src\\\\a.ts"],"doneWhen":"d","confidence":0.8,"risk":"low"}]}\n\`\`\``, DEFAULT_DENY);
 	assert.deepEqual(ok.steps[0], { id: '1', title: 't', files: ['src/a.ts'], doneWhen: 'd', confidence: 0.8, risk: 'low' });
@@ -169,10 +193,30 @@ test('plan: validation of the planner JSON', () => {
 	bad({ ...base, files: ['../x'] }, /outside the repository/);
 	bad({ ...base, files: ['C:/x'] }, /outside the repository/);
 	bad({ ...base, files: ['app/.env'] }, /denied/);
+	bad({ ...base, files: ['~/x'] }, /outside the repository/);
+	bad({ ...base, files: ['a/../../x'] }, /outside the repository/);
+	bad({ ...base, files: ['./././.git/config'] }, /points inside \.git/);
+	for (const whole of ['.', './', '././']) bad({ ...base, files: [whole] }, /not the whole repository/);
+	bad({ ...base, files: ['.orquestra'] }, /denied/);
+	const tidy = parsePlan(JSON.stringify({ goal: 'g', steps: [{ ...base, files: ['src//a.ts', 'src/./a.ts', './src/l10n/', 'docs'] }] }), DEFAULT_DENY);
+	assert.deepEqual(tidy.steps[0].files, ['src/a.ts', 'src/l10n/', 'docs'], 'one spelling per path, and a folder keeps its slash');
 	bad({ ...base, id: 'repair-1' }, /repair-/);
 	assert.throws(() => parsePlan('{"goal":"g","steps":[]}', DEFAULT_DENY), /non-empty/);
 	assert.throws(() => parsePlan('no json', DEFAULT_DENY), /invalid JSON/);
 	assert.throws(() => parsePlan(JSON.stringify({ goal: 'g', steps: [base, base] }), DEFAULT_DENY), /repeated/);
+});
+
+test('plan and review: a code block or braces inside the answer do not cut the JSON', () => {
+	const title = 'Document it:\n```json\n{}\n```\nand keep {name}';
+	const plan = JSON.stringify({ goal: 'g', steps: [{ id: '1', title: 't', files: ['a.md'], doneWhen: title, confidence: 0.5, risk: 'low' }] }, null, 2);
+	const review = JSON.stringify({ approved: false, problems: ['a.md: the block\n```js\nrun({})\n```\nis wrong'] });
+	const wrap = [(j: string) => j, (j: string) => `\`\`\`json\n${j}\n\`\`\``, (j: string) => `The {name} stays.\n\n${j}`, (j: string) => `The {name} and {} stay:\n\`\`\`json\n${j}\n\`\`\`\nDone.`];
+	for (const [i, f] of wrap.entries()) {
+		assert.equal(parsePlan(f(plan), DEFAULT_DENY).steps[0].doneWhen, title, `plan ${i}`);
+		assert.deepEqual(parseReviewReply(f(review)), { approved: false, problems: ['a.md: the block ```js run({}) ``` is wrong'] }, `review ${i}`);
+	}
+	assert.equal(parseReviewReply('```json\n{"approved":true}\n```\nThe default is {}.').approved, true, 'braces after the block are prose');
+	assert.throws(() => parseReviewReply('{ '.repeat(100_000) + '}'), /invalid JSON/, 'a huge broken answer is refused without trying every brace');
 });
 
 test('project: defaults, limits and a deny list that cannot release secrets', () => {
@@ -195,6 +239,8 @@ test('project: defaults, limits and a deny list that cannot release secrets', ()
 	assert.equal(isDenied('src/environment.ts', DEFAULT_DENY), false);
 	assert.ok(isAllowed('src/A.ts', ['src/a.ts']));
 	assert.ok(isAllowed('src/x/y.ts', ['src/']));
+	assert.ok(isAllowed('src/locales/pt/a.json', ['src/locales']), 'a folder without the slash is still the folder');
+	assert.equal(isAllowed('src/locales-old/a.json', ['src/locales']), false);
 	assert.ok(isAllowed('test/a.test.ts', ['test/*.test.ts']));
 	assert.equal(isAllowed('src/b.ts', ['src/a.ts']), false);
 });

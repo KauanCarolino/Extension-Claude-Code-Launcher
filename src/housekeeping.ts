@@ -8,7 +8,7 @@ import * as nodePath from 'node:path';
 import { assessStoragePath, retentionCandidates, safeReadText, validateRawEntry, validateSavedMeta } from './history';
 import { referencedBlobs } from './logic';
 import { writeOwnedFile } from './owned-file';
-import { ReviewError } from './review';
+import { ReviewError, type ReviewState } from './review';
 import type { ReviewStore } from './review-store';
 
 /** Blobs sem referência só saem depois disso: o hook pode estar no meio de uma edição. */
@@ -27,6 +27,13 @@ export const KEPT_LOG_ENTRIES = 300;
 
 type Cancelled = () => boolean;
 
+/** Diz se uma edição pode sair do log: já revisada, e sem um desfazer ou uma operação em andamento que a cite. */
+export function prunableEntries(state: ReviewState): (id: string) => boolean {
+	const protectedIds = new Set(state.undo.filter((item) => item.phase !== 'consumed').flatMap((item) => item.ids));
+	for (const operation of Object.values(state.operations)) { if (operation.stage !== 'complete') { operation.ids.forEach((id) => protectedIds.add(id)); } }
+	return (id) => Object.hasOwn(state.statuses, id) && !protectedIds.has(id);
+}
+
 /**
  * Tira do log as edições já revisadas que a retenção (ou `clear`) permite apagar, preservando
  * o que um desfazer ou uma operação em andamento ainda cita. Devolve se o log foi reescrito.
@@ -39,10 +46,8 @@ export async function pruneReviewedLog(store: ReviewStore, options: { clear: boo
 	const read = await safeReadText(file, store.root, 128 * 1024 * 1024);
 	if (read.kind === 'absent') { return false; } if (read.kind === 'error') { throw new ReviewError(read.code); }
 	const rows = read.text.split('\n').map((line) => { try { const parsed = validateRawEntry(JSON.parse(line)); return { line, entry: parsed.ok ? parsed.entry : undefined }; } catch { return { line, entry: undefined }; } });
-	const state = store.get(); const protectedIds = new Set(state.undo.filter((item) => item.phase !== 'consumed').flatMap((item) => item.ids));
-	for (const operation of Object.values(state.operations)) { if (operation.stage !== 'complete') { operation.ids.forEach((id) => protectedIds.add(id)); } }
 	const candidates = rows.flatMap((row) => row.entry ? [row.entry] : []);
-	const isEligible = (id: string) => Object.hasOwn(state.statuses, id) && !protectedIds.has(id);
+	const isEligible = prunableEntries(store.get());
 	const remove = new Set(options.clear ? candidates.filter((entry) => isEligible(entry.id)).map((entry) => entry.id) : retentionCandidates(candidates, options.retentionDays, Date.now(), isEligible));
 	let remaining = candidates.filter((entry) => !remove.has(entry.id)).length;
 	const target = remaining > MAX_LOG_ENTRIES ? KEPT_LOG_ENTRIES : remaining;
@@ -52,7 +57,7 @@ export async function pruneReviewedLog(store: ReviewStore, options: { clear: boo
 	await writeOwnedFile(store, file, kept.length ? kept.join('\n') + '\n' : '', read.text, { cancelled });
 	await store.update((draft) => {
 		for (const [resource, list] of Object.entries(draft.reviews)) { draft.reviews[resource] = list.filter((review) => review.phase !== 'complete' || !review.ids.every((id) => remove.has(id))); if (!draft.reviews[resource].length) { delete draft.reviews[resource]; } }
-		for (const id of remove) { delete draft.statuses[id]; }
+		for (const id of remove) { delete draft.statuses[id]; delete draft.entryFingerprints?.[id]; }
 		for (const [id, op] of Object.entries(draft.operations)) { if (op.stage === 'complete' && op.kind !== 'migration' && op.ids.every((entryId) => remove.has(entryId)) && !draft.undo.some((item) => item.phase !== 'consumed' && item.operationId === id)) { delete draft.operations[id]; } }
 		draft.undo = draft.undo.filter((item) => item.phase !== 'consumed' || !item.ids.every((id) => remove.has(id)));
 	});

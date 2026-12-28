@@ -17,7 +17,6 @@
 	};
 	const ROUTES = { cheap: t('caminho curto'), full: t('caminho completo') };
 	// Escolhas da página que sobrevivem aos redesenhos (o log chega linha a linha).
-	let provider = '';
 	const expanded = new Set();
 	let lastFirstId = null;
 	/** "Abrir PR no final", por plano: cada card decide o seu. */
@@ -68,6 +67,8 @@
 		if (iconName) { b.append(icon(iconName)); }
 		if (label) { b.append(el('span', null, label)); }
 		b.disabled = !!disabled;
+		// A home.js devolve o foco do teclado por esta chave quando a aba é redesenhada.
+		b.dataset.focusKey = 'oq-btn:' + label;
 		b.addEventListener('click', (event) => { event.stopPropagation(); onClick(); });
 		return b;
 	}
@@ -76,6 +77,7 @@
 		const b = btn('sk-icon-btn', iconName, null, onClick, disabled);
 		b.title = title;
 		b.setAttribute('aria-label', title);
+		b.dataset.focusKey = 'oq-btn:' + title;
 		return b;
 	}
 
@@ -90,9 +92,22 @@
 	const compact = new Intl.NumberFormat(locale, { notation: 'compact', maximumFractionDigits: 1 });
 	function tokens(n) { return compact.format(n || 0); }
 
-	/** Rascunho guardado por chave (`draft`, `reply:<id>`, `replan:<id>`). */
-	function draftOf(key) { const v = memo.get(key); return typeof v === 'string' ? v : ''; }
+	/**
+	 * Rascunho guardado por chave (`draft`, `reply:<id>`, `replan:<id>`) e o modelo escolhido (`provider`). Sem os
+	 * caracteres de controle que um texto colado do terminal traz: por um deles a extensão recusa o pedido inteiro, sem aviso.
+	 */
+	function draftOf(key) { const v = memo.get(key); return typeof v === 'string' ? v.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '') : ''; }
 	function setDraft(key, value) { memo.set(key, value ? value.slice(0, MAX_REQUEST) : undefined); }
+	/** Guarda o que está na caixa, e a caixa passa a mostrar exatamente o que vai ser enviado. */
+	function saveDraft(key, area) {
+		setDraft(key, area.value);
+		const text = draftOf(key);
+		if (text === area.value) { return; }
+		// O que saiu veio na colagem, logo antes do cursor.
+		const caret = area.selectionEnd - (area.value.length - text.length);
+		area.value = text;
+		area.setSelectionRange(caret, caret);
+	}
 
 	/**
 	 * Envios que esperam a CLI, guardados com os rascunhos: a view é recriada quando some, e um texto que a CLI já
@@ -569,6 +584,7 @@
 			option.selected = index === state.folderIndex;
 			select.append(option);
 		});
+		select.dataset.focusKey = 'oq-folder';
 		select.disabled = busy;
 		select.addEventListener('change', () => send('orchestra.folder', { key: select.value }));
 		row.append(select);
@@ -617,10 +633,10 @@
 			const wait = pending();
 			wait.plan = { seq: state.planOutcome ? state.planOutcome.seq : 0, text };
 			setPending(wait);
-			send('orchestra.plan', { text, key: provider || undefined });
+			send('orchestra.plan', { text, key: draftOf('provider') || undefined });
 		};
 		area.addEventListener('input', () => {
-			setDraft('draft', area.value);
+			saveDraft('draft', area);
 			plan.disabled = busy || !area.value.trim();
 			tip.hidden = !vague(area.value);
 		});
@@ -634,6 +650,8 @@
 		label.append(el('span', 'oq-label', t('Modelo')));
 		const select = /** @type {HTMLSelectElement} */ (el('select', 'oq-select'));
 		select.setAttribute('aria-label', t('Modelo da tarefa'));
+		select.dataset.focusKey = 'oq-provider';
+		const provider = draftOf('provider');
 		label.title = t('O modelo planeja e executa os passos. Se ele bater na cota, o outro assume.');
 		const def = state.providers && state.providers.defaultProvider;
 		for (const [value, name] of [['', def ? t('Padrão ({0})', def) : t('Modelo padrão')], ['claude', 'Claude'], ['codex', 'Codex'], ['team', t('Equipe · Claude → Codex → Claude')]]) {
@@ -644,7 +662,7 @@
 		}
 		const team = el('p', 'oq-tip', t('Claude planeja, Codex implementa e o outro agente revisa após os testes. Se faltar cota ou acesso, o agente disponível assume. Sem revisão cruzada, o PR automático fica em espera.'));
 		team.hidden = provider !== 'team';
-		select.addEventListener('change', () => { provider = select.value; team.hidden = provider !== 'team'; });
+		select.addEventListener('change', () => { memo.set('provider', select.value || undefined); team.hidden = select.value !== 'team'; });
 		label.append(select);
 		options.append(label);
 		form.append(options, team);
@@ -756,6 +774,10 @@
 		if (open) { card.append(jobBody(job, state, send, busy)); }
 		card.append(jobActions(job, state, send, busy));
 		if (awaiting && replanOpen.has(job.id)) { card.append(replanBox(job, send, busy)); }
+		// O mesmo botão se repete em cada card: com o id na chave, o foco nunca volta para o de outra tarefa.
+		for (const node of /** @type {NodeListOf<HTMLElement>} */ (card.querySelectorAll('button, input, summary'))) {
+			if (node !== head) { node.dataset.focusKey = 'oq-in-job:' + job.id + ':' + (node.dataset.focusKey || node.tagName); }
+		}
 		return card;
 	}
 
@@ -819,7 +841,7 @@
 		area.rows = rows;
 		area.dataset.focusKey = 'oq-' + key;
 		area.setAttribute('aria-label', label);
-		area.addEventListener('input', () => setDraft(key, area.value));
+		area.addEventListener('input', () => saveDraft(key, area));
 		return area;
 	}
 

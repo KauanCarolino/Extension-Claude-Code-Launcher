@@ -4,6 +4,8 @@ Detalhes de verificação do Launcher for Claude Code & Codex, separados do READ
 
 ## Escopo da verificação
 
+Os testes de `test/chat.test.js` simulam os protocolos do Claude Code e do Codex. Cobrem a troca nos dois sentidos, a ordem da fila, os anexos, o modo Plano, a espera por subagentes, a renovação da cota e o cancelamento. Para repetir após compilar, execute `node --test test/chat.test.js`. Esses testes não usam contas reais.
+
 As jornadas de teste cobrem ativação, comandos, preservação das preferências com a gestão desligada, CRLF, UTF-8 com BOM, recusa de criação, desfazer, revisão parcial e edição humana entre capturas. BOM, Unicode e final de linha são conferidos no documento e nos bytes salvos. Alteração da presença do BOM, finais de linha mistos e UTF-8 inválido devem bloquear a reversão.
 
 No modo VSIX, uma jornada adicional executa o hook instalado em um arquivo sintético e verifica sua ingestão e revisão no editor. Os testes de adaptadores abrangem falhas de gravação, recuperação e concorrência. Notebooks com alterações não salvas e providers virtuais recebem testes negativos reais, que comprovam a preservação dos buffers e o bloqueio de mutações; isso não habilita a revisão desses recursos, e a revisão de recursos não admitidos bloqueia alterações de conteúdo.

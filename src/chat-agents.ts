@@ -1,3 +1,4 @@
+import { isChatQuota } from './chat-quota';
 /**
  * Os dois agentes da view Chat, cada um num processo próprio e com o login da pessoa: o Claude Code
  * (`claude -p` em stream-json, o protocolo do Agent SDK) e o Codex (`codex app-server`, o da extensão da OpenAI).
@@ -71,7 +72,7 @@ export type ChatEvent =
 	| { type: 'notice'; text: string }
 	| { type: 'copy'; text: string }
 	| { type: 'open'; file: string }
-	| { type: 'done'; error?: string }
+	| { type: 'done'; error?: string; quota?: string }
 	| { type: 'exit'; error: string };
 
 export interface ChatAgent {
@@ -79,7 +80,7 @@ export interface ChatAgent {
 	readonly sessionId: string | undefined;
 	start(): Promise<ChatStart>;
 	/** `context`: o que o outro agente fez na conversa enquanto este estava fora. */
-	send(message: { text: string; files: readonly string[]; openFile?: string; context?: string; uuid?: string }, choice: ChatChoice): Promise<void>;
+	send(message: { text: string; files: readonly string[]; openFile?: string; openLines?: string; context?: string; uuid?: string }, choice: ChatChoice): Promise<void>;
 	answer(id: string, decision: Decision, answers?: ChatAnswers): void;
 	/** Clique num botão da barra. Devolve a mensagem a enviar quando não é o próprio agente que começa o turno. */
 	press(plugin: string, handle: number, choice: ChatChoice): Promise<string | undefined>;
@@ -150,10 +151,14 @@ abstract class JsonLinesAgent {
 		this.emit = (event) => { if (!this.ended) { options.emit(event); } };
 		this.cwd = options.cwd;
 		this.child = spawn(options.bin, args, { cwd: options.cwd, env: cleanEnv(), windowsHide: true });
-		let buffer = '';
+		// Os pedaços da linha atual, juntados só no fim dela: uma conversa inteira do Codex chega numa linha de vários MB.
+		let pieces: string[] = [];
 		this.child.stdout.setEncoding('utf8').on('data', (chunk: string) => {
-			const lines = (buffer + chunk).split('\n');
-			buffer = lines.pop() ?? '';
+			const lines = chunk.split('\n');
+			pieces.push(lines[0]);
+			if (lines.length === 1) { return; }
+			lines[0] = pieces.join('');
+			pieces = [lines.pop() ?? ''];
 			for (const line of lines) {
 				if (this.ended) { return; }
 				let message: Json;
@@ -437,11 +442,15 @@ export class ClaudeAgent extends JsonLinesAgent implements ChatAgent {
 		if (choice.mode !== this.applied.mode) { await this.setMode(choice.mode); }
 	}
 
-	async send({ text, files, openFile, context, uuid }: Parameters<ChatAgent['send']>[0], choice: ChatChoice): Promise<void> {
+	async send({ text, files, openFile, openLines, context, uuid }: Parameters<ChatAgent['send']>[0], choice: ChatChoice): Promise<void> {
 		await this.apply(choice);
 		this.ponytailState.note(text);
-		// Um slash command isolado não recebe o repasse de contexto; a skill via ferramenta recebe.
-		if (PONYTAIL_ACTION.test(text)) { text = `Use the Skill tool to run ${text.slice(1)} for the shared conversation below.`; }
+		// Um slash command isolado não recebe o repasse de contexto; a skill via ferramenta recebe. Sem repasse, vai o próprio comando.
+		const action = context && PONYTAIL_ACTION.exec(text)?.[0];
+		if (action) {
+			const args = text.slice(action.length).trim();
+			text = `Use the Skill tool to run ${action.slice(1)}${args && ` with the arguments ${JSON.stringify(args)}`} for the conversation shared above.`;
+		}
 		const content: Json[] = [], mentions: string[] = [];
 		for (const file of files) {
 			const type = imageType(file);
@@ -455,7 +464,7 @@ export class ClaudeAgent extends JsonLinesAgent implements ChatAgent {
 		if (ponytail) { content.push({ type: 'text', text: `<ide_ponytail>${ponytail}</ide_ponytail>` }); }
 		// Um comando precisa ser o texto inteiro da mensagem, senão o Claude Code não o reconhece.
 		if (openFile && !text.startsWith('/')) {
-			content.push({ type: 'text', text: `<ide_opened_file>The user opened the file ${openFile} in the IDE. This may or may not be related to the current task.</ide_opened_file>` });
+			content.push({ type: 'text', text: `<ide_opened_file>The user opened the file ${openFile} in the IDE${openLines ? ` and selected lines ${openLines}` : ''}. This may or may not be related to the current task.</ide_opened_file>` });
 		}
 		content.push({ type: 'text', text: [text, mentions.join(' ')].filter(Boolean).join('\n\n') });
 		this.spoke = ''; this.stopping = false; this.turning = true;
@@ -598,7 +607,11 @@ export class ClaudeAgent extends JsonLinesAgent implements ChatAgent {
 			this.emitBand();
 		}
 		const text = str(message.result);
-		if (message.is_error === true) {
+		const reason = text || strings(message.errors).join('\n') || this.spoke;
+		// O Claude também devolve a tela de limite como um resultado de sucesso.
+		if (!this.stopping && reason.length < 2048 && (message.is_error === true || /^[^\n]+[·•]\s*resets?\b[^\n]*$/i.test(reason)) && isChatQuota('claude', reason)) {
+			this.emit({ type: 'done', quota: reason });
+		} else if (message.is_error === true) {
 			const error = text || strings(message.errors).join('\n') || str(message.subtype);
 			this.emit({ type: 'done', error: this.stopping || this.spoke === error ? undefined : error });
 		} else {
@@ -634,6 +647,7 @@ export class CodexAgent extends JsonLinesAgent implements ChatAgent {
 	private thread = '';
 	private turn = '';
 	private failure = '';
+	private usageLimit = false;
 	private readonly asks = new Map<string, { id: unknown; method: string; params: Json }>();
 	/** O pedido para editar não traz o diff: ele veio antes, no item. */
 	private readonly edits = new Map<string, string>();
@@ -712,13 +726,14 @@ export class CodexAgent extends JsonLinesAgent implements ChatAgent {
 		this.ponytailState.initialLevel(ponytail.state.level ?? '');
 	}
 
-	async send({ text, files, openFile, context }: Parameters<ChatAgent['send']>[0], choice: ChatChoice): Promise<void> {
+	async send({ text, files, openFile, openLines, context }: Parameters<ChatAgent['send']>[0], choice: ChatChoice): Promise<void> {
+		this.usageLimit = false;
 		if (text === COMPACT_COMMAND) { this.failure = ''; await this.call('thread/compact/start', { threadId: this.thread }); return; }
 		this.ponytailState.note(text);
 		this.tasks.asked = text;
 		const images = files.filter(imageType), others = files.filter((file) => !imageType(file));
 		const ponytail = this.ponytail && !PONYTAIL_COMMAND.test(text) && this.ponytailState.context();
-		const setup = [ponytail && `## Shared Ponytail:\n${ponytail}`, openFile && `## Active file: ${this.relative(openFile)}`, context && `## Earlier in this conversation:\n${context}`].filter(Boolean).join('\n\n');
+		const setup = [ponytail && `## Shared Ponytail:\n${ponytail}`, openFile && `## Active file: ${this.relative(openFile)}${openLines ? ` (selected lines ${openLines})` : ''}`, context && `## Earlier in this conversation:\n${context}`].filter(Boolean).join('\n\n');
 		const preamble = setup ? `# Context from my IDE setup:\n\n${setup}\n\n${REQUEST_HEADING}` : '';
 		this.failure = '';
 		const started = await this.call('turn/start', {
@@ -790,12 +805,15 @@ export class CodexAgent extends JsonLinesAgent implements ChatAgent {
 				if (this.asks.delete(ask)) { this.emit({ type: 'askClosed', id: ask }); }
 				return;
 			}
-			case 'error': if (params.willRetry !== true) { this.failure = str(object(params.error).message); } return;
+			case 'error': if (params.willRetry !== true) { this.failure = str(object(params.error).message); this.usageLimit = object(params.error).codexErrorInfo === 'usageLimitExceeded'; } return;
 			case 'turn/completed': {
 				const turn = object(params.turn);
 				this.streamed.clear();
 				this.countTurn(turn); this.ponytailState.initialLevel('off'); this.drawBand();
-				this.emit({ type: 'done', error: turn.status === 'failed' ? str(object(turn.error).message) || this.failure || 'failed' : undefined });
+				const error = turn.status === 'failed' ? str(object(turn.error).message) || this.failure || 'failed' : undefined;
+				if (error && (this.usageLimit || object(turn.error).codexErrorInfo === 'usageLimitExceeded' || isChatQuota('codex', error))) {
+					this.emit({ type: 'done', quota: error });
+				} else { this.emit({ type: 'done', error }); }
 				return;
 			}
 		}

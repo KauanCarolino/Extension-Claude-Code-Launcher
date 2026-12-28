@@ -121,6 +121,15 @@ test('Claude: modelos, texto em pedaços, permissão só da sessão e comando lo
   await assert.rejects(f.agent.send({ text: 'x', files: [] }, { model: 'big', effort: 'low', mode: 'auto' }), /auto indisponível/);
 });
 
+test('uma linha de vários MB, que chega em muitos pedaços, é remontada inteira e não prende a linha seguinte', { skip }, async (t) => {
+  const f = fake(t, CLAUDE.replace("result: 'uso: 10%', uuid: 'u' }); return;", "result: 'é'.repeat(3e6) + 'fim', uuid: 'u' }); out({ type: 'result', subtype: 'success', is_error: false, result: 'depois', uuid: 'v' }); return;"), agents.ClaudeAgent);
+  await f.agent.start();
+  await f.agent.send({ text: '/context', files: [] }, { model: 'big', effort: 'low', mode: 'plan' });
+  await f.until('done');
+  assert.equal(f.events[0].text.length, 3e6 + 3);
+  assert.match(f.events[0].text, /^é+fim$/);
+});
+
 test('Claude: a barra dos plugins é redesenhada, e o clique usa o modo da página e começa um turno', { skip }, async (t) => {
   const source = CLAUDE.replace("else if (r.subtype.startsWith('ui_'))", `else if (r.subtype === 'ui_attach') ok(m, { surfaces: ['vscode'] });
     else if (r.subtype === 'ui_render') ok(m, { tree: { type: 'Box' }, drawn_by: ['ponytail'] });
@@ -226,7 +235,7 @@ function controller({ saved = {}, folder = '/p', bin = '/bin/x', failStart = fal
   class Fake {
     constructor(options) { this.options = options; this.sessionId = options.resume; this.calls = []; created.push(this); }
     async start() { if (state.gone && this.options.resume) { throw new Error(state.gone); } if (state.failStart) { throw new Error('sem login'); } if (this.options.resume) { state.history?.forEach((event) => this.options.emit(event)); } return { models: MODELS, commands: [], choice: { model: 'big', effort: 'low', mode: 'manual' } }; }
-    async send(message, choice) { this.calls.push(['send', message.text, choice, message.context]); this.sessionId ??= this.options.resume ?? 's' + created.indexOf(this); }
+    async send(message, choice) { this.message = message; this.calls.push(['send', message.text, choice, message.context]); this.sessionId ??= this.options.resume ?? 's' + created.indexOf(this); }
     answer(...args) { this.calls.push(['answer', ...args]); }
     interrupt() { this.calls.push(['interrupt']); }
     async contextUsage() { if (state.context instanceof Error) { throw state.context; } return state.context; }
@@ -241,16 +250,16 @@ function controller({ saved = {}, folder = '/p', bin = '/bin/x', failStart = fal
     Uri: { from: (parts) => parts, joinPath: (...parts) => parts.join('/'), file: (fsPath) => ({ scheme: 'file', fsPath }) },
     RelativePattern: class { constructor(uri) { this.uri = uri; } },
     languages: { getDiagnostics: () => state.diagnostics ?? [] }, DiagnosticSeverity: { Warning: 1 },
-    window: { showTextDocument: async (document) => { state.shown = document; }, get activeTextEditor() { return state.editor; }, showInputBox: async () => state.title, registerWebviewViewProvider: disposable, visibleTextEditors: [], onDidChangeActiveTextEditor: disposable, showOpenDialog: async () => [{ scheme: 'file', fsPath: state.file ?? '/p/a.txt' }], showSaveDialog: async () => state.file && { scheme: 'file', fsPath: state.file }, showInformationMessage: async () => undefined, showWarningMessage: async (text, options, ...actions) => { state.warnings.push(text); state.detail = options?.detail; state.actions = actions; return state.confirm; }, showQuickPick: async (options) => state.pick(await options) },
-    workspace: { registerTextDocumentContentProvider: (_scheme, provider) => { state.logs = provider; return disposable(); }, openTextDocument: async (uri) => ({ uri, text: await state.logs.provideTextDocumentContent(uri) }), findFiles: async () => [{ fsPath: '/p/a.js' }], getWorkspaceFolder: (uri) => state.folders.find((folder) => uri.fsPath.startsWith(folder.uri.fsPath + '/')), get workspaceFolders() { return state.folders; }, onDidChangeWorkspaceFolders: (fn) => { state.changed = fn; return disposable(); } },
+    window: { showTextDocument: async (document) => { state.shown = document; }, get activeTextEditor() { return state.editor; }, showInputBox: async () => state.title, registerWebviewViewProvider: disposable, visibleTextEditors: [], onDidChangeActiveTextEditor: disposable, onDidChangeTextEditorSelection: (fn) => { state.select = fn; return disposable(); }, showOpenDialog: async () => [{ scheme: 'file', fsPath: state.file ?? '/p/a.txt' }], showSaveDialog: async () => state.file && { scheme: 'file', fsPath: state.file }, showInformationMessage: async () => undefined, showWarningMessage: async (text, options, ...actions) => { state.warnings.push(text); state.detail = options?.detail; state.actions = actions; return state.confirm; }, showQuickPick: async (options) => state.pick(await options) },
+    workspace: { getConfiguration: () => ({ get: () => state.autoTransfer ?? true }), registerTextDocumentContentProvider: (_scheme, provider) => { state.logs = provider; return disposable(); }, openTextDocument: async (uri) => ({ uri, text: await state.logs.provideTextDocumentContent(uri) }), findFiles: async () => [{ fsPath: '/p/a.js' }], getWorkspaceFolder: (uri) => state.folders.find((folder) => uri.fsPath.startsWith(folder.uri.fsPath + '/')), get workspaceFolders() { return state.folders; }, onDidChangeWorkspaceFolders: (fn) => { state.changed = fn; return disposable(); } },
     extensions: { getExtension: () => undefined, onDidChange: disposable }, commands: { getCommands: async () => editorCommands, executeCommand: async (...args) => { contexts.push(args); } },
   };
   const stubs = { vscode, './chat-agents': { ...agents, ClaudeAgent: Fake, CodexAgent: Fake, findCodex: async () => bin, rewindPoint: async (...args) => { state.asked = args; return state.point; } }, './plugins': { findClaude: async () => bin },
     './sessions': { listSessionsAsync: async () => ({ sessions: state.sessions }) },
     './codex-sessions': { CODEX_SESSION_PREFIX: 'codex:', localCodexHome: () => '/codex', listCodexSessionsAsync: async () => ({ sessions: state.codexSessions }) } };
-  const logins = { signedOut: [], asked: [], onDidChange: (fn) => { logins.fire = fn; return disposable(); }, refresh: async () => {}, signIn: async (id) => { logins.asked.push(id); } };
+  const logins = { signedOut: [], notInstalled: [], asked: [], onDidChange: (fn) => { logins.fire = fn; return disposable(); }, refresh: async () => {}, signIn: async (id) => { logins.asked.push(id); } };
   const module = { exports: {} }, filename = path.join(OUT, 'chat.js');
-  vm.runInNewContext(fs.readFileSync(filename, 'utf8'), { module, exports: module.exports, Error, setTimeout, clearTimeout, require: (id) => stubs[id] ?? require(id.startsWith('.') ? path.join(OUT, id) : id) }, { filename });
+  vm.runInNewContext(fs.readFileSync(filename, 'utf8'), { module, exports: module.exports, Error, Date, setTimeout, clearTimeout, require: (id) => stubs[id] ?? require(id.startsWith('.') ? path.join(OUT, id) : id) }, { filename });
   const chat = new module.exports.ChatController({ extensionUri: '/ext', storageUri: { fsPath: storage }, globalState: { get: () => state.saved, update: async (_key, value) => { state.saved = value; } },
     workspaceState: { get: () => state.tabs, update: async (_key, value) => { state.tabs = JSON.parse(JSON.stringify(value)); } } }, () => 'claude', logins, changes);
   let receive;
@@ -396,7 +405,11 @@ test('os dois adaptadores desenham o mesmo Ponytail e enviam seu nível ao model
   await claude.send({ text: '/ponytail:ponytail-review', context: 'work by Codex', files: [] }, { mode: 'manual' });
   await codex.send({ text: '$ponytail:ponytail-review', context: 'work by Claude', files: [] }, { mode: 'manual' });
   assert.match(JSON.stringify(sent[0]), /ACTIVE, level: ultra/);
-  assert.match(sent[0].message.content.at(-1).text, /Skill tool to run ponytail:ponytail-review/);
+  assert.equal(sent[0].message.content.at(-1).text, 'Use the Skill tool to run ponytail:ponytail-review for the conversation shared above.');
+  await claude.send({ text: '/ponytail:ponytail-review src/a b.ts', context: 'work by Codex', files: [] }, { mode: 'manual' });
+  assert.equal(sent[2].message.content.at(-1).text, 'Use the Skill tool to run ponytail:ponytail-review with the arguments "src/a b.ts" for the conversation shared above.');
+  await claude.send({ text: '/ponytail:ponytail-audit', files: [], openFile: '/p/a.ts' }, { mode: 'manual' });
+  assert.deepEqual(sent[3].message.content, [{ type: 'text', text: '/ponytail:ponytail-audit' }], 'without a shared conversation it goes as the command itself');
   assert.match(JSON.stringify(sent[0]), /work by Codex/);
   assert.match(sent[1].input[0].text, /ACTIVE, level: ultra/);
   assert.match(sent[1].input[0].text, /work by Claude/);
@@ -539,6 +552,18 @@ test('trocar o modelo após uma resposta mantém a aba, a conversa e a sessão',
   assert.equal(f.created[0].sessionId, 's0');
   f.created[0].options.emit({ type: 'message', id: 'b', text: 'segunda resposta' });
   assert.deepEqual(f.items().filter((item) => item.kind === 'assistant').map((item) => [item.by, item.model, item.effort]), [['claude', 'Big', 'low'], ['claude', 'Small', undefined]]);
+});
+
+test('mover abas nos dois sentidos mantém a conversa ativa', async () => {
+  const f = controller();
+  await f.receive({ command: 'ready' });
+  await f.receive({ command: 'new' });
+  await f.receive({ command: 'new' });
+  for (const [id, order] of [['3', ['2', '3', '1']], ['2', ['1', '2', '3']]]) {
+    await f.receive({ command: 'moveTab', key: '1', id });
+    assert.deepEqual(f.last().tabs.map((item) => item.id), order);
+    assert.equal(f.last().tab, '3');
+  }
 });
 
 test('cada aba tem a sua conversa: só a que está à vista escreve na página, e o clique vale para a aba em que foi dado', async () => {
@@ -897,6 +922,24 @@ test('contexto com @ oferece a seleção e os erros da pasta da aba, sem enviar 
   assert.equal(f.state.tabs.tabs[0].name, f.state.title);
 });
 
+test('a seleção aparece na etiqueta e o trecho colado vira link para as linhas', async () => {
+  const f = controller();
+  await f.receive({ command: 'ready' });
+  const uri = { scheme: 'file', fsPath: '/p/src/a.js' }, selection = { start: { line: 1 }, end: { line: 3, character: 0 }, isEmpty: false };
+  const textEditor = { selection, document: { uri, getText: () => 'um\r\ndois\r\n', lineAt: () => ({ text: 'um' }) } };
+  f.chat.openFile = uri.fsPath;
+  f.state.select({ textEditor });
+  assert.equal(f.last().openLines, '2-3');
+  await f.receive({ command: 'pasteCode', text: 'um\ndois\n' });
+  assert.equal(f.posted.at(-1).link, '`src/a.js#L2-L3`');
+  const count = f.posted.length;
+  await f.receive({ command: 'pasteCode', text: 'outro texto' });
+  assert.equal(f.posted.length, count);
+  await f.receive({ command: 'closeFile' });
+  f.state.select({ textEditor });
+  assert.equal(f.last().openLines, undefined);
+});
+
 /** Um agente que faz `requests` ao receber a mensagem e só termina o turno quando todos tiverem resposta. */
 function asking(requests, claude) {
   return HEADER + `
@@ -1078,6 +1121,11 @@ test('o contexto importado chega uma vez a cada agente, também depois de recarr
   assert.match(sent(h), /faça a tarefa[\s\S]*User: continue[\s\S]*User: de novo/, 'o Codex ainda não');
   h.created.at(-1).options.emit({ type: 'done' });
   assert.equal(copies(), 1);
+  // A aba de uma janela que caiu, ou de uma pasta que saiu do workspace, não deixa a cópia para trás.
+  fs.writeFileSync(path.join(dir, 'chat-imports', 'perdida.json'), '{}');
+  controller({ storage: dir, tabs: h.state.tabs }).chat.dispose();
+  assert.equal(copies(), 1);
+  assert.ok(!fs.existsSync(path.join(dir, 'chat-imports', 'perdida.json')));
   await h.receive({ command: 'closeTab', key: h.last().tab });
   assert.equal(copies(), 0);
   assert.ok(fs.existsSync(file), 'o arquivo da pessoa fica');
@@ -1469,4 +1517,393 @@ test('o ponto de volta é a última fala antes da mensagem; atrás de um resumo 
   assert.equal(await point(lines, 'nenhuma'), undefined);
   assert.equal(await point(lines.slice(3), 'u2'), undefined, 'recomeçar do zero perderia o que não foi lido');
   assert.equal(await point([...lines, { type: 'system', subtype: 'compact_boundary', uuid: 'c', parentUuid: null }], 'u2'), undefined);
+});
+
+test('a aba vazia à vista volta depois de recarregar, para o rascunho dela não se perder', async () => {
+  const f = controller();
+  await f.receive({ command: 'ready' });
+  await f.receive({ command: 'new' });
+  const id = f.last().tab;
+  assert.deepEqual([f.state.tabs.active, f.state.tabs.tabs.map((tab) => tab.id)], [id, [id]]);
+  const g = controller({ tabs: f.state.tabs });
+  await g.receive({ command: 'ready' });
+  assert.equal(g.last().tab, id);
+});
+
+test('voltar a uma mensagem devolve o texto à aba dela, mesmo com outra à vista', async () => {
+  const f = controller();
+  await f.receive({ command: 'ready' });
+  const tab = f.last().tab;
+  await f.receive({ command: 'send', text: 'um' }); f.created[0].options.emit({ type: 'done' });
+  f.state.point = { at: 'linha', time: 5, tools: [] };
+  let answer;
+  f.state.confirm = new Promise((resolve) => { answer = resolve; });
+  const rewinding = f.receive({ command: 'rewind', id: f.items()[0].uuid });
+  await new Promise(setImmediate);
+  await f.receive({ command: 'new' });
+  answer('Só a conversa');
+  await rewinding;
+  const edit = f.posted.filter((message) => message.type === 'edit').at(-1);
+  assert.deepEqual([edit?.tab, edit?.text], [tab, 'um']);
+  assert.notEqual(f.last().tab, tab, 'a pessoa continua onde está');
+});
+
+const claudeLimit = "You've hit your 5-hour limit · resets 8:50pm (America/Fortaleza)";
+const codexLimit = "You’ve hit your usage limit. Try again in 2 hours.";
+
+test('Claude sinaliza a cota mesmo quando o limite já apareceu no texto ou o resultado indica sucesso', { skip }, async (t) => {
+  for (const is_error of [true, false]) {
+    const source = CLAUDE.replace("if (m.message.content.at(-1).text === 'cair')", `
+      out({ type: 'assistant', message: { id: 'limit', content: [{ type: 'text', text: ${JSON.stringify(claudeLimit)} }] } });
+      out({ type: 'result', is_error: ${is_error}, result: ${JSON.stringify(claudeLimit)} }); return;
+      $&`);
+    const f = fake(t, source, agents.ClaudeAgent);
+    await f.agent.send({ text: 'continue', files: [] }, (await f.agent.start()).choice);
+    assert.equal((await f.until('done')).quota, claudeLimit);
+  }
+});
+
+test('Codex distingue usageLimitExceeded de falha genérica mesmo com texto localizado', { skip }, async (t) => {
+  const f = fake(t, CODEX.replace("message: 'sem cota'", "message: 'sem cota', codexErrorInfo: 'usageLimitExceeded'"), agents.CodexAgent);
+  await f.agent.send({ text: 'oi', files: [] }, (await f.agent.start()).choice);
+  f.agent.answer((await f.until('ask')).id, 'deny');
+  assert.equal((await f.until('done')).quota, 'sem cota');
+});
+
+test('cota transfere nos dois sentidos, com progresso, permissão de plano, anexos e fila na ordem', async () => {
+  for (const provider of ['claude', 'codex']) {
+    const f = controller({ saved: { provider } });
+    await f.receive({ command: 'ready' });
+    await f.receive({ command: 'mode', key: 'plan' });
+    await f.receive({ command: 'attach' });
+    await f.receive({ command: 'send', text: 'corrija' });
+    await f.receive({ command: 'send', text: 'depois' });
+    const first = f.created[0];
+    first.options.emit({ type: 'message', id: 'p', text: 'Já corrigi a tela.' });
+    first.options.emit({ type: 'done', quota: provider === 'claude' ? claudeLimit : codexLimit });
+    await new Promise(setImmediate);
+    assert.equal(f.last().provider, provider === 'claude' ? 'codex' : 'claude');
+    assert.equal(first.disposed, true);
+    const next = f.created[1];
+    assert.equal(next.calls[0][1], 'corrija');
+    assert.equal(next.calls[0][2].mode, 'plan');
+    assert.match(next.calls[0][3], /Já corrigi a tela/);
+    assert.deepEqual(Array.from(next.message.files), ['/p/a.txt']);
+    assert.equal(f.items().filter(item => item.kind === 'user').length, 1);
+    next.options.emit({ type: 'done' });
+    await new Promise(setImmediate);
+    assert.equal(next.calls[1][1], 'depois');
+    f.chat.dispose();
+  }
+});
+
+test('duas cotas sem previsão pausam o pedido sem ficar alternando', async () => {
+  const f = controller();
+  await f.receive({ command: 'ready' });
+  await f.receive({ command: 'send', text: 'continue' });
+  f.created[0].options.emit({ type: 'done', quota: "You've hit your weekly limit" });
+  await new Promise(setImmediate);
+  f.created[1].options.emit({ type: 'done', quota: 'Your workspace is out of credits.' });
+  await new Promise(setImmediate);
+  assert.equal(f.created.length, 2);
+  assert.equal(f.last().busy, false);
+  assert.equal(f.last().queue[0].paused, true);
+  f.chat.dispose();
+});
+
+test('duas cotas com horário retomam um minuto depois da primeira renovação, e Parar cancela a espera', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.parse('2026-12-24T12:00:00Z') });
+  for (const cancel of [false, true]) {
+    const f = controller();
+    await f.receive({ command: 'ready' });
+    await f.receive({ command: 'send', text: 'continue' });
+    f.created[0].options.emit({ type: 'done', quota: "You've hit your weekly limit · resets in 10 minutes" });
+    await new Promise(setImmediate);
+    f.created[1].options.emit({ type: 'done', quota: codexLimit });
+    assert.equal(f.last().busy, true);
+    if (cancel) await f.receive({ command: 'stop' });
+    // Na hora exata o provedor ainda pode recusar por alguns segundos.
+    t.mock.timers.tick(10 * 60_000);
+    await new Promise(setImmediate);
+    assert.equal(f.created.length, 2);
+    t.mock.timers.tick(60_000);
+    await new Promise(setImmediate);
+    assert.equal(f.created.length, cancel ? 2 : 3);
+    if (!cancel) {
+      assert.equal(f.last().provider, 'claude');
+      assert.equal(f.created[2].calls[0][1], 'continue');
+    } else assert.equal(f.last().queue[0].paused, true);
+    f.chat.dispose();
+  }
+});
+
+test('a cota que acaba num turno que o Claude começou sozinho passa o último pedido ao Codex', async () => {
+  const f = controller();
+  await f.receive({ command: 'ready' });
+  await f.receive({ command: 'send', text: 'corrija com agentes' });
+  const { emit } = f.created[0].options;
+  emit({ type: 'message', id: 'a', text: 'Os agentes estão trabalhando.' });
+  emit({ type: 'done' });
+  await new Promise(setImmediate);
+  emit({ type: 'turn' });
+  emit({ type: 'done', quota: claudeLimit });
+  await new Promise(setImmediate);
+  assert.equal(f.last().provider, 'codex');
+  assert.equal(f.created[1].calls[0][1], 'corrija com agentes');
+  assert.match(f.created[1].calls[0][3], /Os agentes estão trabalhando/);
+  assert.equal(f.items().filter((item) => item.kind === 'user').length, 1);
+  f.chat.dispose();
+
+  // O turno de um comando local da barra não é do pedido anterior, que já tinha acabado.
+  const g = controller();
+  await g.receive({ command: 'ready' });
+  await g.receive({ command: 'send', text: 'antigo' });
+  g.created[0].options.emit({ type: 'done' });
+  await new Promise(setImmediate);
+  g.created[0].options.emit({ type: 'user', text: '/p:review' });
+  g.created[0].options.emit({ type: 'done', quota: claudeLimit });
+  await new Promise(setImmediate);
+  assert.equal(g.created.length, 1);
+  g.chat.dispose();
+});
+
+test('sem subagentes, a troca não espera para sempre por um comando: pergunta uma vez e continua se a pessoa deixar', async () => {
+  for (const confirm of [undefined, 'Encerrar e continuar']) {
+    const f = controller();
+    f.state.confirm = confirm;
+    await f.receive({ command: 'ready' });
+    await f.receive({ command: 'send', text: 'suba o servidor e corrija' });
+    const { tasks, emit } = f.created[0].options;
+    tasks.add({ id: 'dev', kind: 'shell', name: 'npm run dev', background: true });
+    tasks.add({ id: 'a', kind: 'agent', name: 'Lento', background: true });
+    emit({ type: 'done', quota: claudeLimit });
+    // O fim do subagente acorda o Claude, que bate no limite de novo.
+    emit({ type: 'turn' });
+    emit({ type: 'done', quota: claudeLimit });
+    assert.equal(f.state.warnings.length, 0, 'o subagente ainda pode terminar sozinho');
+    tasks.finish('a', 'done');
+    await new Promise(setImmediate);
+    assert.equal(f.state.warnings.length, 1);
+    assert.match(f.state.warnings[0], /npm run dev/);
+    if (confirm) {
+      assert.equal(f.created[0].disposed, true);
+      assert.equal(f.created[1].calls[0][1], 'suba o servidor e corrija');
+    } else {
+      assert.equal(f.created.length, 1);
+      tasks.update('dev', { activity: 'x' });
+      await new Promise(setImmediate);
+      assert.equal(f.items().filter((item) => item.kind === 'error').length, 2, 'um aviso por motivo');
+      tasks.finish('dev', 'done');
+      await new Promise(setImmediate);
+      assert.equal(f.created.length, 2, 'o comando acabou sozinho');
+    }
+    f.chat.dispose();
+  }
+});
+
+const claudeSoon = "You've hit your 5-hour limit · resets in 10 minutes";
+/** Um pedido parado por cota, com um servidor em segundo plano. */
+async function waiting(options, before = async () => {}) {
+  const f = controller(options), flush = () => new Promise(setImmediate);
+  await f.receive({ command: 'ready' });
+  await f.receive({ command: 'send', text: 'corrija' });
+  await before(f, flush);
+  const agent = f.created.at(-1), { tasks, emit } = agent.options;
+  tasks.add({ id: 'dev', kind: 'shell', name: 'npm run dev', background: true });
+  emit({ type: 'done', quota: f.last().provider === 'claude' ? claudeSoon : codexLimit });
+  await flush();
+  return { f, agent, tasks, emit, flush, queue: () => Array.from(f.last().queue, (item) => [item.text, item.paused]) };
+}
+
+test('sem resposta ao aviso, o próprio agente continua quando a cota dele volta, sem encerrar o servidor', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.parse('2026-12-24T12:00:00Z') });
+  const { f, agent, tasks, flush } = await waiting();
+  assert.equal(f.state.warnings.length, 1);
+  t.mock.timers.tick(10 * 60_000); await flush();
+  assert.equal(agent.calls.length, 1, 'ainda falta a folga de um minuto');
+  t.mock.timers.tick(60_000); await flush();
+  assert.equal(f.created.length, 1);
+  assert.deepEqual([agent.calls.length, agent.calls[1][1], f.last().provider], [2, 'corrija', 'claude']);
+  assert.match(agent.calls[1][3], /stopped at a usage limit/);
+  assert.equal(tasks.isRunning('dev'), true);
+  assert.equal(f.items().filter((item) => item.kind === 'user').length, 1);
+  f.chat.dispose();
+});
+
+test('se o agente da aba é o primeiro a ter cota, ele espera a hora sem pedir para encerrar nada', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.parse('2026-12-24T12:00:00Z') });
+  const { f, agent, tasks, flush } = await waiting({ saved: { provider: 'codex' } }, async (f, flush) => {
+    f.created[0].options.emit({ type: 'done', quota: 'You’ve hit your usage limit. Try again in 9 hours.' });
+    await flush();
+  });
+  assert.equal(f.last().provider, 'claude');
+  assert.deepEqual([f.state.warnings.length, f.last().busy, !!agent.disposed], [0, true, false]);
+  assert.match(f.items().at(-1).text, /Retomada prevista com Claude Code/);
+  t.mock.timers.tick(11 * 60_000); await flush();
+  assert.deepEqual([f.created.length, agent.calls[1][1], tasks.isRunning('dev')], [2, 'corrija', true]);
+  f.chat.dispose();
+});
+
+test('durante a espera por cota, Parar interrompe o turno que uma tarefa acordou e devolve o pedido à fila', async () => {
+  const { f, agent, tasks, emit, flush, queue } = await waiting();
+  emit({ type: 'turn' });
+  await f.receive({ command: 'stop' });
+  assert.deepEqual(Array.from(agent.calls.at(-1)), ['interrupt']);
+  assert.equal(f.last().busy, true, 'só acaba quando o agente confirma');
+  // A tarefa que termina no meio não pode religar a troca.
+  tasks.finish('dev', 'done'); await flush();
+  emit({ type: 'done' }); await flush();
+  assert.deepEqual([f.created.length, f.last().busy, queue()], [1, false, [['corrija', true]]]);
+  f.chat.dispose();
+});
+
+test('um turno acordado durante a espera não faz o pedido sumir nem é cortado pela troca', async () => {
+  for (const error of ['API Error: 500 Internal server error', undefined]) {
+    const { f, tasks, emit, flush, queue } = await waiting();
+    emit({ type: 'turn' });
+    tasks.finish('dev', 'done'); await flush();
+    assert.equal(f.created.length, 1, 'o turno em andamento termina antes');
+    emit({ type: 'done', error }); await flush();
+    assert.deepEqual([f.created.length, f.last().busy, queue()], [1, false, [['corrija', true]]]);
+    f.chat.dispose();
+  }
+  // Se ele também bate no limite, a troca segue.
+  const { f, tasks, emit, flush } = await waiting();
+  emit({ type: 'turn' });
+  tasks.finish('dev', 'done'); await flush();
+  emit({ type: 'done', quota: claudeSoon }); await flush();
+  assert.deepEqual([f.created.length, f.last().provider, f.created[1]?.calls[0][1]], [2, 'codex', 'corrija']);
+  f.chat.dispose();
+});
+
+test('no Codex que não encerra um comando sozinho, encerrá-lo pela lista durante a espera libera a troca', async () => {
+  const { RestartNeeded } = require(path.join(OUT, 'chat-tasks.js'));
+  for (const confirm of [undefined, 'Reiniciar']) {
+    const { f, agent, flush } = await waiting({ saved: { provider: 'codex' } });
+    agent.stopTask = async () => { throw new RestartNeeded(); };
+    f.state.confirm = confirm;
+    await f.receive({ command: 'stopTask', id: 'dev' }); await flush();
+    assert.equal(f.state.warnings.length, 2);
+    assert.equal(f.items().filter((item) => item.kind === 'error').length, 1, 'sem pedir para esperar uma resposta que não existe');
+    assert.deepEqual([f.created.length, f.last().provider, f.last().busy], confirm ? [2, 'claude', true] : [1, 'codex', true]);
+    if (confirm) { assert.equal(f.created[1].calls[0][1], 'corrija'); }
+    f.chat.dispose();
+  }
+});
+
+test('encerrar o que o aviso listou não encerra o que começou depois dele', async () => {
+  const f = controller();
+  let answer;
+  f.state.confirm = new Promise((resolve) => { answer = resolve; });
+  await f.receive({ command: 'ready' });
+  await f.receive({ command: 'send', text: 'suba o servidor e corrija' });
+  const { tasks, emit } = f.created[0].options;
+  tasks.add({ id: 'dev', kind: 'shell', name: 'npm run dev', background: true });
+  emit({ type: 'done', quota: claudeLimit });
+  tasks.add({ id: 'novo', kind: 'agent', name: 'Novo', background: true });
+  answer('Encerrar e continuar');
+  await new Promise(setImmediate);
+  assert.ok(!f.created[0].disposed);
+  assert.equal(tasks.isRunning('novo'), true);
+  // Com o subagente pronto, o aviso volta com a lista atual.
+  tasks.finish('novo', 'done');
+  await new Promise(setImmediate);
+  assert.equal(f.state.warnings.length, 2);
+  assert.equal(f.created[1].calls[0][1], 'suba o servidor e corrija');
+  f.chat.dispose();
+});
+
+test('sem ninguém para continuar, o pedido volta uma vez só à fila, também num turno que o Claude começou sozinho', async () => {
+  const f = controller();
+  await f.receive({ command: 'ready' });
+  f.logins.notInstalled = ['codex'];
+  await f.receive({ command: 'send', text: 'corrija com agentes' });
+  const { emit } = f.created[0].options;
+  emit({ type: 'done' });
+  await new Promise(setImmediate);
+  const queued = () => Array.from(f.last().queue, (item) => [item.text, item.paused]);
+  emit({ type: 'turn' });
+  emit({ type: 'done', quota: claudeLimit });
+  assert.deepEqual(queued(), [['corrija com agentes', true]]);
+  // Outro turno sozinho, já com o Codex: o pedido está na fila e espera a pessoa.
+  f.logins.notInstalled = [];
+  emit({ type: 'turn' });
+  emit({ type: 'done', quota: claudeLimit });
+  await new Promise(setImmediate);
+  assert.equal(f.created.length, 1);
+  assert.deepEqual(queued(), [['corrija com agentes', true]]);
+  f.chat.dispose();
+});
+
+test('um limite sem hora marcada só vale até a mensagem seguinte, e compactar não é uma', async () => {
+ for (const compact of [false, true]) {
+  const f = controller();
+  await f.receive({ command: 'ready' });
+  await f.receive({ command: 'send', text: 'um' });
+  f.created[0].options.emit({ type: 'done', quota: "You've hit your weekly limit" });
+  await new Promise(setImmediate);
+  f.created[1].options.emit({ type: 'done' });
+  await new Promise(setImmediate);
+  await f.receive(compact ? { command: 'compact' } : { command: 'send', text: 'dois' });
+  if (compact) {
+    assert.equal(f.created[1].calls.at(-1)[1], '/compact');
+    f.created[1].options.emit({ type: 'done' });
+    await new Promise(setImmediate);
+    f.created[1].options.emit({ type: 'turn' });
+  }
+  f.created[1].options.emit({ type: 'done', quota: codexLimit });
+  await new Promise(setImmediate);
+  assert.equal(f.created.length, compact ? 2 : 3);
+  if (!compact) { assert.equal(f.last().provider, 'claude'); assert.equal(f.created[2].calls[0][1], 'dois'); }
+  f.chat.dispose();
+ }
+});
+
+test('o login separa quem não está instalado de quem está sem login', async () => {
+  let missingAtLogin;
+  const disposable = () => ({ dispose() {} }), bins = { claude: '/bin/claude' };
+  const stubs = { vscode: { EventEmitter: class { event = disposable; fire() {} dispose() {} }, window: { onDidCloseTerminal: disposable, onDidChangeWindowState: disposable }, extensions: { getExtension: () => undefined, onDidChange: disposable } },
+    './chat-agents': { findCodex: async () => bins.codex, signedOut: async () => { missingAtLogin = Array.from(logins.notInstalled); return true; } }, './plugins': { findClaude: async () => bins.claude }, './i18n': { t: String } };
+  const module = { exports: {} }, filename = path.join(OUT, 'login.js');
+  vm.runInNewContext(fs.readFileSync(filename, 'utf8'), { module, exports: module.exports, require: (id) => stubs[id] }, { filename });
+  const logins = new module.exports.LoginController();
+  await logins.refresh();
+  assert.deepEqual(missingAtLogin, ['codex'], 'vale antes da resposta das CLIs');
+  assert.deepEqual([Array.from(logins.signedOut), Array.from(logins.notInstalled)], [['claude'], ['codex']]);
+  bins.codex = '/bin/codex';
+  await logins.refresh();
+  assert.deepEqual([Array.from(logins.signedOut), Array.from(logins.notInstalled)], [['claude', 'codex'], []]);
+});
+
+test('sem troca em caso de parada, comando local, opção desligada, falta de login, agente não instalado ou citação', async () => {
+  for (const reason of ['stop', 'command', 'disabled', 'login', 'missing', 'quote']) {
+    const f = controller();
+    await f.receive({ command: 'ready' });
+    if (reason === 'disabled') f.state.autoTransfer = false;
+    if (reason === 'login') f.logins.signedOut = ['codex'];
+    if (reason === 'missing') f.logins.notInstalled = ['codex'];
+    await f.receive({ command: 'send', text: reason === 'command' ? '/context' : 'continue' });
+    if (reason === 'stop') await f.receive({ command: 'stop' });
+    f.created[0].options.emit({ type: 'done', error: reason === 'quote' ? 'O teste citou ' + claudeLimit : claudeLimit });
+    await new Promise(setImmediate);
+    assert.equal(f.created.length, 1);
+    assert.equal(f.last().busy, false);
+    assert.equal(f.last().provider, 'claude');
+    f.chat.dispose();
+  }
+});
+
+test('a troca por cota espera os subagentes e preserva o pedido da barra de revisão', async () => {
+  const f = controller();
+  await f.receive({ command: 'ready' });
+  const { tasks, emit } = f.created[0].options;
+  emit({ type: 'user', text: '/ponytail:ponytail-review' });
+  tasks.add({ id: 'a', kind: 'agent', name: 'Lento', background: true });
+  emit({ type: 'done', quota: claudeLimit });
+  assert.equal(tasks.isRunning('a'), true);
+  assert.equal(f.created.length, 1);
+  tasks.finish('a', 'done');
+  await new Promise(setImmediate);
+  assert.equal(f.created[1].calls[0][1], '$ponytail:ponytail-review');
+  f.chat.dispose();
 });

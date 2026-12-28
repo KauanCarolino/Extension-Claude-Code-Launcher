@@ -362,19 +362,33 @@ export function jobView(raw: unknown): JobView | undefined {
 
 export const MAX_JOBS = 20;
 
+/**
+ * Jobs já lidos, por pasta e arquivo. A retomada automática varre as pastas a cada meio minuto, e um job com imagens
+ * tem dezenas de MB: sem mudança no arquivo, vale a leitura anterior. Cada leitura refaz a lista da pasta, sem os que saíram.
+ */
+const jobCache = new Map<string, Map<string, { size: number; mtimeMs: number; ino: number; job: JobView | undefined }>>();
+
 /** Jobs da pasta, do mais novo para o mais antigo. Não chama a CLI: só lê os arquivos que ela grava. */
 export async function readJobs(root: string, limit = MAX_JOBS): Promise<JobView[]> {
 	const dir = path.join(root, '.orquestra', 'jobs');
 	let names: string[];
-	try { names = await fs.promises.readdir(dir); } catch { return []; }
+	try { names = await fs.promises.readdir(dir); } catch { jobCache.delete(dir); return []; }
+	const known = jobCache.get(dir);
+	const next: NonNullable<typeof known> = new Map();
 	const jobs = await Promise.all(names.filter((n) => /^[A-Za-z0-9_-]+\.json$/.test(n)).map(async (name) => {
 		try {
 			const file = path.join(dir, name);
-			// Um job tem poucos KB; um arquivo enorme ali não é do orquestrador.
-			if ((await fs.promises.stat(file)).size > 2 * 1024 * 1024) { return undefined; }
-			return jobView(JSON.parse(await fs.promises.readFile(file, 'utf8')));
+			// As imagens anexadas ficam no job em base64: 20 MB delas (`MAX_IMAGES_TOTAL` do orquestrador) dão uns 27 MB.
+			const { size, mtimeMs, ino } = await fs.promises.stat(file);
+			if (size > 32 * 1024 * 1024) { return undefined; }
+			const cached = known?.get(name);
+			const job = cached && cached.size === size && cached.mtimeMs === mtimeMs && cached.ino === ino ? cached.job
+				: jobView(JSON.parse(await fs.promises.readFile(file, 'utf8')));
+			next.set(name, { size, mtimeMs, ino, job });
+			return job;
 		} catch { return undefined; }
 	}));
+	jobCache.set(dir, next);
 	return jobs.filter((j): j is JobView => !!j).sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, limit);
 }
 

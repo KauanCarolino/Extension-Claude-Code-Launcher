@@ -88,10 +88,6 @@ export async function changedFiles(cwd: string): Promise<string[]> {
 	return [...new Set(files)].filter((f) => !isOrquestraLocal(f));
 }
 
-export async function isClean(cwd: string): Promise<boolean> {
-	return (await changedFiles(cwd)).length === 0;
-}
-
 /** Caminho de um arquivo dentro do diretório do git desta árvore de trabalho (`.git/<nome>`, ou o do worktree). */
 export async function gitPath(cwd: string, name: string): Promise<string> {
 	const r = await git(cwd, ['rev-parse', '--git-path', name]);

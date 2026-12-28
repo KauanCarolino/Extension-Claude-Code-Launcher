@@ -141,6 +141,14 @@ test('as cópias do início do turno respeitam o orçamento e as antigas sem ref
 	turn(root, 'turn-start');
 	assert.equal(fs.existsSync(stale), false); assert.equal(fs.existsSync(recent), true, 'cópia recente fica: outro turno pode estar gravando');
 	assert.equal(fs.readFileSync(path.join(dir(root), 'turn-blobs', sha1('atual\n') + '.txt'), 'utf8'), 'atual\n');
+	// A coleta relê o manifesto de cada conversa: no pedido seguinte ela espera; uma hora depois, roda de novo.
+	fs.writeFileSync(stale, 'sem uso\n'); fs.utimesSync(stale, new Date(1000), new Date(1000));
+	turn(root, 'turn-start');
+	assert.equal(fs.existsSync(stale), true, 'sem coleta dentro da mesma hora');
+	const index = path.join(dir(root), 'turns', 'index.json'), saved = JSON.parse(fs.readFileSync(index, 'utf8'));
+	fs.writeFileSync(index, JSON.stringify({ ...saved, collectedAt: saved.collectedAt - 60 * 60 * 1000 }));
+	turn(root, 'turn-start');
+	assert.equal(fs.existsSync(stale), false);
 	// Orçamento de 2 MiB: metade fica para as cópias do turno; o terceiro arquivo já não cabe nela.
 	const small = project(t);
 	for (const name of ['a.txt', 'b.txt', 'c.txt']) { write(small, name, name[0].repeat(400 * 1024)); }
@@ -255,9 +263,30 @@ test('uma cópia gravada pela metade é refeita em vez de travar os próximos tu
 	} };
 	assert.equal(hook.runTurn('turn-start', { session_id: SESSION, cwd: full }, { env: { CLAUDE_PROJECT_DIR: full }, fs: io }).code, 'storageFull');
 	assert.deepEqual(fs.readdirSync(path.join(dir(full), 'turn-blobs')), []);
-	assert.equal(turn(full, 'turn-start').state, 'prepared');
 	// O temporário de um hook morto sai na coleta depois da folga.
 	const orphan = path.join(dir(full), 'turn-blobs', `${'a'.repeat(40)}.txt.123-${'b'.repeat(12)}.tmp`);
 	fs.writeFileSync(orphan, 'x'); fs.utimesSync(orphan, new Date(1000), new Date(1000));
-	turn(full, 'turn-start'); assert.equal(fs.existsSync(orphan), false);
+	assert.equal(turn(full, 'turn-start').state, 'prepared');
+	assert.equal(fs.existsSync(orphan), false);
+});
+
+test('um BOM no .gitignore não desliga a primeira regra', () => {
+	assert.equal(hook.gitignored('dist', true, [{ base: '', rules: hook.gitignoreRules('\uFEFFdist/\n') }]), true);
+});
+
+test('nome inválido ignorado pelo .gitignore não marca a varredura como incompleta', { skip: process.platform === 'win32' }, (t) => {
+	const root = project(t);
+	write(root, '.gitignore', '*.log\n'); write(root, '10:00.log', 'x\n'); write(root, 'velho.txt', 'vai sumir\n');
+	turn(root, 'turn-start');
+	fs.rmSync(path.join(root, 'velho.txt'));
+	turn(root, 'turn-end');
+	assert.deepEqual(log(root).map((entry) => path.basename(entry.file)), ['velho.txt']);
+
+	// Sem estar ignorado, o nome que o formato recusa continua deixando a lista incompleta.
+	const other = project(t);
+	write(other, '10:00.txt', 'x\n'); write(other, 'velho.txt', 'vai sumir\n');
+	turn(other, 'turn-start');
+	fs.rmSync(path.join(other, 'velho.txt'));
+	turn(other, 'turn-end');
+	assert.deepEqual(log(other), []);
 });

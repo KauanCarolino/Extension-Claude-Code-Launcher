@@ -35,6 +35,11 @@ test('Codex servers are read from their tables only, with multi-line arrays and 
   assert.deepEqual(servers[0].args, ['-y', 'server[1]', '--token=abc#frag']);
 });
 
+test('commented arguments in a multi-line array are not read', () => {
+  const [server] = parseCodexServers(['[mcp_servers.a]', 'args = [', '  # "--old", don\'t', '  "-y", # "x]"', "  'a#b',", ']', 'command = "npx"'].join('\n'));
+  assert.deepEqual([server.args, server.command], [['-y', 'a#b'], 'npx']);
+});
+
 test('Codex servers become read-only MCP rows, with secrets hidden and a missing file ignored', async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'launcher-codex-mcp-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));

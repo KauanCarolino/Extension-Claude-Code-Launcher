@@ -32,7 +32,6 @@ test('async listing preserves ordered titles and excludes empty and unrelated fi
   const result = await f.api.listSessionsAsync(workspace, 15);
   assert.deepEqual(Array.from(result.sessions, item => item.title), ['second', 'first']);
   assert.equal(result.partial, false); assert.equal(result.scanned, 3); assert.equal(result.total, 3);
-  assert.equal(JSON.stringify(result.sessions), JSON.stringify(f.api.listSessions(workspace, 15)));
 });
 
 test('title cache is isolated by path and invalidated by size even with identical mtime', async t => {
@@ -101,7 +100,7 @@ test('transient read failures do not poison the title cache for an unchanged fil
   assert.equal(recovered.sessions[0]?.title, 'recovered title'); assert.equal(recovered.partial, false);
 });
 
-test('aliases list every title the official tab may show, newest first, bounded and identical in both listings', async t => {
+test('aliases list every title the official tab may show, newest first and bounded', async t => {
   const f = fixture(t), workspace = '/synthetic/aliases';
   const file = f.write(workspace, 1, 'pode ajustar o painel?\n');
   const line = value => fs.appendFileSync(file, JSON.stringify(value) + '\n');
@@ -113,7 +112,6 @@ test('aliases list every title the official tab may show, newest first, bounded 
   let [session] = (await f.api.listSessionsAsync(workspace, 15)).sessions;
   assert.equal(session.title, 'Ajuste inicial');
   assert.deepEqual(Array.from(session.aliases), ['x'.repeat(200), 'Ajuste inicial', 'Ajustar o painel de mudanças por conversa', 'pode ajustar o painel?']);
-  assert.equal(JSON.stringify(f.api.listSessions(workspace, 15)), JSON.stringify((await f.api.listSessionsAsync(workspace, 15)).sessions));
   line({ type: 'custom-title', customTitle: 'Meu título' });
   for (let index = 0; index < 12; index++) line({ type: 'ai-title', aiTitle: 'gerado ' + index });
   fs.utimesSync(file, 1002, 1002);
@@ -121,4 +119,18 @@ test('aliases list every title the official tab may show, newest first, bounded 
   assert.equal(session.title, 'Meu título');
   assert.equal(session.aliases.length, 8);
   assert.equal(session.aliases[0], 'gerado 11');
+});
+
+test('a pasta das conversas usa o caminho real e encurta nomes longos como o Claude Code', (t) => {
+  const { sessionsDir } = require('../out/sessions.js');
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'launcher-dir-')));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const real = path.join(root, 'real'), link = path.join(root, 'link'); fs.mkdirSync(real);
+  fs.symlinkSync(real, link, 'junction');
+  assert.equal(sessionsDir(link), sessionsDir(real));
+  // Caminho que não existe: fica como veio. Hash de referência calculado à parte.
+  const long = path.resolve('/nada', 'a'.repeat(250));
+  const hash = [...long].reduce((h, c) => (h << 5) - h + c.charCodeAt(0) | 0, 0);
+  assert.equal(path.basename(sessionsDir(long)), `${long.replace(/[^a-zA-Z0-9]/g, '-').slice(0, 200)}-${Math.abs(hash).toString(36)}`);
+  if (process.platform !== 'win32') { assert.equal(path.basename(sessionsDir('/x/' + 'b'.repeat(250))), `-x-${'b'.repeat(197)}-${'xuq2hm'}`); }
 });

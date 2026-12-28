@@ -12,18 +12,61 @@ const h = require(path.join(OUT, 'history.js'));
 
 const base = { setting: undefined, extensionPath: '/ext', onPath: undefined, node: '/usr/bin/node', fallbackNode: '/opt/Code/code', platform: 'linux' };
 
-test('the orchestrator discards older folder reads and rejects settings for a different folder', async () => {
+/** O controlador da aba, com um `vscode` de mentira. */
+function controller(vscode) {
 	const file = path.join(OUT, 'orchestra-view.js');
 	const loaded = { exports: {} };
-	const vscode = { workspace: { getConfiguration: () => ({ get: () => true }) } };
 	vm.runInNewContext(fs.readFileSync(file, 'utf8'), {
 		module: loaded, exports: loaded.exports,
 		require: (id) => id === 'vscode' ? vscode : id.startsWith('.') ? require(path.join(OUT, id)) : require(id),
 	}, { filename: file });
+	return loaded.exports.OrchestraController;
+}
+
+test('a job stopped by quota resumes in the chosen folder even when the tab was never opened', async (t) => {
+	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'launcher-orq-'));
+	t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+	const dir = path.join(root, '.orquestra', 'jobs');
+	fs.mkdirSync(dir, { recursive: true });
+	fs.writeFileSync(path.join(dir, 'a.json'), JSON.stringify({ version: 1, id: 'a', state: 'blocked_quota', request: 'r', createdAt: '2026-11-26T10:00:00.000Z',
+		quota: { claude: { resetsAt: '2026-11-26T12:00:00.000Z' } } }));
+	const runs = [];
+	const view = Object.assign(Object.create(controller({ workspace: { getConfiguration: () => ({ get: () => true }) }, window: { showInformationMessage: async () => undefined } }).prototype), {
+		folderCache: [{ root, name: 'a' }], folderIndex: 0, jobs: [], autoTried: new Set(), output: { appendLine() {} },
+		run: async (action, _label, _input, folder) => { runs.push([action.kind, action.id, folder.root]); },
+	});
+	await view.autoResume(Date.parse('2026-11-26T12:00:30.000Z'));
+	assert.deepEqual(runs, [], 'not before the grace period');
+	await view.autoResume(Date.parse('2026-11-26T12:02:00.000Z'));
+	await view.autoResume(Date.parse('2026-11-26T12:03:00.000Z'));
+	assert.deepEqual(runs, [['resume', 'a', root]], 'once per job and time');
+});
+
+test('a folder that enters or leaves the workspace keeps the chosen one, with its attachments', (t) => {
+	const dirs = Object.fromEntries(['a', 'b', 'c'].map((name) => [name, fs.mkdtempSync(path.join(os.tmpdir(), `launcher-orq-${name}-`))]));
+	t.after(() => Object.values(dirs).forEach((dir) => fs.rmSync(dir, { recursive: true, force: true })));
+	const workspace = {};
+	const open = (...names) => { workspace.workspaceFolders = names.map((name) => ({ name, uri: { scheme: 'file', fsPath: dirs[name] } })); };
+	open('a', 'b');
+	const view = Object.assign(Object.create(controller({ workspace }).prototype), { folderIndex: 1, contextFiles: ['/spec.md'], jobs: ['job'], rewatch() {}, refreshJobs() {} });
+	assert.equal(view.folder().name, 'b');
+	open('c', 'a', 'b');
+	view.foldersChanged();
+	assert.equal(view.folder().name, 'b');
+	open('b');
+	view.foldersChanged();
+	assert.deepEqual([view.folder().name, view.folderIndex, view.contextFiles, view.jobs], ['b', 0, ['/spec.md'], ['job']]);
+	open('c', 'a');
+	view.foldersChanged();
+	assert.deepEqual([view.folder().name, view.contextFiles.length, view.jobs.length], ['c', 0, 0], 'the chosen folder closed: its attachments go with it');
+});
+
+test('the orchestrator discards older folder reads and rejects settings for a different folder', async () => {
+	const Controller = controller({ workspace: { getConfiguration: () => ({ get: () => true }) } });
 	const folders = [{ root: '/workspace/a', name: 'a' }, { root: '/workspace/b', name: 'b' }];
 	const messages = [];
 	const saves = [];
-	const view = Object.assign(Object.create(loaded.exports.OrchestraController.prototype), {
+	const view = Object.assign(Object.create(Controller.prototype), {
 		folderCache: folders, folderIndex: 0, cliChecked: true, postSequence: 0, jobsSequence: 0,
 		jobs: [], contextFiles: [], postToView: (state) => messages.push(state), saveProject: (text) => saves.push(text),
 	});
@@ -326,8 +369,9 @@ test('jobs: the stop is told in the interface language, and the chat context car
 	for (const part of [`A tarefa roda na worktree ${wt}`, 'A revisão de codex apontou:', '- a leak in add']) { assert.ok(more.includes(part), part); }
 });
 
-test('jobs: read from .orquestra/jobs, newest first; broken or foreign files are skipped', async () => {
+test('jobs: read from .orquestra/jobs, newest first; broken or foreign files are skipped', async (t) => {
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'launcher-orq-'));
+	t.after(() => fs.rmSync(root, { recursive: true, force: true }));
 	const dir = path.join(root, '.orquestra', 'jobs');
 	fs.mkdirSync(dir, { recursive: true });
 	fs.writeFileSync(path.join(dir, 'a.json'), JSON.stringify(job({ id: 'a', createdAt: '2026-11-26T10:00:00.000Z' })));
@@ -335,11 +379,36 @@ test('jobs: read from .orquestra/jobs, newest first; broken or foreign files are
 	fs.writeFileSync(path.join(dir, 'c.json'), '{ not json');
 	fs.writeFileSync(path.join(dir, 'a.lock'), '123');
 	fs.mkdirSync(path.join(dir, 'a.runs'));
-	// Mais de 2 MB não é um job do orquestrador: nem é lido.
-	fs.writeFileSync(path.join(dir, 'huge.json'), JSON.stringify(job({ id: 'huge', request: 'x'.repeat(2.5 * 1024 * 1024) })));
+	// Mais de 32 MB não é um job do orquestrador: nem é lido.
+	fs.writeFileSync(path.join(dir, 'huge.json'), JSON.stringify(job({ id: 'huge' })) + ' '.repeat(32 * 1024 * 1024));
 	assert.deepEqual((await o.readJobs(root)).map((j) => j.id), ['b', 'a']);
 	assert.deepEqual((await o.readJobs(root, 1)).map((j) => j.id), ['b'], 'the limit keeps the newest');
 	assert.deepEqual(await o.readJobs(path.join(root, 'nothing-here')), []);
+	// 20 MB de imagens, o teto do orquestrador, em base64 dentro do job.
+	fs.writeFileSync(path.join(root, '.orquestra', 'jobs', 'c.json'), JSON.stringify(job({ id: 'c', createdAt: '2027-01-01T00:00:00.000Z', attachments: [{ path: '/x/tela.png', image: { mediaType: 'image/png', data: 'A'.repeat(26_700_000) } }] })));
+	assert.equal((await o.readJobs(root))[0].id, 'c', 'a job with large images stays in the list');
+});
+
+test('jobs: a file that did not change is not read again; a new version of it is', async (t) => {
+	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'launcher-orq-'));
+	t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+	const file = path.join(root, '.orquestra', 'jobs', 'a.json');
+	fs.mkdirSync(path.dirname(file), { recursive: true });
+	fs.writeFileSync(file, JSON.stringify(job({ id: 'a', request: 'one' })));
+	const read = t.mock.method(fs.promises, 'readFile');
+	await o.readJobs(root);
+	assert.equal((await o.readJobs(root))[0].request, 'one');
+	assert.equal(read.mock.callCount(), 1, 'the auto-resume sweep runs every 30 s, and a job can have 27 MB of images');
+	// Como a CLI grava: arquivo novo trocado no lugar. Mesmo tamanho e mesma hora ainda são outra versão.
+	const { atime, mtime } = fs.statSync(file);
+	fs.utimesSync(file, atime, mtime);
+	await o.readJobs(root);
+	fs.writeFileSync(`${file}.tmp`, JSON.stringify(job({ id: 'a', request: 'two' })));
+	fs.utimesSync(`${file}.tmp`, atime, mtime);
+	fs.renameSync(`${file}.tmp`, file);
+	assert.equal((await o.readJobs(root))[0].request, 'two');
+	fs.unlinkSync(file);
+	assert.deepEqual(await o.readJobs(root), []);
 });
 
 test('providers, errors and the project template', () => {

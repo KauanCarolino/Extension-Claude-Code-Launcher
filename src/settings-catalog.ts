@@ -111,10 +111,26 @@ export function isLauncherHook(handler: Json): boolean {
 
 function clip(text: string, max = 200): string { return text.length > max ? `${text.slice(0, max - 1)}…` : text; }
 
+/** A linha de comando sem segredos aparentes, mantendo as aspas. */
+function redactCommand(command: string): string {
+	const tokens: string[] = command.match(/(?:"(?:\\.|[^"\\])*"|'[^']*'|\S)+/g) ?? [];
+	const bare = tokens.map((token) => token.replace(/^(["'])([\s\S]*)\1$/, '$2'));
+	const safe = redactArgs(bare);
+	return tokens.map((token, i) => {
+		const word = bare[i];
+		let value = safe[i];
+		// Uma frase entre aspas que não é `Nome: valor` é outro comando (`sh -c "…"`).
+		if (token !== word && /\s/.test(word) && !/^[\w-]+[:=]/.test(word) && value !== '•••') { value = redactCommand(word); }
+		// Um caminho comprido e sem extensão parece uma chave para `redactArgs`; depois de `--token`, é o segredo mesmo.
+		else if (value === '•••' && /^(?:~|\.{1,2})?\/[^/]+\//.test(word) && redactArgs([bare[i - 1] ?? '', 'x'])[1] === 'x') { value = word; }
+		return value === word ? token : token === word ? value : `${token[0]}${value}${token[0]}`;
+	}).join(' ');
+}
+
 /** Como mostrar o handler: comando com argumentos sem segredos aparentes, ou o começo do prompt. */
 function describeHandler(handler: Json): string {
 	if (typeof handler.command === 'string' && handler.command) {
-		return clip([handler.command, ...redactArgs(strings(handler.args))].join(' '));
+		return clip([redactCommand(handler.command), ...redactArgs(strings(handler.args))].join(' '));
 	}
 	if (typeof handler.prompt === 'string') { return clip(handler.prompt.replace(/\s+/g, ' ').trim(), 120); }
 	return t('(sem comando)');

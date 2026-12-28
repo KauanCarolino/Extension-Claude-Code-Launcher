@@ -107,10 +107,12 @@ export class ChangeMetadata {
 				if (!entry.transcript || this.has(entry) || !(await transcriptAllowed(entry.transcript, roots))) {
 					continue;
 				}
-				if (!(await this.toolUseIdFor(entry))) {
+				const attempts = this.attempts.get(entry.id) ?? 0;
+				if (attempts >= MAX_META_ATTEMPTS) {
 					continue;
 				}
-				if ((this.attempts.get(entry.id) ?? 0) >= MAX_META_ATTEMPTS) {
+				if (!(await this.toolUseIdFor(entry))) {
+					this.attempts.set(entry.id, attempts + 1);
 					continue;
 				}
 				const permits = await this.permits(entry);

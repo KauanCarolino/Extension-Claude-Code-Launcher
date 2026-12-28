@@ -118,7 +118,8 @@ export const CAPTURE_MAINTENANCE_FILE = 'capture-maintenance.lock';
 export const MAX_SNAPSHOT_BYTES = 512 * 1024;
 export const DEFAULT_EXCLUDED_PATTERNS = [
 	'**/.env', '**/.env.*', '**/*.pem', '**/*.key', '**/*.p12', '**/*.pfx',
-	'**/id_rsa', '**/id_ed25519', '**/*credential*',
+	'**/id_rsa', '**/id_ed25519', '**/id_ecdsa', '**/id_dsa', '**/*.crt', '**/*.cer', '**/*.jks', '**/*.keystore',
+	'**/.npmrc', '**/.netrc', '**/*credential*',
 ];
 export interface CapturePolicy {
 	schemaVersion: 1;
@@ -507,8 +508,8 @@ const HOME_COMMANDS = new Set(['ready', 'login', 'install', 'newTab', 'newChat',
 	'settings.refresh', 'settings.set', 'settings.open', 'settings.clearCache', ...ORCHESTRA_COMMANDS]);
 /** Pedido digitado na aba do orquestrador: aceita quebra de linha e tab, nenhum outro controle. */
 const MAX_TEXT = 8000;
-const CHAT_COMMANDS = new Set(['ready', 'send', 'stop', 'new', 'provider', 'model', 'effort', 'mode', 'attach', 'paste', 'detach', 'closeFile', 'openLink', 'press', 'answer', 'install', 'login',
-	'selectTab', 'closeTab', 'history', 'settings', 'folder', 'rename', 'mention', 'export', 'import', 'rewind', 'queueEdit', 'queueTake', 'queueToggle', 'queueCancel', 'queueUp', 'task', 'stopTask', 'taskLog', 'context', 'compact']);
+const CHAT_COMMANDS = new Set(['ready', 'send', 'stop', 'new', 'provider', 'model', 'effort', 'mode', 'attach', 'paste', 'pasteCode', 'detach', 'closeFile', 'openLink', 'press', 'answer', 'install', 'login',
+	'moveTab', 'selectTab', 'closeTab', 'history', 'settings', 'folder', 'rename', 'mention', 'export', 'import', 'rewind', 'queueEdit', 'queueTake', 'queueToggle', 'queueCancel', 'queueUp', 'task', 'stopTask', 'taskLog', 'context', 'compact']);
 /** Na view Chat a pessoa cola logs e arquivos inteiros. */
 const MAX_CHAT_TEXT = 400_000;
 /** Arquivo ou imagem que a pessoa cola na view Chat. */
@@ -524,7 +525,7 @@ export function validateMessage(value: unknown, surface: 'changes' | 'home' | 'c
 		|| /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(value.text))) { return undefined; }
 	if (value.data !== undefined && (value.command !== 'paste' || !(value.data instanceof Uint8Array) || value.data.length > MAX_PASTE_BYTES)) { return undefined; }
 	const required = new Map([
-		['paste', 'key'], ['openLink', 'key'], ['compare', 'id'], ['showInCode', 'id'], ['openFile', 'id'], ['openSession', 'id'],
+		['paste', 'key'], ['pasteCode', 'text'], ['openLink', 'key'], ['compare', 'id'], ['showInCode', 'id'], ['openFile', 'id'], ['openSession', 'id'],
 		['acceptFile', 'key'], ['rejectFile', 'key'], ['focusTab', 'key'], ['closeTab', 'key'], ['stopTask', 'id'], ['taskLog', 'id'], ['rewind', 'id'], ['rejectRequest', 'request'], ['acceptRequest', 'request'],
 	]);
 	const field = required.get(value.command);

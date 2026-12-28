@@ -2,6 +2,30 @@
 
 The project follows [Semantic Versioning](https://semver.org/) from 1.0.0 on. [Versão em português](https://github.com/KauanCarolino/Extension-Claude-Code-Launcher/blob/main/CHANGELOG.pt-BR.md).
 
+## 1.8.4 — 2026-12-28
+
+### Added
+
+- In Launcher Chat, drag a tab to change the order of the conversations.
+- In Launcher Chat, the open file's label shows the selected lines, and the agent receives their numbers.
+- Pasting code just selected in the editor into the chat box inserts a link to its lines, which opens the file there.
+
+## 1.8.3 — 2026-12-24
+
+- When a usage limit is reached and only background commands remain, such as a server, Launcher Chat asks before stopping them. Without an answer, the same agent continues the request when its own quota returns, without stopping anything. After a reported reset, it waits one more minute before resuming.
+- Switching agents at the usage limit now also covers a turn the agent started on its own at the end of a background task. If the other agent is not installed, the request returns to the queue, paused.
+- While the chat waits for quota, **Stop** also interrupts a response that a background task woke, and the request no longer disappears when that response ends.
+- **Accept all** and **Reject all** in the changes panel act only on the listed files, no longer on those of other conversations. **Undo** in a notification undoes the rejection it describes.
+- On each update, the changes panel recalculates only the files that changed, which avoids the freezes with many pending files. It no longer loses clicks during an update and keeps the keyboard focus. A file deleted by the AI can be rejected while its tab is open.
+- In the changes panel, **Undo request** appears only while something is pending. The copied summary keeps "Created" for a file edited after it was created.
+
+## 1.8.2 — 2026-12-24
+
+- When a usage limit is reached, Launcher Chat automatically sends the request, context and attachments to the other provider (Claude Code or Codex). If both reach their limits, keep the tab open to resume at the earliest known reset. To disable this, go to **Settings → General → Switch agents at the usage limit**.
+- The Orchestrator stops discarding changes if a backup fails and checks the worktree path before removal. Jobs with large images appear in the tab again.
+- History excludes more credential files by default. The MCP server list masks passwords in URLs and authorization headers. Review data cleanup now accepts up to 10,000 entries.
+- Folders opened through a symbolic link show the project's conversations, plugins and MCP servers. The Orchestrator resumes a task paused by quota on its own even if the tab was never opened.
+
 ## 1.8.1 — 2026-12-23
 
 - In chat, each message sent to Claude gets **Go back to before this message**: its text returns to the box and the conversation continues in a copy, without what came after. You choose whether files changed from that point on go back too. Anything you accepted or edited later is not overwritten, and the original conversation stays in the history.

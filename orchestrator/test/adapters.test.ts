@@ -126,7 +126,9 @@ test('planner prompt: how the plan is used, the language, the deny list, the tes
 	assert.match(plan, /context lists files the worker should read but not change/);
 	assert.match(plan, /about 10 tool calls, and split larger work\. At most 10 steps\./);
 	assert.match(plan, /Write goal, title and doneWhen in the same language as the request\./);
-	assert.match(plan, /Never list files that match the deny list: \*\*\/\.env/);
+	assert.match(plan, /Never read or list files that match the deny list: \*\*\/\.env/);
+	const review = buildPacket({ ...base, kind: 'review', path: 'review', diff: '+a' }).prompt;
+	assert.match(review, /Never read files that match the deny list: \*\*\/\.env/, 'Codex has no read rules: the prompt is the only guard');
 	assert.match(plan, /The project test is: npm test/);
 	assert.match(plan, /\{"questions":\["\.\.\."\]\}/);
 	assert.match(plan, /Request: atualize a documentação/);

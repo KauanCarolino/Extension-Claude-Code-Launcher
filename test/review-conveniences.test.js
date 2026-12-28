@@ -64,3 +64,31 @@ test('voltar a conversa desfaz só o que veio depois dela, e deixa o que foi ace
 	assert.deepEqual(['mix.txt', 'old.txt', 'tool.txt', 'ok.txt', 'hand.txt', 'other.txt'].map(read), ['v1', 'v1', 'v0', 'v1', 'meu', 'v2']);
 	assert.deepEqual(['m1', 'm2', 'old', 'tool'].map((id) => f.controller.status.get(id)), [undefined, 'rejected', undefined, 'rejected']);
 });
+
+test('o resumo mantém "Criou" quando o pedido criou o arquivo e depois o editou, mas não se ele foi apagado', () => {
+	const step = (action, fields = {}) => ({ file: 'a.ts', dir: '', action, created: action === 'Criou', deleted: action === 'Apagou', added: 0, removed: 0, status: null, requestId: 'r', request: 'Pedido', reason: null, ...fields });
+	const line = (...actions) => changesSummary(actions.map((action) => step(action))).split('\n').find((text) => text.startsWith('- ')).split(' — ')[1];
+	assert.equal(line('Criou', 'Editou', 'Reescreveu'), 'Criou (3 edições) · pendente');
+	assert.equal(line('Editou', 'Reescreveu'), 'Reescreveu (2 edições) · pendente');
+	assert.equal(line('Criou', 'Editou', 'Apagou'), 'Apagou (3 edições) · pendente');
+	assert.equal(line('Criou', 'Apagou', 'Criou', 'Editou'), 'Criou (4 edições) · pendente');
+});
+
+test('copiar o resumo de um arquivo criado e depois editado diz que ele foi criado', async (t) => {
+	const f = fixture(t), snap = (text) => ({ exists: text !== undefined, text: text ?? null, large: false }); let copied;
+	f.controller.entries = [{ ...entry(f.root, 'edit', 'new.txt'), tool: 'Edit', before: snap('v1'), after: snap('v2') }, { ...entry(f.root, 'create', 'new.txt'), tool: 'Write', before: snap(), after: snap('v1') }];
+	f.vscode.env = { clipboard: { writeText: async (text) => { copied = text; } } };
+	await f.controller.copySummary(); assert.match(copied, /`new\.txt` — Criou \(2 edições\)/);
+	f.controller.entries.unshift({ ...entry(f.root, 'delete', 'new.txt'), tool: 'Command', before: snap('v2'), after: snap() });
+	await f.controller.copySummary(); assert.match(copied, /`new\.txt` — Mudou por comando \(3 edições\)/);
+});
+
+test('desfazer um pedido sem nenhum arquivo só dele avisa, sem pedir confirmação', async (t) => {
+	const f = fixture(t), snap = (text) => ({ exists: true, text, large: false });
+	const items = [{ ...entry(f.root, 'old', 'mixed.txt'), before: snap('v0'), after: snap('v1') }, { ...entry(f.root, 'new', 'mixed.txt', '2026-11-19T12:01:00.000Z'), before: snap('v1'), after: snap('v2') }];
+	fs.writeFileSync(items[0].file, 'v2'); writeLog(f, items); await f.store(); f.controller.entries = await f.controller.loadEntries();
+	f.controller.meta.requestCache.set('old', { id: 'r0', text: 'Pedido antigo' }); f.controller.meta.requestCache.set('new', { id: 'r1', text: 'Pedido um' });
+	await f.controller.handleMessage({ command: 'rejectRequest', request: 'r1' }, { postMessage: async () => undefined }, false);
+	assert.deepEqual(f.warnings, []); assert.match(f.messages.at(-1), /mudanças de outros pedidos/);
+	assert.equal(fs.readFileSync(items[0].file, 'utf8'), 'v2');
+});

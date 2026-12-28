@@ -8,7 +8,7 @@ import * as os from 'os';
 import { REQUEST_HEADING } from './chat-agents';
 import { t } from './i18n';
 import { codexHome } from './orchestra';
-import type { SessionListing } from './sessions';
+import { realFolder, type SessionListing } from './sessions';
 
 /** A primeira linha (`session_meta`) traz as instruções do sistema e passa de 20 KiB. */
 const META_BYTES = 128 * 1024;
@@ -81,7 +81,7 @@ export async function listCodexSessionsAsync(codexHome: string, folders: readonl
 
 /** Caminhos do Windows chegam com a unidade em maiúscula ou minúscula: compara sem diferenciar. */
 function folderKey(folder: string): string {
-	const resolved = path.resolve(folder);
+	const resolved = realFolder(path.resolve(folder));
 	return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
 }
 
