@@ -2,6 +2,14 @@
 
 O projeto segue [Versionamento Semântico](https://semver.org/lang/pt-BR/) a partir da 1.0.0. [English version](https://github.com/KauanCarolino/Extension-Claude-Code-Launcher/blob/main/CHANGELOG.md).
 
+## 1.8.4 — 2026-12-28
+
+### Adicionado
+
+- No Chat do Launcher, arraste uma aba para mudar a ordem das conversas.
+- No Launcher Chat, a etiqueta do arquivo aberto mostra as linhas selecionadas, e o agente recebe os números delas.
+- Colar na caixa do chat um trecho recém-selecionado no editor insere um link para as linhas dele, que abre o arquivo ali.
+
 ## 1.8.3 — 2026-12-24
 
 - Quando a cota acaba e só restam comandos em segundo plano, como um servidor, o Chat do Launcher pergunta antes de encerrá-los. Sem resposta, o mesmo agente continua o pedido quando a cota dele voltar, sem encerrar nada. Depois do horário de renovação informado, ele espera mais um minuto para retomar.

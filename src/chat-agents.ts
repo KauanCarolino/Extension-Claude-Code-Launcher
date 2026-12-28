@@ -80,7 +80,7 @@ export interface ChatAgent {
 	readonly sessionId: string | undefined;
 	start(): Promise<ChatStart>;
 	/** `context`: o que o outro agente fez na conversa enquanto este estava fora. */
-	send(message: { text: string; files: readonly string[]; openFile?: string; context?: string; uuid?: string }, choice: ChatChoice): Promise<void>;
+	send(message: { text: string; files: readonly string[]; openFile?: string; openLines?: string; context?: string; uuid?: string }, choice: ChatChoice): Promise<void>;
 	answer(id: string, decision: Decision, answers?: ChatAnswers): void;
 	/** Clique num botão da barra. Devolve a mensagem a enviar quando não é o próprio agente que começa o turno. */
 	press(plugin: string, handle: number, choice: ChatChoice): Promise<string | undefined>;
@@ -442,7 +442,7 @@ export class ClaudeAgent extends JsonLinesAgent implements ChatAgent {
 		if (choice.mode !== this.applied.mode) { await this.setMode(choice.mode); }
 	}
 
-	async send({ text, files, openFile, context, uuid }: Parameters<ChatAgent['send']>[0], choice: ChatChoice): Promise<void> {
+	async send({ text, files, openFile, openLines, context, uuid }: Parameters<ChatAgent['send']>[0], choice: ChatChoice): Promise<void> {
 		await this.apply(choice);
 		this.ponytailState.note(text);
 		// Um slash command isolado não recebe o repasse de contexto; a skill via ferramenta recebe. Sem repasse, vai o próprio comando.
@@ -464,7 +464,7 @@ export class ClaudeAgent extends JsonLinesAgent implements ChatAgent {
 		if (ponytail) { content.push({ type: 'text', text: `<ide_ponytail>${ponytail}</ide_ponytail>` }); }
 		// Um comando precisa ser o texto inteiro da mensagem, senão o Claude Code não o reconhece.
 		if (openFile && !text.startsWith('/')) {
-			content.push({ type: 'text', text: `<ide_opened_file>The user opened the file ${openFile} in the IDE. This may or may not be related to the current task.</ide_opened_file>` });
+			content.push({ type: 'text', text: `<ide_opened_file>The user opened the file ${openFile} in the IDE${openLines ? ` and selected lines ${openLines}` : ''}. This may or may not be related to the current task.</ide_opened_file>` });
 		}
 		content.push({ type: 'text', text: [text, mentions.join(' ')].filter(Boolean).join('\n\n') });
 		this.spoke = ''; this.stopping = false; this.turning = true;
@@ -726,14 +726,14 @@ export class CodexAgent extends JsonLinesAgent implements ChatAgent {
 		this.ponytailState.initialLevel(ponytail.state.level ?? '');
 	}
 
-	async send({ text, files, openFile, context }: Parameters<ChatAgent['send']>[0], choice: ChatChoice): Promise<void> {
+	async send({ text, files, openFile, openLines, context }: Parameters<ChatAgent['send']>[0], choice: ChatChoice): Promise<void> {
 		this.usageLimit = false;
 		if (text === COMPACT_COMMAND) { this.failure = ''; await this.call('thread/compact/start', { threadId: this.thread }); return; }
 		this.ponytailState.note(text);
 		this.tasks.asked = text;
 		const images = files.filter(imageType), others = files.filter((file) => !imageType(file));
 		const ponytail = this.ponytail && !PONYTAIL_COMMAND.test(text) && this.ponytailState.context();
-		const setup = [ponytail && `## Shared Ponytail:\n${ponytail}`, openFile && `## Active file: ${this.relative(openFile)}`, context && `## Earlier in this conversation:\n${context}`].filter(Boolean).join('\n\n');
+		const setup = [ponytail && `## Shared Ponytail:\n${ponytail}`, openFile && `## Active file: ${this.relative(openFile)}${openLines ? ` (selected lines ${openLines})` : ''}`, context && `## Earlier in this conversation:\n${context}`].filter(Boolean).join('\n\n');
 		const preamble = setup ? `# Context from my IDE setup:\n\n${setup}\n\n${REQUEST_HEADING}` : '';
 		this.failure = '';
 		const started = await this.call('turn/start', {

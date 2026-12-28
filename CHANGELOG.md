@@ -2,6 +2,14 @@
 
 The project follows [Semantic Versioning](https://semver.org/) from 1.0.0 on. [Versão em português](https://github.com/KauanCarolino/Extension-Claude-Code-Launcher/blob/main/CHANGELOG.pt-BR.md).
 
+## 1.8.4 — 2026-12-28
+
+### Added
+
+- In Launcher Chat, drag a tab to change the order of the conversations.
+- In Launcher Chat, the open file's label shows the selected lines, and the agent receives their numbers.
+- Pasting code just selected in the editor into the chat box inserts a link to its lines, which opens the file there.
+
 ## 1.8.3 — 2026-12-24
 
 - When a usage limit is reached and only background commands remain, such as a server, Launcher Chat asks before stopping them. Without an answer, the same agent continues the request when its own quota returns, without stopping anything. After a reported reset, it waits one more minute before resuming.

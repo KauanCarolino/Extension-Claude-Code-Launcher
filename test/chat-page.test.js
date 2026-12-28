@@ -102,6 +102,21 @@ test('links com parênteses e colchetes no caminho abrem o caminho inteiro', () 
 	assert.equal(ui.find('a').href, 'https://x.org/A_(b)');
 });
 
+test('o link do trecho colado substitui o texto e abre a linha, na caixa e na mensagem enviada', () => {
+	const ui = page();
+	ui.items(); ui.state();
+	ui.input.value = 'veja `src/a.js#L2-L3`';
+	ui.input.dispatch('input');
+	ui.button('Abrir src/a.js#L2-L3').dispatch('click');
+	assert.equal(ui.messages.at(-1).key, 'src/a.js#L2-L3');
+	ui.input.value = '';
+	ui.input.dispatch('input');
+	assert.equal(ui.button('Abrir src/a.js#L2-L3'), undefined);
+	ui.items([{ kind: 'user', text: 'veja `src/b.js#L7` aqui', files: [] }]);
+	ui.button('Abrir src/b.js#L7').dispatch('click');
+	assert.equal(ui.messages.at(-1).key, 'src/b.js#L7');
+});
+
 test('um estado igual não troca os botões da barra, e o diferente mantém o foco no chip', () => {
 	const ui = page();
 	ui.items();

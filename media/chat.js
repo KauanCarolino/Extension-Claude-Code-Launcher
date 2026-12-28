@@ -15,6 +15,8 @@
 	};
 	/** Os mesmos limites de `validateMessage` (src/history.ts). */
 	const MAX_TEXT = 400_000, MAX_PASTE = 20 * 1024 * 1024;
+	// O link de um trecho colado, como a extensão o escreve: `src/a.ts#L1-L9` entre crases.
+	const CODE_LINK = /`([^`\n]+#L\d+(?:-L\d+)?)`/;
 	let state = null;
 	let items = [];
 	/** Aba à vista: a dona de `items`, para onde vai tudo o que a pessoa faz. */
@@ -42,7 +44,7 @@
 	const input = el('textarea');
 	input.rows = 1;
 	const composer = el('div', 'composer');
-	const chips = el('div', 'chips');
+	const chips = el('div', 'chips'), linked = el('div', 'chips');
 	const folder = tool('folder-opened', t('Pasta da nova conversa'), () => send('folder'));
 	folder.classList.add('chip');
 	folder.dataset.key = 'folder';
@@ -75,7 +77,7 @@
 	for (const opener of [attach, commands, model, mode, crew, meter]) { opener.setAttribute('aria-haspopup', 'dialog'); }
 	const bar = el('div', 'bar');
 	bar.append(attach, commands, model, crew, meter, el('span', 'spacer'), mode, halt, submit);
-	composer.append(chips, warning, input, bar);
+	composer.append(chips, linked, warning, input, bar);
 	const top = el('div', 'top'), tabs = el('nav', 'tabs');
 	tabs.setAttribute('aria-label', t('Conversas abertas'));
 	const past = tool('history', t('Histórico de conversas'), () => send('history'));
@@ -498,7 +500,11 @@
 		// O Excel e o Word copiam o texto junto com uma imagem dele: vale o texto.
 		if (text && data.types.includes('text/html')) { files = []; }
 		if (!files.length && input.value.length + text.length > MAX_TEXT) { files = [new window.File([text], t('texto-colado.txt'))]; }
-		if (!files.length) { return; }
+		if (!files.length) {
+			// O texto cola como sempre; se for um trecho do editor, a extensão responde com o link que o substitui.
+			if (text) { send('pasteCode', { text }); }
+			return;
+		}
 		event.preventDefault();
 		// A pessoa pode trocar de aba enquanto o arquivo é lido.
 		const target = tab;
@@ -516,6 +522,9 @@
 		submit.title = title;
 		submit.setAttribute('aria-label', title);
 		submit.disabled = sending.has(tab) || !state || state.missing || !state.hasFolder || empty;
+		// Na caixa o link é só texto: a etiqueta é o que abre a linha antes de enviar.
+		const links = [...new Set(Array.from(input.value.matchAll(new RegExp(CODE_LINK, 'g')), (match) => match[1]))];
+		update(linked, links, () => links.map((link) => { const node = el('span', 'chip'); node.append(icon('file'), fileLink(link.split('/').pop(), link)); return node; }));
 	}
 
 	function renderBar() {
@@ -528,8 +537,9 @@
 		update(folder, state.folder, () => [icon('folder-opened'), el('span', 'chip-name', state.folder)]);
 		folder.title = t('Nova conversa em outra pasta (atual: {0})', state.folder || '');
 		folder.setAttribute('aria-label', folder.title);
-		update(chips, [state.chooseFolder, state.files, state.openFile], () => [...(state.chooseFolder ? [folder] : []), ...state.files.map((file, index) => chip('detach:' + file, file, t('Remover {0}', file), () => send('detach', { key: String(index) }))),
-			...(state.openFile ? [chip('closeFile', state.openFile, t('Não citar o arquivo aberto'), () => send('closeFile'), t('Arquivo aberto no editor: o agente recebe o caminho dele'))] : [])]);
+		const openFile = state.openFile && state.openFile + (state.openLines ? `:${state.openLines}` : '');
+		update(chips, [state.chooseFolder, state.files, openFile], () => [...(state.chooseFolder ? [folder] : []), ...state.files.map((file, index) => chip('detach:' + file, file, t('Remover {0}', file), () => send('detach', { key: String(index) }))),
+			...(openFile ? [chip('closeFile', openFile, t('Não citar o arquivo aberto'), () => send('closeFile'), t('Arquivo aberto no editor: o agente recebe o caminho dele'))] : [])]);
 		input.placeholder = t('Pergunte ao {0}', providerName());
 		input.setAttribute('aria-label', input.placeholder);
 		document.body.dataset.provider = state.provider;
@@ -787,7 +797,9 @@
 	}
 	function renderItem(item) {
 		if (item.kind === 'user') {
-			const node = el('div', 'user', item.text);
+			const node = el('div', 'user');
+			// As partes ímpares são os links de trechos colados.
+			node.append(...item.text.split(CODE_LINK).map((part, index) => (index % 2 ? fileLink(part, part) : part)));
 			if (item.text) {
 				const edit = tool('edit', t('Editar e reenviar o texto'), () => {
 					if (editText(item.text) && item.files.length) { warn(t('Anexe novamente antes de enviar: {0}', item.files.join(', '))); }
@@ -1020,6 +1032,11 @@
 			input.setRangeText(text, input.selectionStart, input.selectionEnd, 'end');
 			input.dispatchEvent(new Event('input'));
 			input.focus();
+		} else if (data.type === 'pasteLink' && data.tab === tab) {
+			const pasted = data.text.replace(/\r\n?/g, '\n'), at = input.value.lastIndexOf(pasted);
+			if (at < 0) { return; }
+			input.setRangeText(data.link + (pasted.endsWith('\n') ? '\n' : ''), at, at + pasted.length, 'end');
+			input.dispatchEvent(new Event('input'));
 		} else if (data.type === 'edit') {
 			if (data.tab !== tab) {
 				// A volta a uma mensagem terminou com a pessoa em outra aba: o texto espera como rascunho da aba dele.

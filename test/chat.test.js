@@ -250,7 +250,7 @@ function controller({ saved = {}, folder = '/p', bin = '/bin/x', failStart = fal
     Uri: { from: (parts) => parts, joinPath: (...parts) => parts.join('/'), file: (fsPath) => ({ scheme: 'file', fsPath }) },
     RelativePattern: class { constructor(uri) { this.uri = uri; } },
     languages: { getDiagnostics: () => state.diagnostics ?? [] }, DiagnosticSeverity: { Warning: 1 },
-    window: { showTextDocument: async (document) => { state.shown = document; }, get activeTextEditor() { return state.editor; }, showInputBox: async () => state.title, registerWebviewViewProvider: disposable, visibleTextEditors: [], onDidChangeActiveTextEditor: disposable, showOpenDialog: async () => [{ scheme: 'file', fsPath: state.file ?? '/p/a.txt' }], showSaveDialog: async () => state.file && { scheme: 'file', fsPath: state.file }, showInformationMessage: async () => undefined, showWarningMessage: async (text, options, ...actions) => { state.warnings.push(text); state.detail = options?.detail; state.actions = actions; return state.confirm; }, showQuickPick: async (options) => state.pick(await options) },
+    window: { showTextDocument: async (document) => { state.shown = document; }, get activeTextEditor() { return state.editor; }, showInputBox: async () => state.title, registerWebviewViewProvider: disposable, visibleTextEditors: [], onDidChangeActiveTextEditor: disposable, onDidChangeTextEditorSelection: (fn) => { state.select = fn; return disposable(); }, showOpenDialog: async () => [{ scheme: 'file', fsPath: state.file ?? '/p/a.txt' }], showSaveDialog: async () => state.file && { scheme: 'file', fsPath: state.file }, showInformationMessage: async () => undefined, showWarningMessage: async (text, options, ...actions) => { state.warnings.push(text); state.detail = options?.detail; state.actions = actions; return state.confirm; }, showQuickPick: async (options) => state.pick(await options) },
     workspace: { getConfiguration: () => ({ get: () => state.autoTransfer ?? true }), registerTextDocumentContentProvider: (_scheme, provider) => { state.logs = provider; return disposable(); }, openTextDocument: async (uri) => ({ uri, text: await state.logs.provideTextDocumentContent(uri) }), findFiles: async () => [{ fsPath: '/p/a.js' }], getWorkspaceFolder: (uri) => state.folders.find((folder) => uri.fsPath.startsWith(folder.uri.fsPath + '/')), get workspaceFolders() { return state.folders; }, onDidChangeWorkspaceFolders: (fn) => { state.changed = fn; return disposable(); } },
     extensions: { getExtension: () => undefined, onDidChange: disposable }, commands: { getCommands: async () => editorCommands, executeCommand: async (...args) => { contexts.push(args); } },
   };
@@ -920,6 +920,24 @@ test('contexto com @ oferece a seleção e os erros da pasta da aba, sem enviar 
   f.state.title = 'Minha conversa';
   await f.receive({ command: 'rename' });
   assert.equal(f.state.tabs.tabs[0].name, f.state.title);
+});
+
+test('a seleção aparece na etiqueta e o trecho colado vira link para as linhas', async () => {
+  const f = controller();
+  await f.receive({ command: 'ready' });
+  const uri = { scheme: 'file', fsPath: '/p/src/a.js' }, selection = { start: { line: 1 }, end: { line: 3, character: 0 }, isEmpty: false };
+  const textEditor = { selection, document: { uri, getText: () => 'um\r\ndois\r\n', lineAt: () => ({ text: 'um' }) } };
+  f.chat.openFile = uri.fsPath;
+  f.state.select({ textEditor });
+  assert.equal(f.last().openLines, '2-3');
+  await f.receive({ command: 'pasteCode', text: 'um\ndois\n' });
+  assert.equal(f.posted.at(-1).link, '`src/a.js#L2-L3`');
+  const count = f.posted.length;
+  await f.receive({ command: 'pasteCode', text: 'outro texto' });
+  assert.equal(f.posted.length, count);
+  await f.receive({ command: 'closeFile' });
+  f.state.select({ textEditor });
+  assert.equal(f.last().openLines, undefined);
 });
 
 /** Um agente que faz `requests` ao receber a mensagem e só termina o turno quando todos tiverem resposta. */

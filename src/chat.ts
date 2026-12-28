@@ -52,7 +52,7 @@ type Content =
 	| { kind: 'error'; text: string };
 /** `by`: o agente que estava na aba. `imported`: veio do arquivo de outra pessoa, e nem o próprio agente o conhece. */
 export type ChatItem = Content & { by: ProviderId; imported?: true };
-interface Message { text: string; files: string[]; openFile?: string }
+interface Message { text: string; files: string[]; openFile?: string; openLines?: string }
 /** Folga depois da hora dada pela mensagem de limite: o relógio do provedor e o daqui não batem no segundo. */
 const QUOTA_GRACE_MS = 60_000;
 interface QueuedMessage extends Message { id: string; paused: boolean; missing?: string[]; interrupted?: boolean }
@@ -537,6 +537,7 @@ class Conversation {
 		const rel = path.relative(this.folder, file);
 		return path.isAbsolute(rel) || rel === '..' || rel.startsWith('..' + path.sep) ? undefined : file;
 	}
+	get openLines(): string | undefined { return this.openFile && this.host.openLines; }
 	folderChanged(): void {
 		this.folder ??= this.host.folder();
 		if (this.available) { return; }
@@ -606,7 +607,7 @@ class Conversation {
 
 	private async send(text: string): Promise<void> {
 		if (!text.trim() && !this.files.length) { return; }
-		const message = { text, files: this.files, openFile: this.openFile };
+		const message = { text, files: this.files, openFile: this.openFile, openLines: this.openLines };
 		this.files = [];
 		if (this.busy) {
 			this.queue.push({ ...message, id: String(++this.lastQueued), paused: false });
@@ -632,7 +633,7 @@ class Conversation {
 		this.stopped = false;
 		// Um limite sem hora marcada não vale para sempre: cada mensagem nova da pessoa dá outra chance ao agente.
 		if (!resumeMode && message.text !== COMPACT_COMMAND) { for (const id of ['claude', 'codex'] as const) { if (this.blocked[id] === Infinity) { delete this.blocked[id]; } } }
-		const { text, files, openFile } = message;
+		const { text, files, openFile, openLines } = message;
 		this.current = message;
 		this.busy = true; this.preparing = true;
 		this.host.postState();
@@ -663,7 +664,7 @@ class Conversation {
 				context = [context, 'The previous turn stopped at a usage limit. Continue the original request below. Check current files and completed work first. Do not repeat completed actions or assume any pending approval was granted.'].filter(Boolean).join('\n\n');
 			}
 			const prompt = resumeMode && PONYTAIL_ACTION.test(text) ? text.replace(/^[$\/]/, this.provider === 'claude' ? '/' : '$') : text;
-			await agent.send({ text: prompt, files, uuid, openFile: alone ? undefined : openFile, context }, this.choice);
+			await agent.send({ text: prompt, files, uuid, openFile: alone ? undefined : openFile, openLines, context }, this.choice);
 			if (this.agent !== agent) { return; }
 			if (!alone) { this.seen[this.provider] = end; }
 		} catch (error) {
@@ -872,6 +873,10 @@ export class ChatController implements vscode.WebviewViewProvider, vscode.Dispos
 	private tabs: Conversation[];
 	private active: Conversation;
 	openFile: string | undefined;
+	/** As linhas selecionadas no arquivo aberto, como `12-18`. */
+	openLines: string | undefined;
+	/** A última seleção que vale um link, para reconhecer o trecho quando ele for colado. */
+	private copied: { file: string; lines: string; text: string } | undefined;
 	private readonly subscriptions: vscode.Disposable[] = [];
 	private signedOut: ProviderId[] = [];
 	private savedTabs = '';
@@ -908,6 +913,7 @@ export class ChatController implements vscode.WebviewViewProvider, vscode.Dispos
 		}));
 		this.subscriptions.push(logins.onDidChange(() => this.loginChanged()));
 		this.subscriptions.push(vscode.window.onDidChangeActiveTextEditor((editor) => this.trackEditor(editor)),
+			vscode.window.onDidChangeTextEditorSelection(({ textEditor }) => this.trackSelection(textEditor)),
 			vscode.workspace.onDidChangeWorkspaceFolders(() => { this.tabs.forEach((tab) => tab.folderChanged()); this.postState(); }),
 			vscode.extensions.onDidChange(() => this.tabs.filter((tab) => tab.missing).forEach((tab) => void tab.ensureAgent())));
 	}
@@ -959,7 +965,38 @@ export class ChatController implements vscode.WebviewViewProvider, vscode.Dispos
 	private trackEditor(editor: vscode.TextEditor | undefined): void {
 		if (!editor && vscode.window.visibleTextEditors.length) { return; }
 		this.openFile = editor?.document.uri.scheme === 'file' ? editor.document.uri.fsPath : undefined;
+		this.openLines = editor && this.selectedLines(editor);
 		this.postState();
+	}
+
+	private trackSelection(editor: vscode.TextEditor): void {
+		const lines = this.selectedLines(editor);
+		// Só o arquivo citado muda a etiqueta: depois do `×`, selecionar não o traz de volta.
+		if (editor.document.uri.fsPath !== this.openFile || lines === this.openLines) { return; }
+		this.openLines = lines;
+		this.postState();
+	}
+
+	private selectedLines({ document, selection }: vscode.TextEditor): string | undefined {
+		if (document.uri.scheme !== 'file' || !selection || selection.isEmpty) { return undefined; }
+		const { start, end } = selection;
+		// Uma seleção que termina no começo de uma linha não a inclui.
+		const last = end.character === 0 && end.line > start.line ? end.line : end.line + 1;
+		const lines = last > start.line + 1 ? `${start.line + 1}-${last}` : String(start.line + 1);
+		const text = document.getText(selection).replace(/\r\n/g, '\n');
+		// Uma palavra solta colada continua sendo uma palavra: só viram link a linha inteira ou um trecho de várias.
+		// shortcut: copiar a linha sem selecioná-la não passa por aqui; o VS Code não avisa o que foi copiado.
+		if (text.includes('\n') || text.trim() === document.lineAt(start.line).text.trim()) { this.copied = { file: document.uri.fsPath, lines, text }; }
+		return lines;
+	}
+
+	/** O `caminho#L1-L9` do trecho colado, se ele é a última seleção feita num arquivo da pasta. */
+	copiedLink(text: string, folder?: string): string | undefined {
+		const copied = this.copied;
+		if (!folder || !copied || !copied.text.trim() || copied.text !== text.replace(/\r\n/g, '\n')) { return undefined; }
+		const relative = path.relative(folder, copied.file);
+		if (path.isAbsolute(relative) || relative === '..' || relative.startsWith('..' + path.sep)) { return undefined; }
+		return `\`${relative.split(path.sep).join('/')}#L${copied.lines.replace('-', '-L')}\``;
 	}
 
 	// ---- Página ----------------------------------------------------------------------
@@ -991,7 +1028,7 @@ export class ChatController implements vscode.WebviewViewProvider, vscode.Dispos
 		this.saveTabs();
 		if (!this.view) { return; }
 		this.post({ type: 'state', ...this.active.state(), tab: this.active.id, tabs: this.tabs.map((tab) => tab.summary()),
-			openFile: this.active.openFile && path.basename(this.active.openFile), hasFolder: this.active.available,
+			openFile: this.active.openFile && path.basename(this.active.openFile), openLines: this.active.openLines, hasFolder: this.active.available,
 			folder: this.active.folder && path.basename(this.active.folder), chooseFolder: this.folders().length > 1 || !this.active.available && !!this.folder(), signedOut: this.signedOut });
 		const waiting = this.tabs.reduce((sum, tab) => sum + tab.waiting, 0);
 		this.view.badge = waiting ? { value: waiting, tooltip: t('O chat espera a sua resposta') } : undefined;
@@ -1072,7 +1109,12 @@ export class ChatController implements vscode.WebviewViewProvider, vscode.Dispos
 				await vscode.commands.executeCommand('claude-code-launcher.showSettings');
 				return;
 			case 'openLink': await this.openLink(key ?? '', tab.folder); return;
-			case 'closeFile': this.openFile = undefined; this.postState(); return;
+			case 'closeFile': this.openFile = this.openLines = undefined; this.postState(); return;
+			case 'pasteCode': {
+				const pasted = message.text ?? '', link = this.copiedLink(pasted, tab.folder);
+				if (link) { this.post({ type: 'pasteLink', text: pasted, link, tab: tab.id }); }
+				return;
+			}
 			case 'provider':
 				if ((key !== 'claude' && key !== 'codex') || key === tab.provider || tab.busy) { return; }
 				// Leia a sessão original antes de passar o contexto ao outro agente.
