@@ -1,8 +1,8 @@
-import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { readText, type TextRead } from './catalog';
 import { m, t } from './i18n';
+import { realFolder } from './sessions';
 
 /**
  * Servidores MCP configurados para o Claude Code, por escopo:
@@ -188,7 +188,7 @@ export async function loadMcp(loc: McpLocations): Promise<McpListing> {
 
 	const projects = isObject(global?.projects) ? global.projects : {};
 	// O Claude Code usa o caminho real; o aberto só vale se o real não tiver entrada.
-	const real = loc.project ? await fs.realpath(loc.project).catch(() => loc.project as string) : undefined;
+	const real = loc.project ? realFolder(loc.project) : undefined;
 	const key = loc.project ? projectKey(projects, real as string, platform) ?? projectKey(projects, loc.project, platform) : undefined;
 	const projectConfig = key && isObject(projects[key]) ? projects[key] : undefined;
 	// Desligados pelo `/mcp` neste projeto: vale para servidores de qualquer escopo.
