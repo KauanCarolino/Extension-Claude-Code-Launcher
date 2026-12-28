@@ -508,7 +508,7 @@ const HOME_COMMANDS = new Set(['ready', 'login', 'install', 'newTab', 'newChat',
 /** Pedido digitado na aba do orquestrador: aceita quebra de linha e tab, nenhum outro controle. */
 const MAX_TEXT = 8000;
 const CHAT_COMMANDS = new Set(['ready', 'send', 'stop', 'new', 'provider', 'model', 'effort', 'mode', 'attach', 'paste', 'detach', 'closeFile', 'openLink', 'press', 'answer', 'install', 'login',
-	'selectTab', 'closeTab', 'history', 'settings', 'folder', 'rename', 'mention', 'export', 'import', 'rewind', 'queueEdit', 'queueTake', 'queueToggle', 'queueCancel', 'queueUp', 'task', 'stopTask', 'taskLog', 'context', 'compact']);
+	'moveTab', 'selectTab', 'closeTab', 'history', 'settings', 'folder', 'rename', 'mention', 'export', 'import', 'rewind', 'queueEdit', 'queueTake', 'queueToggle', 'queueCancel', 'queueUp', 'task', 'stopTask', 'taskLog', 'context', 'compact']);
 /** Na view Chat a pessoa cola logs e arquivos inteiros. */
 const MAX_CHAT_TEXT = 400_000;
 /** Arquivo ou imagem que a pessoa cola na view Chat. */

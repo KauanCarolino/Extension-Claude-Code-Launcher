@@ -86,6 +86,9 @@ body {
 	color: var(--muted);
 }
 
+.tab[data-drop='before'] { box-shadow: inset 2px 0 var(--vscode-focusBorder); }
+.tab[data-drop='after'] { box-shadow: inset -2px 0 var(--vscode-focusBorder); }
+
 .tab:hover {
 	background: var(--hover);
 }

@@ -541,6 +541,18 @@ test('trocar o modelo após uma resposta mantém a aba, a conversa e a sessão',
   assert.deepEqual(f.items().filter((item) => item.kind === 'assistant').map((item) => [item.by, item.model, item.effort]), [['claude', 'Big', 'low'], ['claude', 'Small', undefined]]);
 });
 
+test('mover abas nos dois sentidos mantém a conversa ativa', async () => {
+  const f = controller();
+  await f.receive({ command: 'ready' });
+  await f.receive({ command: 'new' });
+  await f.receive({ command: 'new' });
+  for (const [id, order] of [['3', ['2', '3', '1']], ['2', ['1', '2', '3']]]) {
+    await f.receive({ command: 'moveTab', key: '1', id });
+    assert.deepEqual(f.last().tabs.map((item) => item.id), order);
+    assert.equal(f.last().tab, '3');
+  }
+});
+
 test('cada aba tem a sua conversa: só a que está à vista escreve na página, e o clique vale para a aba em que foi dado', async () => {
   const f = controller();
   await f.receive({ command: 'ready' });

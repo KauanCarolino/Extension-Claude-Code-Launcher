@@ -898,6 +898,16 @@ export class ChatController implements vscode.WebviewViewProvider, vscode.Dispos
 				await this.open(this.create(tab.provider, undefined, undefined, picked.description));
 				return;
 			}
+			case 'moveTab': {
+				const from = this.tabs.findIndex((item) => item.id === key);
+				const to = this.tabs.findIndex((item) => item.id === message.id);
+				if (from < 0 || to < 0 || from === to) { return; }
+				const [moving] = this.tabs.splice(from, 1);
+				this.tabs.splice(to, 0, moving);
+				this.postState();
+				this.postTasks();
+				return;
+			}
 			case 'selectTab': { const next = this.tabs.find((item) => item.id === key); if (next) { this.select(next); if (next.replay) { await next.ensureAgent(); } } return; }
 			case 'closeTab': { const closing = this.tabs.find((item) => item.id === key); if (closing) { await this.closeTab(closing); } return; }
 			case 'history': await this.pickHistory(tab.folder); return;

@@ -156,6 +156,7 @@
 	// ---- Abas e fila -----------------------------------------------------------------
 
 	let shownTab = '';
+	let draggedTab = '';
 	function renderTabs() {
 		update(tabs, [tab, state.tabs], () => state.tabs.map((item) => {
 			const agent = item.provider === 'codex' ? 'Codex' : 'Claude Code', name = item.title || agent;
@@ -164,6 +165,31 @@
 			node.dataset.provider = item.provider;
 			open.type = 'button';
 			open.dataset.key = 'tab:' + item.id;
+			open.draggable = true;
+			open.addEventListener('dragstart', (event) => {
+				draggedTab = item.id;
+				event.dataTransfer.effectAllowed = 'move';
+				event.dataTransfer.setData('application/x-launcher-tab', item.id);
+			});
+			open.addEventListener('dragend', () => { draggedTab = ''; });
+			node.addEventListener('dragover', (event) => {
+				if (!draggedTab || !event.dataTransfer.types.includes('application/x-launcher-tab')) { return; }
+				event.preventDefault();
+				event.dataTransfer.dropEffect = 'move';
+				const from = state.tabs.findIndex((entry) => entry.id === draggedTab);
+				const to = state.tabs.findIndex((entry) => entry.id === item.id);
+				node.dataset.drop = from === to ? '' : from < to ? 'after' : 'before';
+			});
+			node.addEventListener('dragleave', (event) => {
+				if (!node.contains(event.relatedTarget)) { delete node.dataset.drop; }
+			});
+			node.addEventListener('drop', (event) => {
+				delete node.dataset.drop;
+				if (!draggedTab || event.dataTransfer.getData('application/x-launcher-tab') !== draggedTab) { return; }
+				event.preventDefault();
+				if (draggedTab !== item.id) { send('moveTab', { key: draggedTab, id: item.id }); }
+				draggedTab = '';
+			});
 			close.dataset.key = 'close:' + item.id;
 			open.title = [name === agent ? '' : agent, name, item.folder, status, t('Clique duas vezes para renomear')].filter(Boolean).join(' · ');
 			open.setAttribute('aria-label', open.title);
