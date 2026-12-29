@@ -107,7 +107,7 @@ export async function markdownFile(file: string): Promise<{ actual: string; stat
 export async function setFileEnabled(file: string, enabled: boolean, what = t('O arquivo')): Promise<void> {
 	const from = enabled ? file + DISABLED_SUFFIX : file;
 	const to = enabled ? file : file + DISABLED_SUFFIX;
-	if (!(await isFile(from))) { throw new Error(enabled ? t('{0} já está ativo ou foi alterado fora do launcher.', what) : t('{0} já está desativado ou foi alterado fora do launcher.', what)); }
+	if (!(await isFile(from))) { throw new Error(enabled ? t('{0} já está ativo ou foi alterado fora do Agent Lobby.', what) : t('{0} já está desativado ou foi alterado fora do Agent Lobby.', what)); }
 	if (await isFile(to) || await isBrokenLink(to)) { throw new Error(t('Já existe {0} nesta pasta.', path.basename(to))); }
 	await fs.rename(from, to);
 }

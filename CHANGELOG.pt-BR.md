@@ -2,6 +2,29 @@
 
 O projeto segue [Versionamento Semântico](https://semver.org/lang/pt-BR/) a partir da 1.0.0. [English version](https://github.com/KauanCarolino/Extension-Claude-Code-Launcher/blob/main/CHANGELOG.md).
 
+## 1.9.0 — 2026-12-29
+
+### Adicionado
+
+- **Markdown completo no chat.** As respostas agora mostram tabelas, citações, listas aninhadas, listas de tarefas, níveis de título, itálico, riscado, divisórias e endereços da web.
+- **Limites das assinaturas.** A tela inicial e um novo botão **Limites** na barra de status mostram quanto das janelas de 5 horas e da semana do Claude e do Codex você já usou, e quando cada uma volta. A barra muda de cor a partir de 80%. Nenhum pedido é enviado a um modelo.
+
+### Mudado
+
+- **Novo nome: Agent Lobby.** Antes chamada Launcher for Claude Code & Codex. Só o nome exibido mudou: o ID da extensão, as suas configurações e os atalhos de comando continuam os mesmos, e as atualizações chegam como antes.
+- **Novo ícone.** Três agentes reunidos em volta do brilho da IA, como um lobby de IAs. O ícone da barra de atividades segue o mesmo desenho.
+- **Navegação do painel com nomes.** A fileira de abas só com ícones deu lugar ao botão **Conversas** e ao menu **Mais áreas**, onde Skills, Plugins, Regras, Agentes, MCP, Permissões, Hooks, Orquestrador e Configurações aparecem com nome e ícone. O botão mostra a área aberta.
+- **Cores do chat.** Todas as abas de conversa usam roxo. O Claude usa laranja e o Codex usa azul nos destaques das mensagens e da caixa de texto.
+- **Agente em cada conversa.** A lista mostra a etiqueta Claude ou Codex nas conversas abertas e nas anteriores.
+- **Cor de destaque.** O destaque do painel agora acompanha o tipo do tema (escuro, claro ou alto contraste). Personalizar `claudeCodeLauncher.pendingChangeForeground` continua mudando as marcas de mudança pendente, mas não mais o restante do painel.
+- **Descrição e README.** Passam a apresentar a extensão inteira, não só a revisão, com imagens novas do chat, da equipe Claude + Codex e dos servidores MCP.
+
+## 1.8.5 — 2026-12-29
+
+### Adicionado
+
+- As configurações agora mostram o cache do Codex junto ao do Claude no gráfico de disco e no total usado. A limpeza continua restrita ao Claude.
+
 ## 1.8.4 — 2026-12-28
 
 ### Adicionado

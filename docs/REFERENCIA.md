@@ -1,4 +1,4 @@
-# Referência do Launcher for Claude Code & Codex
+# Referência do Agent Lobby
 
 Descrição completa do comportamento, dos dados locais e da validação. Para uma visão rápida, veja o [README](../README.pt-BR.md). [English version](REFERENCE.md).
 
@@ -12,7 +12,7 @@ Descrição completa do comportamento, dos dados locais e da validação. Para u
 6. [Plugins](#plugins)
 7. [Regras, agentes e MCP](#regras-agentes-e-mcp)
 8. [Permissões e hooks](#permissões-e-hooks)
-9. [Configurações do launcher](#configurações-do-launcher)
+9. [Configurações do Agent Lobby](#configurações-do-agent-lobby)
 10. [Revisão de mudanças](#revisão-de-mudanças)
 11. [Captura por comando](#captura-por-comando)
 12. [Hooks e dados locais](#hooks-e-dados-locais)
@@ -25,7 +25,7 @@ Descrição completa do comportamento, dos dados locais e da validação. Para u
 
 - Visual Studio Code **1.94.0 ou superior**. No Cursor, a API do editor deve ser compatível; os alvos verificados constam na tabela abaixo.
 - A extensão oficial do Claude Code (`anthropic.claude-code`) ou do Codex (`openai.chatgpt`) para abrir o respectivo chat.
-- Workspace confiável e arquivos locais, necessários para a revisão e a captura. O launcher permanece desabilitado no Restricted Mode.
+- Workspace confiável e arquivos locais, necessários para a revisão e a captura. O Agent Lobby permanece desabilitado no Restricted Mode.
 - Node.js **22 ou superior** no `PATH` da máquina onde está o workspace (numa janela remota, a remota), tanto para o fluxo de desenvolvimento quanto para a execução do hook. O Node embutido no Extension Host é independente do Node do terminal. Quando o registro está configurado e o comando `node` não é localizado no `PATH` da janela, o painel **Mudanças** emite um aviso, que cessa assim que um evento de captura é observado.
 - Em workspaces virtuais, a revisão e o registro ficam indisponíveis, pois exigem pastas no disco local. A abertura do chat depende do suporte da extensão oficial a esse tipo de workspace, o que não foi verificado.
 
@@ -43,28 +43,28 @@ A abrangência dos testes, o que eles não comprovam e a verificação de hooks 
 
 1. Em **Extensions**, abrir o menu `…` e selecionar **Install from VSIX**.
 2. Selecionar o arquivo `launcher-for-claude-code-<versão>.vsix`.
-3. Abrir a pasta do projeto e executar um comando da categoria **Launcher for Claude Code & Codex**.
+3. Abrir a pasta do projeto e executar um comando da categoria **Agent Lobby**.
 4. Para registrar mudanças, ative o registro e inicie uma nova conversa. No Codex, aprove os hooks em `/hooks`.
 
 A atualização do pacote não publica a extensão nem envia o histórico a serviço externo. Os dados locais podem conter código e trechos de conversas; a política de armazenamento é descrita na seção [Hooks e dados locais](#hooks-e-dados-locais).
 
 ## Primeiros passos e idioma
 
-O guia **Primeiros passos com o Launcher for Claude Code & Codex** (comando **Abrir o passo a passo**, ou o menu `…` da view do launcher) percorre as cinco etapas: instalar o Claude Code ou o Codex, abrir a pasta do projeto, ativar o registro, começar uma conversa nova e revisar. Cada etapa é marcada como concluída quando a ação acontece. O editor abre o guia sozinho na primeira instalação, salvo se `workbench.welcomePage.walkthroughs.openOnInstall` estiver desligado.
+O guia **Primeiros passos com o Agent Lobby** (comando **Abrir o passo a passo**, ou o menu `…` da view do Agent Lobby) percorre as cinco etapas: instalar o Claude Code ou o Codex, abrir a pasta do projeto, ativar o registro, começar uma conversa nova e revisar. Cada etapa é marcada como concluída quando a ação acontece. O editor abre o guia sozinho na primeira instalação, salvo se `workbench.welcomePage.walkthroughs.openOnInstall` estiver desligado.
 
 Quando o registro está ativo mas nenhum evento do hook foi observado, o painel **Mudanças** troca o estado vazio por **Registro ativado: falta uma conversa nova**, com o botão **Nova conversa**: as conversas abertas antes da ativação não carregam o hook.
 
 A interface segue o idioma do editor: português quando ele está em português, inglês nos demais. A opção `claudeCodeLauncher.language` (`auto`, `en` ou `pt-br`) fixa um idioma; a troca vale por completo depois de recarregar a janela. Títulos de comandos, configurações e o guia vêm do manifesto e sempre seguem o idioma do editor.
 
-## Chat do Launcher
+## Chat do Agent Lobby
 
-A view **Chat do Launcher** fica na barra lateral secundária, ao lado do Claude Code e do Codex. Onde o editor não aceita extensões nessa barra (VS Code antigo e Cursor), ela ganha um ícone próprio na barra de atividades. Ela mantém conversas em abas, em que o Claude Code e o Codex podem se revezar, cada aba vinculada a uma pasta local do workspace. Por trás, executa o programa que vem na extensão oficial (ou o `claude`/`codex` do `PATH`), com o login já feito lá: `claude -p` em `stream-json` e `codex app-server`.
+A view **Chat do Agent Lobby** fica na barra lateral secundária, ao lado do Claude Code e do Codex. Onde o editor não aceita extensões nessa barra (VS Code antigo e Cursor), ela ganha um ícone próprio na barra de atividades. Ela mantém conversas em abas, em que o Claude Code e o Codex podem se revezar, cada aba vinculada a uma pasta local do workspace. Por trás, executa o programa que vem na extensão oficial (ou o `claude`/`codex` do `PATH`), com o login já feito lá: `claude -p` em `stream-json` e `codex app-server`.
 
 - **Login:** quando o `claude auth status` ou o `codex login status` responde que não há login, a view e a aba Conversas mostram **Fazer login**, que roda `claude auth login` ou `codex login` num terminal. O botão não bloqueia o envio; se a CLI falhar ou não responder, ele não aparece. Depois do login, o agente da aba é reaberto.
 - **Abas:** o botão de nova conversa abre outra aba, e arrastar uma aba muda a ordem. Cada aba tem o próprio agente, modelo, modo, rascunho e fila, e continua trabalhando quando outra está à vista: o ícone dela gira enquanto o agente trabalha e vira um sino quando ele espera uma resposta sua. Cada aba aberta mantém um processo do agente. Ao recarregar a janela, as abas com conversa voltam, com o agente, o modelo e o modo de cada uma; o processo e as mensagens anteriores só são carregados quando a aba é vista. Uma aba em que os dois agentes conversaram volta com o último que respondeu e mostra só a parte dele. Fechar uma aba que está trabalhando ou tem mensagens na fila pede confirmação.
 - **Histórico:** o botão do relógio lista as conversas do Claude Code e do Codex na pasta e abre a escolhida em outra aba, com as mensagens anteriores. No Claude, são lidos os últimos 4 MiB da conversa, inclusive trechos abandonados ao voltar no tempo.
 - **Recomeçar:** no Claude Code, `/clear` esvazia a aba e começa outra conversa; a anterior continua no histórico. A fila, o modelo e o modo ficam. Se a conversa de uma aba não estiver mais no computador (o Claude Code apaga as antigas, por padrão, após 30 dias), a aba avisa e segue como uma conversa nova.
-- **Configurações:** a engrenagem abre a aba Configurações do launcher.
+- **Configurações:** a engrenagem abre a aba Configurações do Agent Lobby.
 - **Pasta e título.** A primeira conversa começa na primeira pasta local. Em um workspace com várias pastas, clique no nome da pasta na caixa de mensagem para abrir outra aba no projeto escolhido. O histórico e os links seguem essa pasta. Clique duas vezes na aba ou pressione F2 com ela em foco para renomeá-la.
 - **Contexto e busca.** Digite `@` no início ou depois de um espaço para escolher um arquivo entre até 5.000 resultados da pasta. Com texto selecionado no editor, `@selection` insere o trecho na caixa. Com problemas na pasta, `@problems` insere até 50 erros e avisos. Confira o texto antes de enviar. Use Ctrl+F ou Cmd+F no chat para buscar entre as mensagens carregadas da aba. A busca também está no menu `/`.
 - **Recuperação.** O estado local do workspace guarda o texto dos pedidos pendentes e em andamento e os nomes dos anexos. Ao recarregar, eles voltam pausados. Confira o histórico antes de liberar um pedido interrompido, pois o agente pode já ter feito parte do trabalho. Use o lápis para mover um pedido da fila para a caixa vazia e anexar novamente os arquivos. O lápis numa mensagem anterior copia o texto para um novo envio e preserva o histórico.
@@ -74,6 +74,7 @@ A view **Chat do Launcher** fica na barra lateral secundária, ao lado do Claude
 - **Etiqueta da resposta:** cada resposta mostra o agente, o modelo e a intensidade usados no envio, como `Codex - GPT (Média)`. Nas respostas retomadas do histórico aparece só o agente.
 - **Cores do chat:** suas mensagens aparecem em balões discretos e as ferramentas em linhas compactas. As respostas preservam a cor do agente que as escreveu, mesmo após trocar de agente; os tipos de ferramenta têm destaques próprios. Ícones e rótulos identificam os estados das ferramentas. O visual acompanha os temas claro, escuro e de alto contraste do editor, e respeita a preferência de movimento reduzido.
 - **Arquivos citados:** um link para arquivo na resposta, ou um trecho como `src/a.ts:10`, abre o arquivo no editor, na linha citada. Só abrem arquivos dentro da pasta do projeto.
+- **Formatação:** as respostas são mostradas como Markdown: títulos, listas (aninhadas e de tarefas), tabelas, citações, blocos de código, negrito, itálico, riscado, divisórias e links. HTML escrito pelo agente aparece como texto.
 - **Copiar:** ao passar o mouse, cada resposta e cada bloco de código mostram um botão de copiar. A resposta é copiada em Markdown.
 - **Troca manual de agente:** o Claude Code e o Codex continuam a mesma conversa, na mesma aba. Quem entra recebe, junto da sua próxima mensagem, o que perdeu: as mensagens, as respostas, os planos e um resumo das ferramentas usadas, sem a saída delas, até 60.000 caracteres. Acima disso, os primeiros 12.000 e o final são preservados, com uma marca no trecho omitido. Isso conta no uso do agente que recebe. Cada um mantém nesta aba o próprio modelo, intensidade e modo. A troca espera a resposta em andamento terminar e encerra o processo do agente que sai, com o que ele deixou rodando em segundo plano e o que foi liberado com **Permitir nesta conversa**; ao voltar, ele retoma a própria sessão. Um comando `/` do Claude vai sozinho, e o contexto espera a mensagem seguinte. No histórico, cada agente guarda só a parte dele: são duas conversas.
 - **Troca automática por cota.** Em **Configurações → Geral**, **Trocar de agente ao atingir a cota** (`claudeCodeLauncher.chat.autoTransfer`) vem ativada. Quando o Claude Code ou o Codex atinge a cota, o chat aguarda os subagentes da aba terminarem e avisa da troca. Se só restarem comandos, como um servidor de desenvolvimento, ele pergunta uma vez se pode encerrá-los; sem resposta, espera eles terminarem ou a cota voltar. Se a cota do próprio agente voltar antes, ele continua o pedido sem encerrar nada. Vale também para a cota que acaba quando o agente volta a trabalhar sozinho, ao fim de uma tarefa em segundo plano. Sem o outro agente instalado e com login, não há troca. O outro provedor recebe o pedido original, os anexos e o contexto descrito acima. O agente recebe instruções para conferir o trabalho já feito antes de continuar. O modo Plano é preservado. Nos demais modos, a retomada usa permissões manuais.
@@ -93,21 +94,23 @@ Agente, modelo, intensidade e modo ficam guardados e valem a partir da próxima 
 
 ## Conversas
 
-Em **Configurações → Geral → Chat padrão**, escolha `codex`, `claude` ou `auto`. Em `auto`, o launcher usa o Claude Code quando disponível e o Codex quando só ele está instalado. O ícone no título do editor e a barra de status abrem a lateral do chat escolhido. Os comandos de nova aba usam o mesmo chat. A escolha independe do modelo do Orquestrador e cada conversa salva reabre na extensão de origem.
+Em **Configurações → Geral → Chat padrão**, escolha `codex`, `claude` ou `auto`. Em `auto`, o Agent Lobby usa o Claude Code quando disponível e o Codex quando só ele está instalado. O ícone no título do editor e a barra de status abrem a lateral do chat escolhido. Os comandos de nova aba usam o mesmo chat. A escolha independe do modelo do Orquestrador e cada conversa salva reabre na extensão de origem.
 
-O contêiner **Launcher for Claude Code & Codex**, na barra de atividades, contém a view homônima, que apresenta uma barra de abas no topo: **Conversas**, **Skills** (consulte [Gerenciamento de skills](#gerenciamento-de-skills)), **Plugins** (consulte [Plugins](#plugins)), **Regras**, **Agentes**, **MCP** (consulte [Regras, agentes e MCP](#regras-agentes-e-mcp)), **Permissões** e **Hooks** (consulte [Permissões e hooks](#permissões-e-hooks)), **Orquestrador** e, por último, **Configurações** (consulte [Configurações do launcher](#configurações-do-launcher)). A aba ativa mostra o nome; as demais, só o ícone. A aba **Conversas** exibe:
+O contêiner **Agent Lobby**, na barra de atividades, contém a view homônima, com uma barra de navegação no topo: o botão **Conversas** e o menu **Mais áreas** (o botão mostra a área aberta; `Esc` ou um clique fora fecha o menu), que abre **Skills** (consulte [Gerenciamento de skills](#gerenciamento-de-skills)), **Plugins** (consulte [Plugins](#plugins)), **Regras**, **Agentes**, **MCP** (consulte [Regras, agentes e MCP](#regras-agentes-e-mcp)), **Permissões** e **Hooks** (consulte [Permissões e hooks](#permissões-e-hooks)), **Orquestrador** e, por último, **Configurações** (consulte [Configurações do Agent Lobby](#configurações-do-agent-lobby)). A aba **Conversas** exibe:
 
+- **Limites**: um cartão recolhível com quanto de cada janela da assinatura (5 horas e semana) do Claude e do Codex já foi usado e quando ela volta. O botão **Limites** da barra de status abre o chat do Agent Lobby e mostra o mesmo num menu que sobe da caixa de mensagem, como o dos modelos; o **Atualizar** dele lê de novo. Os valores vêm dos programas oficiais (`get_usage` no Claude Code, `account/rateLimits/read` no Codex), sem pedido a um modelo, e uma leitura é reaproveitada por 5 minutos. Uma conta sem limites de assinatura, como a que usa chave de API, e uma leitura que falhou dizem isso em vez de mostrar um número. O botão segue `claudeCodeLauncher.showStatusBarItem`;
 - **Nova conversa**: com o Claude Code e o Codex instalados, pergunta com qual deles conversar; com só um instalado, ou com o **Chat padrão** em `claude` ou `codex`, abre direto. O Claude Code abre na barra lateral oficial (em aba, onde o editor mostraria essa barra dentro do Explorer, como no Cursor) e o Codex (`openai.chatgpt`), numa aba (`chatgpt.newCodexPanel`);
 - uma lista de conversas, com uma linha por item e o tempo à direita:
   - **Abertas**: conversas abertas em aba, com ponto cheio na aba ativa e vazado nas demais. O clique move o foco para a aba; o botão **×**, exibido ao passar o ponteiro, fecha-a;
   - **Hoje**, **Ontem**, **Esta semana**, **Este mês** e **Mais antigas**: até 15 conversas recentes das pastas locais do workspace, excluídas as já abertas. O clique retoma a conversa em uma aba;
+- em cada linha, uma etiqueta com o agente: **Claude** ou **Codex**;
 - **Buscar conversas**, disponível quando a lista excede 6 conversas. A busca desconsidera acentos e diferenças entre maiúsculas e minúsculas, e `Esc` limpa o campo.
 
 O título da view oferece as ações **Nova conversa** e **Atualizar conversas**. A aba selecionada é preservada pela view, e os comandos **Mostrar conversas e mudanças**, **Mostrar skills**, **Mostrar regras**, **Mostrar agentes** e **Mostrar servidores MCP** também alternam entre elas. A lista é operável por teclado: `Tab` move o foco para ela e as setas para cima e para baixo percorrem as linhas.
 
-Os títulos são obtidos de `~/.claude/projects/` ou de `CLAUDE_CONFIG_DIR`, quando definido. A lista também traz as conversas do Codex iniciadas nas mesmas pastas, com a etiqueta **Codex**: elas vêm de `~/.codex/sessions/` (ou `CODEX_HOME`), com o nome do `session_index.jsonl` ou, sem nome lá, a primeira mensagem. O clique as abre na extensão do Codex (`openai.chatgpt`) pelo endereço `/local/<id>`. Execuções do orquestrador (`codex exec`) e subagentes ficam de fora, e só o começo dos 256 arquivos do Codex mudados mais recentemente é lido. A leitura é assíncrona, utiliza cache limitado e sinaliza quando a lista é parcial. Resultados de uma view já fechada são descartados.
+Os títulos são obtidos de `~/.claude/projects/` ou de `CLAUDE_CONFIG_DIR`, quando definido. A lista também traz as conversas do Codex iniciadas nas mesmas pastas: elas vêm de `~/.codex/sessions/` (ou `CODEX_HOME`), com o nome do `session_index.jsonl` ou, sem nome lá, a primeira mensagem. O clique as abre na extensão do Codex (`openai.chatgpt`) pelo endereço `/local/<id>`. Execuções do orquestrador (`codex exec`) e subagentes ficam de fora, e só o começo dos 256 arquivos do Codex mudados mais recentemente é lido. A leitura é assíncrona, utiliza cache limitado e sinaliza quando a lista é parcial. Resultados de uma view já fechada são descartados.
 
-O launcher informa quando a extensão oficial está ausente, quando a ativação excede o tempo esperado, quando o comando não está disponível e quando a abertura da aba não é confirmada. Erros de autenticação informados pelo Claude orientam o usuário a efetuar login. O launcher não dispõe de API pública para consultar o estado de login, e a existência de uma aba aberta não comprova que uma nova conversa foi iniciada. Quando necessário, o endereço de abertura utiliza o protocolo do editor em uso, inclusive `cursor://`.
+O Agent Lobby informa quando a extensão oficial está ausente, quando a ativação excede o tempo esperado, quando o comando não está disponível e quando a abertura da aba não é confirmada. Erros de autenticação informados pelo Claude orientam o usuário a efetuar login. O Agent Lobby não dispõe de API pública para consultar o estado de login, e a existência de uma aba aberta não comprova que uma nova conversa foi iniciada. Quando necessário, o endereço de abertura utiliza o protocolo do editor em uso, inclusive `cursor://`.
 
 ### Organização de grupos do editor
 
@@ -130,7 +133,7 @@ Enquanto qualquer aba diferente de **Conversas** está ativa, a view **Mudanças
 Para skills do projeto e globais, estão disponíveis as seguintes operações:
 
 - **Abrir** o `SKILL.md` ou **revelar** a pasta no sistema;
-- **Ativar ou desativar**: o arquivo `SKILL.md` é renomeado para `SKILL.md.disabled`, e a skill deixa de ser carregada pelo Claude. Essa é uma convenção do launcher, não um recurso do Claude Code: o Claude Code apenas deixa de encontrar o `SKILL.md`. Para reativar sem o launcher, basta renomear o arquivo de volta;
+- **Ativar ou desativar**: o arquivo `SKILL.md` é renomeado para `SKILL.md.disabled`, e a skill deixa de ser carregada pelo Claude. Essa é uma convenção do Agent Lobby, não um recurso do Claude Code: o Claude Code apenas deixa de encontrar o `SKILL.md`. Para reativar sem o Agent Lobby, basta renomear o arquivo de volta;
 - **Criar**, informando nome (letras minúsculas, números e hífens) e descrição; o `SKILL.md` criado é aberto no editor;
 - **Excluir**, mediante confirmação; a pasta é enviada à lixeira do sistema.
 
@@ -140,7 +143,7 @@ A lista é atualizada quando há alterações em disco. Sem pasta aberta, são e
 
 A aba **Plugins** lista os plugins do Claude Code no mesmo formato, com a versão e o marketplace de cada um:
 
-| Filtro | Origem | O que o launcher altera |
+| Filtro | Origem | O que o Agent Lobby altera |
 | --- | --- | --- |
 | **Local** | Instalados só para você no projeto (`.claude/settings.local.json`) | Ativar, desativar, instalar e desinstalar |
 | **Projeto** | Instalados para o repositório (`.claude/settings.json`) | Ativar, desativar, instalar e desinstalar |
@@ -148,7 +151,7 @@ A aba **Plugins** lista os plugins do Claude Code no mesmo formato, com a versã
 | **Organização** e **claude.ai** | Definidos pela organização ou sincronizados da conta | Nada |
 | **Embutidos** | Vêm com o Claude Code | Ativar e desativar |
 
-O launcher não lê nem grava o registro de plugins. Toda operação passa pelo comando `claude plugin`, executado pelo binário da extensão oficial ou, na falta dele, pelo `claude` do PATH.
+O Agent Lobby não lê nem grava o registro de plugins. Toda operação passa pelo comando `claude plugin`, executado pelo binário da extensão oficial ou, na falta dele, pelo `claude` do PATH.
 
 - **Abrir** o `README.md` do plugin (ou o `plugin.json`) pelo nome, ou **revelar** a pasta no sistema. Os embutidos não têm pasta;
 - **Ativar ou desativar** no escopo da linha. Quando o projeto muda o estado de um plugin do usuário, a linha diz em qual pasta;
@@ -177,7 +180,7 @@ A aba lista as instruções que o Claude Code carrega nas conversas:
 
 Cada linha mostra o primeiro título ou a primeira linha do arquivo. Uma regra com `paths` no frontmatter exibe os globs em **Aplica-se a**; sem `paths`, a regra vale sempre. Os `CLAUDE.md` de subpastas, carregados sob demanda pelo Claude Code, não são listados.
 
-- **Ativar ou desativar**: `x.md` é renomeado para `x.md.disabled` (inclusive `CLAUDE.md`), a mesma convenção do launcher usada nas skills. Para reativar sem o launcher, basta renomear o arquivo de volta;
+- **Ativar ou desativar**: `x.md` é renomeado para `x.md.disabled` (inclusive `CLAUDE.md`), a mesma convenção do Agent Lobby usada nas skills. Para reativar sem o Agent Lobby, basta renomear o arquivo de volta;
 - **Criar**: informa-se o nome (letras minúsculas, números e hífens) e, opcionalmente, globs separados por vírgula, gravados em `paths`. O arquivo é criado em `.claude/rules/` ou na pasta global e aberto no editor;
 - **Excluir**, mediante confirmação; o arquivo é enviado à lixeira do sistema.
 
@@ -191,7 +194,7 @@ Ativar e desativar (`.md` ↔ `.md.disabled`), criar (nome e descrição) e excl
 
 A aba lista os servidores MCP por escopo, na ordem de prioridade do Claude Code:
 
-| Filtro | Origem | O que o launcher altera |
+| Filtro | Origem | O que o Agent Lobby altera |
 | --- | --- | --- |
 | **Local** | `~/.claude.json`, em `projects["<pasta>"].mcpServers` | Nada |
 | **Projeto** | `.mcp.json` da pasta | Aprovação, criação e remoção |
@@ -209,9 +212,9 @@ O estado vem da configuração do Claude Code:
 - servidores desativados pelo `/mcp` no projeto (`disabledMcpServers` no `~/.claude.json`) aparecem como **desativado** e são reativados pelo próprio `/mcp`;
 - servidores do `.mcp.json` aparecem como **pendente** até serem aprovados, e como **desativado** quando recusados em `disabledMcpjsonServers` de qualquer `settings.json`.
 
-O launcher **nunca grava o `~/.claude.json`**, que o Claude Code reescreve continuamente. Servidores locais e do usuário podem ser abertos na entrada correspondente do arquivo e devem ser alterados pelo `/mcp` no chat ou pelo comando `claude mcp`. Para servidores do projeto:
+O Agent Lobby **nunca grava o `~/.claude.json`**, que o Claude Code reescreve continuamente. Servidores locais e do usuário podem ser abertos na entrada correspondente do arquivo e devem ser alterados pelo `/mcp` no chat ou pelo comando `claude mcp`. Para servidores do projeto:
 
-- **Aprovar** ou **recusar neste projeto**: o nome é movido entre `enabledMcpjsonServers` e `disabledMcpjsonServers` no `.claude/settings.local.json`, preservando as demais chaves. Uma recusa vinda de outro arquivo (`.claude/settings.json` ou do usuário) não pode ser desfeita pelo launcher, e o botão não aparece nesse caso;
+- **Aprovar** ou **recusar neste projeto**: o nome é movido entre `enabledMcpjsonServers` e `disabledMcpjsonServers` no `.claude/settings.local.json`, preservando as demais chaves. Uma recusa vinda de outro arquivo (`.claude/settings.json` ou do usuário) não pode ser desfeita pelo Agent Lobby, e o botão não aparece nesse caso;
 - **Criar**: informa-se o nome (letras, números, hífens e sublinhados) e um comando, gravado como servidor `stdio`, ou uma URL `http(s)://`, gravada como servidor `http`. O servidor entra no `.mcp.json` como pendente de aprovação;
 - **Remover do `.mcp.json`**, mediante confirmação. O arquivo costuma ser compartilhado pelo repositório.
 
@@ -230,11 +233,11 @@ As abas **Permissões** e **Hooks** leem os quatro arquivos de configurações d
 
 **Permissões** mostra uma linha por regra de `permissions.allow`, `ask` e `deny`, com o tipo (**permitir**, **perguntar**, **negar**) e o `defaultMode` de cada escopo. Uma regra que também aparece num tipo mais forte (negar vence perguntar, que vence permitir) fica marcada como **sobreposta**. **+ Nova** pergunta o tipo e a regra no formato do Claude Code (`Bash(npm test:*)`, `Read(./src/**)`, `WebFetch(domain:example.com)`) e grava no arquivo do escopo escolhido; **Remover regra** pede confirmação. Como no MCP, as escritas reformatam o JSON com 2 espaços, recusam JSON inválido e só gravam se o arquivo não mudou desde a leitura.
 
-**Hooks** mostra uma linha por handler, com evento, matcher, tipo e o comando sem argumentos com aparência de segredo. Os handlers do próprio registro de mudanças levam a etiqueta **launcher**. A aba é só de leitura: o nome abre o arquivo na entrada do evento. Um arquivo com `disableAllHooks: true` aparece como aviso.
+**Hooks** mostra uma linha por handler, com evento, matcher, tipo e o comando sem argumentos com aparência de segredo. Os handlers do próprio registro de mudanças levam a etiqueta **Agent Lobby**. A aba é só de leitura: o nome abre o arquivo na entrada do evento. Um arquivo com `disableAllHooks: true` aparece como aviso.
 
-## Configurações do launcher
+## Configurações do Agent Lobby
 
-A última aba, **Configurações** (comando **Mostrar configurações**), reúne as opções `claudeCodeLauncher.*` em quatro grupos: **Geral**, **Revisão das mudanças**, **Histórico local** e **Orquestrador**. Os textos seguem o idioma da interface do launcher, mesmo quando o do editor é outro.
+A última aba, **Configurações** (comando **Mostrar configurações**), reúne as opções `claudeCodeLauncher.*` em quatro grupos: **Geral**, **Revisão das mudanças**, **Histórico local** e **Orquestrador**. Os textos seguem o idioma da interface do Agent Lobby, mesmo quando o do editor é outro.
 
 Cada mudança é gravada na hora, nas configurações do usuário, e vale para todos os projetos. Se o projeto aberto também define a opção, a aba avisa e continua mostrando o valor do usuário. Valores fora dos limites são recusados. A lista de arquivos excluídos das cópias e o caminho da CLI `orquestra` têm o botão **Editar**, que abre a opção nas configurações do editor.
 
@@ -301,7 +304,7 @@ A **tela maior** abre o mesmo painel em uma aba, com as ações na barra superio
 - **Aceitar** mantém o conteúdo e registra a decisão. A aceitação de um trecho incorpora apenas esse trecho à base da revisão.
 - **Recusar** restaura somente a parte ainda pendente. Uma parte aceita no editor permanece aceita ao se utilizar o painel ou ao recarregar a janela.
 - Uma revisão com partes aceitas e recusadas recebe o estado **misto**. Edições contínuas abrangidas pela decisão têm todos os seus identificadores representados.
-- Edições humanas, mudanças externas, identidade ambígua e snapshots insuficientes estabelecem barreiras. A ação pode ficar bloqueada ou atingir apenas o segmento contínuo comprovado; o launcher não retrocede através de uma edição humana para completar o lote.
+- Edições humanas, mudanças externas, identidade ambígua e snapshots insuficientes estabelecem barreiras. A ação pode ficar bloqueada ou atingir apenas o segmento contínuo comprovado; o Agent Lobby não retrocede através de uma edição humana para completar o lote.
 - A recusa de um arquivo criado restaura sua **ausência**. Arquivo vazio e arquivo inexistente são situações distintas. As exclusões utilizam a lixeira, e uma falha não provoca tentativa de exclusão permanente.
 - Uma decisão que altera conteúdo só é concluída após aplicar, salvar e verificar o resultado. Uma falha de salvamento não é apresentada como recusa concluída. O resultado distingue a alteração do conteúdo, o salvamento e a persistência da decisão; cancelamentos, conflitos e recuperação pendente recebem orientação específica por arquivo.
 - **Desfazer a última recusa** utiliza recuperação persistida por item. Itens conflitantes permanecem recuperáveis e não são consumidos como se houvessem sido restaurados. Uma intenção interrompida pode exigir reconciliação antes de nova ação.
@@ -316,7 +319,7 @@ Arquivos pendentes recebem a letra **C** no Explorer, e a barra de status exibe 
 
 ## Captura por comando
 
-As ferramentas Edit, Write, MultiEdit e NotebookEdit são capturadas a cada chamada. Um formatador, `npm install`, `sed -i`, um gerador de código ou uma ferramenta MCP mudam arquivos sem passar por elas. Com `claudeCodeLauncher.captureCommandChanges` ligado (padrão) e o registro ativo, o launcher instala mais dois handlers, sem matcher:
+As ferramentas Edit, Write, MultiEdit e NotebookEdit são capturadas a cada chamada. Um formatador, `npm install`, `sed -i`, um gerador de código ou uma ferramenta MCP mudam arquivos sem passar por elas. Com `claudeCodeLauncher.captureCommandChanges` ligado (padrão) e o registro ativo, o Agent Lobby instala mais dois handlers, sem matcher:
 
 - **`UserPromptSubmit`** (você envia um pedido): o hook percorre o projeto, anota tamanho, data e hash de cada arquivo em `turns/<conversa>.json` e guarda uma cópia de cada arquivo de texto em `turn-blobs/`. Arquivos que não mudaram desde o pedido anterior reaproveitam o hash e a cópia;
 - **`Stop`** (o Claude termina a resposta): o hook percorre de novo e grava no log, com a ferramenta `Command`, cada arquivo criado, mudado ou apagado que uma edição capturada no mesmo turno não explica. O "antes" é a cópia do início do turno, ou o "depois" da última edição capturada daquele arquivo; o "depois" é o arquivo atual.
@@ -376,8 +379,8 @@ O histórico contém cópias locais em texto, sem criptografia própria. As excl
 | `claudeCodeLauncher.manageEditorGroups` | `false` | Habilita a gestão de grupos e preferências |
 | `claudeCodeLauncher.defaultChat` | `auto` | Chat dos atalhos e das novas abas |
 | `claudeCodeLauncher.showStatusBarItem` | `true` | Mostra o chat padrão na barra de status |
-| `claudeCodeLauncher.showPermissionsTab` | `true` | Mostra a aba Permissões no launcher |
-| `claudeCodeLauncher.showHooksTab` | `true` | Mostra a aba Hooks no launcher |
+| `claudeCodeLauncher.showPermissionsTab` | `true` | Mostra a aba Permissões no Agent Lobby |
+| `claudeCodeLauncher.showHooksTab` | `true` | Mostra a aba Hooks no Agent Lobby |
 | `claudeCodeLauncher.hookExecutionMode` | `auto` | `auto`, `exec` ou `disabled`. Opção da máquina: o `settings.json` de um projeto não a altera |
 | `claudeCodeLauncher.historyExcludedPatterns` | Padrões de arquivos sensíveis | Exclusões de novas cópias; aceita `*`, `**` e `?`. Os padrões do `settings.json` de um projeto somam-se aos do usuário e não os substituem |
 | `claudeCodeLauncher.historyRetentionDays` | `30` | Retenção do histórico revisado; `0` desabilita a limpeza por idade |
@@ -443,7 +446,7 @@ As versões 0.8 e 0.9 também não reconhecem a intenção de limpeza introduzid
 
 ## Janelas remotas, WSL e contêineres
 
-O launcher declara `extensionKind: ["workspace"]`: numa janela remota (WSL, SSH, dev container, Codespaces), ele roda no host do workspace, como a extensão oficial do Claude Code, que também é uma extensão de workspace. Assim:
+O Agent Lobby declara `extensionKind: ["workspace"]`: numa janela remota (WSL, SSH, dev container, Codespaces), ele roda no host do workspace, como a extensão oficial do Claude Code, que também é uma extensão de workspace. Assim:
 
 - o hook roda com o `node` do host remoto; o Node.js 22+ precisa estar instalado lá, no `PATH` do processo do Claude Code;
 - as conversas, as skills globais e o `settings.json` do usuário são os do `~/.claude` do host remoto;
@@ -453,13 +456,13 @@ O launcher declara `extensionKind: ["workspace"]`: numa janela remota (WSL, SSH,
 Duas ações dependem da máquina local e mudam numa janela remota:
 
 - **Mostrar no sistema** revela o arquivo no Explorer quando ele é do workspace; fora dele (por exemplo, em `~/.claude`), copia o caminho e avisa;
-- a **lixeira** não existe em todo ambiente (é comum faltar em contêineres). Sem ela, recusar um arquivo criado pelo Claude e excluir skills, regras ou agentes param com o motivo "a lixeira não está disponível": o launcher nunca apaga em definitivo.
+- a **lixeira** não existe em todo ambiente (é comum faltar em contêineres). Sem ela, recusar um arquivo criado pelo Claude e excluir skills, regras ou agentes param com o motivo "a lixeira não está disponível": o Agent Lobby nunca apaga em definitivo.
 
 O que foi verificado e o que não foi está em [VERIFICACAO.md](VERIFICACAO.md#ambientes-remotos). Para conferir num ambiente remoto: abra a janela remota, instale a extensão nela, ative o registro, comece uma conversa nova, peça uma edição e um comando (`npm run format`, por exemplo) e confira o painel **Mudanças** e o diagnóstico de captura.
 
 ## Orquestrador (experimental)
 
-A aba **Orquestrador** da view do launcher (**Mostrar orquestrador**) envia um pedido à CLI `orquestra` e mostra os jobs dela. Quem faz o trabalho é a CLI: ela planeja, distribui cada passo entre o Claude Code e o Codex, faz os commits, roda o teste do projeto e abre o PR. Os modelos só editam os arquivos do passo que recebem. A extensão nunca roda `git` nem `gh`, e o pedido chega à CLI pela entrada padrão, nunca numa linha de comando nem por um shell. Os comandos, o arquivo do job e cada verificação de segurança estão no [README do orquestrador](../orchestrator/README.md) (em inglês).
+A aba **Orquestrador** da view do Agent Lobby (**Mostrar orquestrador**) envia um pedido à CLI `orquestra` e mostra os jobs dela. Quem faz o trabalho é a CLI: ela planeja, distribui cada passo entre o Claude Code e o Codex, faz os commits, roda o teste do projeto e abre o PR. Os modelos só editam os arquivos do passo que recebem. A extensão nunca roda `git` nem `gh`, e o pedido chega à CLI pela entrada padrão, nunca numa linha de comando nem por um shell. Os comandos, o arquivo do job e cada verificação de segurança estão no [README do orquestrador](../orchestrator/README.md) (em inglês).
 
 Em **Modelo**, escolha **Equipe · Claude → Codex → Claude** para o Claude planejar e o Codex implementar após a confirmação. Depois dos testes, o agente que não fez a maioria dos passos revisa o diff. Se faltar cota ou acesso, o agente disponível pode assumir o planejamento ou a execução. Sem revisão cruzada do commit testado, o PR automático fica retido para você conferir em **Ver diff**. A escolha vale só para a tarefa, inclusive ao retomá-la, e ativa a revisão mesmo se o projeto tiver `review: false`.
 
@@ -499,14 +502,14 @@ Os modelos rodam com o login de quem está no editor: `ANTHROPIC_API_KEY`, `OPEN
 
 ## Comandos operacionais
 
-Todos os comandos constam na categoria **Launcher for Claude Code & Codex** da paleta, além das ações disponíveis nas views.
+Todos os comandos constam na categoria **Agent Lobby** da paleta, além das ações disponíveis nas views.
 
 | Comando | Finalidade |
 | --- | --- |
 | Abrir chat na barra lateral / Abrir chat em nova aba | Abrir a integração oficial |
 | Nova conversa em aba | Solicitar nova conversa |
 | Instalar Claude Code | Instalar a extensão oficial, por ação explícita |
-| Mostrar conversas e mudanças / skills / plugins / regras / agentes / servidores MCP / permissões / hooks / orquestrador / configurações | Alternar as abas da view do launcher |
+| Mostrar conversas e mudanças / skills / plugins / regras / agentes / servidores MCP / permissões / hooks / orquestrador / configurações | Alternar as abas da view do Agent Lobby |
 | Mostrar mudanças da IA | Abrir o painel maior |
 | Atualizar mudanças | Reler o histórico e o estado da revisão |
 | Ativar / Desligar registro de mudanças | Gerir os hooks próprios |
@@ -579,7 +582,7 @@ A jornada de captura do pacote confere o hash do hook instalado com sua entrada 
 
 No modo `--vsix`, a execução também abre o comando da aba Orquestrador e roda a CLI `orquestra` instalada pelo VSIX no próprio Electron do editor (`ELECTRON_RUN_AS_NODE`), o caminho que a aba usa quando não há `node` no `PATH`: num repositório git temporário, com o `claude` falso dos testes do orquestrador, ela planeja, executa, commita e chega a um teste verde. Nenhum modelo, login ou serviço pago é usado; o Codex e o `gh` apontam para caminhos que não existem.
 
-A jornada de recusa de criação exige lixeira no sistema de arquivos do workspace, porque o launcher nunca exclui de forma permanente. Em Linux, quando o diretório temporário não tem lixeira (o `gio` informa "montagens internas do sistema"), aponta-se `TMPDIR` para uma pasta dentro da home, por exemplo `TMPDIR=$HOME/.cache/launcher-host npm run test:host -- ...`, removendo-a ao final.
+A jornada de recusa de criação exige lixeira no sistema de arquivos do workspace, porque o Agent Lobby nunca exclui de forma permanente. Em Linux, quando o diretório temporário não tem lixeira (o `gio` informa "montagens internas do sistema"), aponta-se `TMPDIR` para uma pasta dentro da home, por exemplo `TMPDIR=$HOME/.cache/launcher-host npm run test:host -- ...`, removendo-a ao final.
 
 No macOS, os caminhos padrão correspondem aos aplicativos em `/Applications`; em Linux, informa-se `--executable` (por exemplo, `/usr/share/code/code` ou `/usr/share/cursor/cursor`). Para outra instalação, utiliza-se `--executable /caminho/do/editor`. O caminho do CLI é derivado dessa instalação, e `--cli /caminho/Resources/app/out/cli.js` permite substituí-lo, desde que pertença à **mesma instalação**. Para baixar e exercitar uma versão exata do VS Code:
 

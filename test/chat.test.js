@@ -230,7 +230,7 @@ test('nenhum modo do Codex libera o disco inteiro nem deixa de perguntar', () =>
 });
 
 const MODELS = [{ id: 'big', name: 'Big', description: '', efforts: ['low', 'high'], defaultEffort: 'low', auto: true, extra: false }, { id: 'small', name: 'Small', description: '', efforts: [], auto: false, extra: false }];
-function controller({ saved = {}, folder = '/p', bin = '/bin/x', failStart = false, editorCommands = [], tabs, folders, storage, changes } = {}) {
+function controller({ saved = {}, folder = '/p', bin = '/bin/x', failStart = false, editorCommands = [], tabs, folders, storage, changes, limits } = {}) {
   const contexts = [], created = [], posted = [], state = { saved, tabs, warnings: [], failStart, folders: folders ?? (folder ? [{ uri: { scheme: 'file', fsPath: folder } }] : []), sessions: [], codexSessions: [], pick: () => undefined, confirm: undefined };
   class Fake {
     constructor(options) { this.options = options; this.sessionId = options.resume; this.calls = []; created.push(this); }
@@ -261,12 +261,26 @@ function controller({ saved = {}, folder = '/p', bin = '/bin/x', failStart = fal
   const module = { exports: {} }, filename = path.join(OUT, 'chat.js');
   vm.runInNewContext(fs.readFileSync(filename, 'utf8'), { module, exports: module.exports, Error, Date, setTimeout, clearTimeout, require: (id) => stubs[id] ?? require(id.startsWith('.') ? path.join(OUT, id) : id) }, { filename });
   const chat = new module.exports.ChatController({ extensionUri: '/ext', storageUri: { fsPath: storage }, globalState: { get: () => state.saved, update: async (_key, value) => { state.saved = value; } },
-    workspaceState: { get: () => state.tabs, update: async (_key, value) => { state.tabs = JSON.parse(JSON.stringify(value)); } } }, () => 'claude', logins, changes);
+    workspaceState: { get: () => state.tabs, update: async (_key, value) => { state.tabs = JSON.parse(JSON.stringify(value)); } } }, () => 'claude', logins, changes, limits);
   let receive;
   chat.resolveWebviewView({ onDidDispose: disposable, webview: { cspSource: 'csp', asWebviewUri: String, postMessage: async (message) => { posted.push(JSON.parse(JSON.stringify(message))); }, onDidReceiveMessage: (fn) => { receive = fn; } } });
   return { logins, contexts, chat, created, state, receive: (message) => receive(message), last: () => posted.filter((message) => message.type === 'state').at(-1),
     posted, items: () => JSON.parse(JSON.stringify(chat.active.items)) };
 }
+
+test('o botão dos limites foca o chat e abre o popup quando a página fica pronta', async () => {
+  const forced = [];
+  const f = controller({ limits: { report: [], refresh: async (force) => { forced.push(force); } } });
+  await f.chat.showLimits();
+  assert.equal(f.contexts.at(-1)[0], 'claude-code-launcher.chatSidebar.focus');
+  const sent = () => f.posted.filter((message) => message.type === 'limits');
+  assert.equal(sent().length, 0);
+  await f.receive({ command: 'ready' });
+  assert.deepEqual(sent(), [{ type: 'limits', open: true }, { type: 'limits', providers: [] }]);
+  await f.receive({ command: 'refreshLimits' });
+  await f.receive({ command: 'ready' });
+  assert.deepEqual([sent().length, sent().slice(2).map((message) => message.open), forced], [4, [false, undefined], [false, true]]);
+});
 
 test('sem login, a view oferece o botão; depois dele o agente é reaberto', async () => {
   const f = controller();
@@ -1568,6 +1582,36 @@ test('Codex distingue usageLimitExceeded de falha genérica mesmo com texto loca
   await f.agent.send({ text: 'oi', files: [] }, (await f.agent.start()).choice);
   f.agent.answer((await f.until('ask')).id, 'deny');
   assert.equal((await f.until('done')).quota, 'sem cota');
+});
+
+test('Codex preserva o histórico longo no limite de contexto e na transferência por cota para Claude', async (t) => {
+  for (const quota of [false, true]) {
+    const f = controller({ saved: { provider: 'codex' } });
+    t.after(() => f.chat.dispose());
+    await f.receive({ command: 'ready' });
+    await f.receive({ command: 'mode', key: 'plan' });
+    await f.receive({ command: 'send', text: 'pedido inicial' });
+    const emit = f.created[0].options.emit;
+    emit({ type: 'message', id: 'a', text: 'inicio' + 'x'.repeat(80000) + 'fim' });
+    emit({ type: 'done' });
+    await new Promise(setImmediate);
+    await f.receive({ command: 'send', text: 'continue' });
+    emit({ type: 'message', id: 'b', text: 'plano parcial' });
+    const before = f.items();
+    assert.ok(before.some(item => item.text?.length > 80000));
+    emit(quota ? { type: 'done', quota: codexLimit } : { type: 'done', error: 'Context window exceeded' });
+    await new Promise(setImmediate);
+    assert.equal(f.last().provider, quota ? 'claude' : 'codex');
+    if (!quota) {
+      await f.receive({ command: 'provider', key: 'claude' });
+      assert.equal(f.last().provider, 'claude');
+    }
+    assert.deepEqual(f.items().slice(0, before.length), before);
+    const offset = f.posted.length;
+    await f.receive({ command: 'ready' });
+    const snapshot = f.posted.slice(offset).find(message => message.type === 'items');
+    assert.deepEqual(snapshot.items.slice(0, before.length), before);
+  }
 });
 
 test('cota transfere nos dois sentidos, com progresso, permissão de plano, anexos e fila na ordem', async () => {

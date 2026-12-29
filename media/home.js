@@ -7,6 +7,7 @@
 	const root = /** @type {HTMLElement} */ (document.getElementById('root'));
 	const saved = readSaved();
 	let filter = saved.filter || '';
+	let limitsClosed = saved.limitsClosed === true;
 	let lastState = null;
 	let skillsState = null;
 	let orchestraState = null;
@@ -27,17 +28,19 @@
 	};
 	// Abas além de Conversas: Skills, Orquestrador e Configurações têm desenho próprio; as outras usam catalog.js.
 	const TABS = [
-		['chats', 'comment', t('Conversas')],
-		['skills', 'sparkle', t('Skills')],
-		['plugins', 'extensions', t('Plugins')],
-		['rules', 'law', t('Regras')],
-		['agents', 'hubot', t('Agentes')],
-		['mcp', 'plug', t('MCP')],
-		['permissions', 'shield', t('Permissões')],
-		['hooks', 'zap', t('Hooks')],
-		['orchestra', 'rocket', t('Orquestrador')],
-		['settings', 'settings-gear', t('Configurações')],
+		['chats', t('Conversas'), 'comment'],
+		['skills', t('Skills'), 'sparkle'],
+		['plugins', t('Plugins'), 'extensions'],
+		['rules', t('Regras'), 'law'],
+		['agents', t('Agentes'), 'organization'],
+		['mcp', t('MCP'), 'plug'],
+		['permissions', t('Permissões'), 'shield'],
+		['hooks', t('Hooks'), 'zap'],
+		['orchestra', t('Orquestrador'), 'type-hierarchy'],
+		['settings', t('Configurações'), 'settings-gear'],
 	];
+	/** O menu "Mais áreas" está aberto; sobrevive aos redesenhos. */
+	let areasOpen = false;
 	const catalogStates = {};
 	let optionalTabs = { permissions: root.dataset.permissionsTab !== 'false', hooks: root.dataset.hooksTab !== 'false' };
 	let tab = visibleTabs().some(([id]) => id === saved.tab) ? saved.tab : 'chats';
@@ -55,7 +58,9 @@
 			if (!visibleTabs().some(([id]) => id === tab)) {
 				setTab('chats');
 			} else {
+				const focus = captureFocus();
 				root.querySelector('.tabbar')?.replaceWith(renderTabs());
+				restoreFocus(focus);
 			}
 		} else if (data.type === 'state') {
 			lastState = data;
@@ -134,7 +139,7 @@
 	}
 
 	function save() {
-		vscode.setState({ filter, tab, orchestra: orchestraMemo });
+		vscode.setState({ filter, tab, limitsClosed, orchestra: orchestraMemo });
 	}
 
 	// ---- Helpers ---------------------------------------------------------------------
@@ -192,6 +197,7 @@
 	function setTab(next, fromHost) {
 		if (tab === next || !visibleTabs().some(([id]) => id === next)) { return; }
 		tab = next;
+		areasOpen = false;
 		save();
 		if (!fromHost) { send('showPanel', { key: next }); }
 		if (next !== 'chats') {
@@ -200,7 +206,9 @@
 		} else if (lastState) {
 			render(lastState);
 		} else {
+			const focus = captureFocus();
 			root.replaceChildren(renderTabs());
+			restoreFocus(focus);
 		}
 	}
 
@@ -238,6 +246,7 @@
 				root.append(button({ className: 'btn-primary btn-wide', icon: 'sign-in', label: t('Fazer login no {0}', id === 'codex' ? 'Codex' : 'Claude Code'), command: 'login', extra: { key: id }, title: t('Entre com a sua conta para começar. O login é concluído no terminal e no navegador.'), focusKey: 'login:' + id }));
 			}
 			root.append(renderNew());
+			if (state.limits?.length) { root.append(renderLimits(state.limits)); }
 			renderConversations(state);
 		} else {
 			root.append(renderNotInstalled());
@@ -273,32 +282,79 @@
 		}
 	}
 
-	// Barra de abas: a ativa mostra o nome, as outras só o ícone.
 	function renderTabs() {
-		const bar = el('div', 'tabbar');
-		bar.setAttribute('role', 'tablist');
-		for (const [target, name, label] of visibleTabs()) {
-			const active = tab === target;
-			const item = el('button', 'tabbar-tab' + (active ? ' active' : ''));
-			item.type = 'button';
-			item.setAttribute('role', 'tab');
-			item.setAttribute('aria-selected', String(active));
-			item.title = label;
-			item.setAttribute('aria-label', label);
-			item.dataset.focusKey = 'tabbar:' + target;
-			item.append(icon(name));
-			if (active) { item.append(el('span', null, label)); }
-			item.addEventListener('click', () => setTab(target));
-			bar.append(item);
-		}
+		const bar = el('nav', 'tabbar');
+		bar.setAttribute('aria-label', t('Áreas do Agent Lobby'));
+		const [[, chatsLabel], ...areas] = visibleTabs();
+		const chats = el('button', 'tabbar-tab');
+		chats.type = 'button';
+		chats.dataset.focusKey = 'tabbar:chats';
+		if (tab === 'chats') { chats.setAttribute('aria-current', 'page'); }
+		chats.append(icon('comment'), el('span', null, chatsLabel));
+		chats.addEventListener('click', () => setTab('chats'));
+
+		const current = areas.find(([id]) => id === tab);
+		const more = el('button', 'tabbar-tab tabbar-areas');
+		more.type = 'button';
+		more.dataset.focusKey = 'tabbar:areas';
+		more.title = t('Mais áreas');
+		more.setAttribute('aria-expanded', String(areasOpen));
+		if (current) { more.setAttribute('aria-current', 'page'); }
+		more.append(icon(current ? current[2] : 'library'), el('span', null, current ? current[1] : t('Mais áreas')), icon(areasOpen ? 'chevron-up' : 'chevron-down'));
+		more.addEventListener('click', () => openAreas(!areasOpen, areasOpen ? 'tabbar:areas' : 'tabbar:area:' + (current || areas[0])[0]));
+		bar.append(chats, more);
+		if (areasOpen) { bar.append(areasMenu(areas)); }
+		bar.addEventListener('keydown', (event) => {
+			if (!areasOpen) { return; }
+			if (event.key === 'Escape') { openAreas(false, 'tabbar:areas'); return; }
+			if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') { return; }
+			const items = [...bar.querySelectorAll('button')].slice(2);
+			const next = items[items.indexOf(document.activeElement) + (event.key === 'ArrowDown' ? 1 : -1)];
+			if (next) { event.preventDefault(); next.focus(); }
+		});
+		// Sair com Tab fecha; um redesenho tira o foco sem destino e não conta.
+		bar.addEventListener('focusout', (event) => {
+			if (areasOpen && event.relatedTarget && !bar.contains(event.relatedTarget)) { openAreas(false); }
+		});
 		return bar;
 	}
+
+	function areasMenu(areas) {
+		const menu = el('div', 'tabbar-menu');
+		menu.append(el('p', 'tabbar-group', t('Biblioteca')));
+		for (const [target, label, name] of areas) {
+			if (target === 'orchestra') { menu.append(el('hr')); }
+			const item = el('button', 'tabbar-item');
+			item.type = 'button';
+			item.dataset.focusKey = 'tabbar:area:' + target;
+			item.append(icon(name), el('span', null, label));
+			if (target === tab) {
+				item.setAttribute('aria-current', 'page');
+				item.append(icon('check'));
+			}
+			item.addEventListener('click', () => { openAreas(false, 'tabbar:areas'); setTab(target); });
+			menu.append(item);
+		}
+		return menu;
+	}
+
+	/** Redesenha só a barra. Sem `focusKey`, o foco fica onde estava. */
+	function openAreas(open, focusKey) {
+		areasOpen = open;
+		const focus = captureFocus();
+		root.querySelector('.tabbar')?.replaceWith(renderTabs());
+		if (focusKey) { /** @type {HTMLElement | null} */ (root.querySelector(`[data-focus-key="${focusKey}"]`))?.focus(); } else { restoreFocus(focus); }
+	}
+
+	document.addEventListener('click', (event) => {
+		if (areasOpen && !(/** @type {HTMLElement} */ (event.target)).closest('.tabbar')) { openAreas(false); }
+	});
 
 	function renderNotInstalled() {
 		const box = el('div', 'empty-state');
 		box.append(icon('sparkle'));
 		box.append(el('p', 'empty-title', t('Instale uma extensão de chat')));
-		box.append(el('p', null, t('O launcher trabalha com o Claude Code e o Codex. Instale um deles para iniciar e retomar conversas.')));
+		box.append(el('p', null, t('O Agent Lobby trabalha com o Claude Code e o Codex. Instale um deles para iniciar e retomar conversas.')));
 		box.append(button({ className: 'btn-primary', icon: 'cloud-download', label: t('Instalar Claude Code'), command: 'install', focusKey: 'install' }));
 		box.append(button({ className: 'btn-primary', icon: 'extensions', label: t('Ver Codex na loja'), command: 'codexStore', focusKey: 'codexStore' }));
 		return box;
@@ -307,6 +363,33 @@
 	// Parece o campo de mensagem de um chat: chama para começar, sem gritar.
 	function renderNew() {
 		return button({ className: 'new-chat', icon: 'add', label: t('Nova conversa'), command: 'newChat', focusKey: 'newChat' });
+	}
+
+	/** O uso de cada assinatura. Sem leitura ainda, o cartão não aparece. */
+	function renderLimits(providers) {
+		const card = /** @type {HTMLDetailsElement} */ (el('details', 'limits'));
+		card.open = !limitsClosed;
+		const summary = el('summary', 'limits-title', t('Limites'));
+		summary.dataset.focusKey = 'limits';
+		card.addEventListener('toggle', () => { limitsClosed = !card.open; save(); });
+		card.append(summary);
+		for (const provider of providers) {
+			const block = el('div', 'limits-provider ' + provider.id);
+			block.append(el('span', 'limits-name', provider.name));
+			if (provider.note) { block.append(el('span', 'muted', provider.note)); }
+			for (const row of provider.windows) {
+				const line = el('div', 'limits-row' + (row.high ? ' high' : ''));
+				const meter = /** @type {HTMLMeterElement} */ (el('progress', 'limits-bar'));
+				meter.max = 100;
+				meter.value = row.percent;
+				meter.setAttribute('aria-label', provider.name + ' · ' + row.label);
+				line.append(el('span', 'limits-label', row.label), meter, el('span', 'limits-percent', row.percent + '%'), el('span', 'muted limits-reset', row.reset));
+				block.append(line);
+			}
+			card.append(block);
+		}
+		card.append(button({ className: 'btn-ghost btn-sm', icon: 'refresh', label: t('Atualizar'), command: 'refreshLimits', focusKey: 'refreshLimits' }));
+		return card;
 	}
 
 	function renderConversations(state) {
@@ -381,6 +464,7 @@
 		});
 		main.append(el('span', 'live-dot' + (tab.active ? ' on' : '')));
 		main.append(el('span', 'row-title', tab.label));
+		main.append(el('span', 'chip provider', 'Claude'));
 		if (tab.active) {
 			main.setAttribute('aria-current', 'true');
 		}
@@ -407,9 +491,7 @@
 			focusKey: 'session:' + session.id,
 		});
 		main.append(el('span', 'row-title', session.title));
-		if (session.provider === 'codex') {
-			main.append(el('span', 'chip provider', 'Codex'));
-		}
+		main.append(el('span', 'chip provider', session.provider === 'codex' ? 'Codex' : 'Claude'));
 		main.append(el('span', 'row-time', shortTime(session.updated)));
 		item.append(main);
 		return item;

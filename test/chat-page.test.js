@@ -77,6 +77,25 @@ function page() {
 		button: (title) => root.querySelectorAll('button').find((node) => node.title === title || node.textContent === title) };
 }
 
+test('os indicadores de uma execução persistem durante atualizações e saem ao concluir', () => {
+	const ui = page();
+	const tool = { kind: 'tool', by: 'claude', name: 'Bash', status: 'running', summary: 'sleep 1' };
+	const tabs = [{ id: '1', title: 'Cliente', provider: 'claude', busy: true }];
+	ui.items([tool]);
+	ui.state({ tabs, busy: true });
+	const marks = () => ['.tab-open', '.call', '.working'].map((selector) =>
+		ui.find(selector).querySelector('.codicon-modifier-spin'));
+	const running = marks();
+	assert.ok(running.every(Boolean));
+	ui.state({ tabs, busy: true, folder: 'projeto' });
+	marks().forEach((mark, index) => assert.equal(mark, running[index]));
+	ui.send({ type: 'item', index: 0, item: { ...tool, status: 'done' } });
+	ui.state({ tabs: [{ ...tabs[0], busy: false }], busy: false });
+	assert.equal(ui.find('.working'), null);
+	assert.equal(ui.find('.codicon-modifier-spin'), null);
+	assert.ok(ui.find('.call.done').querySelector('.codicon-check'));
+});
+
 test('o filtro de comandos continua com o texto e o foco quando os comandos do agente chegam', () => {
 	const ui = page();
 	ui.items(); ui.state();
@@ -89,6 +108,47 @@ test('o filtro de comandos continua com o texto e o foco quando os comandos do a
 	assert.equal(ui.focused(), filter());
 	assert.match(ui.find('.popup').textContent, /\/review/);
 	assert.doesNotMatch(ui.find('.popup').textContent, /Anexar/, 'a lista já abre filtrada');
+});
+
+test('o popup dos limites abre com as barras, pede releitura e não reabre depois de fechado', () => {
+	const ui = page();
+	ui.items(); ui.state();
+	ui.send({ type: 'limits', open: true });
+	assert.match(ui.find('.popup').textContent, /Carregando/);
+	const providers = [{ id: 'claude', name: 'Claude', windows: [{ label: '5 h', percent: 85, reset: 'volta 18:00', high: true }] }];
+	ui.send({ type: 'limits', providers });
+	assert.match(ui.find('.popup').textContent, /Claude5 h85%volta 18:00/);
+	assert.equal(ui.find('progress').value, 85);
+	assert.equal(ui.focused(), ui.button('Atualizar'));
+	ui.button('Atualizar').dispatch('click');
+	assert.equal(ui.messages.at(-1).command, 'refreshLimits');
+	ui.input.focus();
+	ui.send({ type: 'limits', providers });
+	assert.equal(ui.find('.popup').hidden, true);
+});
+
+test('o Markdown do agente vira títulos, citação, listas aninhadas, tarefas e tabela, sem tocar em caminhos', () => {
+	const ui = page();
+	ui.items([{ kind: 'assistant', by: 'claude', text: [
+		'## Card', '', '> **O problema**', '> *Antes: a **Mesa** de 2026*', 'continua a citação', '>', '> 1. Entre', '> 2. Saia', '',
+		'- um', '  - dentro', '- [x] feito', '', '| Ano | Total |', '|:----|------:|', '| 2026 | a \\| b |', '', '---', '',
+		'~~velho~~ em https://x.org/a. Ficam src/**/*.ts, pages/_app.tsx e __init__',
+	].join('\n') }]);
+	const all = (tag) => ui.root.querySelectorAll(tag).map((node) => node.textContent);
+	assert.deepEqual([ui.find('.md-heading').tagName, ui.find('.md-heading').textContent], ['h2', 'Card']);
+	assert.equal(ui.find('blockquote').querySelector('strong').textContent, 'O problema');
+	assert.deepEqual(all('em'), ['Antes: a Mesa de 2026']);
+	assert.match(ui.find('blockquote').textContent, /continua a citação/);
+	assert.equal(ui.find('blockquote').querySelector('ol').children.length, 2);
+	assert.equal(ui.find('ul').children.length, 2);
+	assert.equal(ui.find('ul').children[0].querySelector('ul').textContent, 'dentro');
+	assert.equal(ui.find('li.task').querySelector('input').checked, true);
+	assert.deepEqual([all('th'), all('td')], [['Ano', 'Total'], ['2026', 'a | b']]);
+	assert.equal(ui.find('td.right').textContent, 'a | b');
+	assert.equal(all('hr').length, 1);
+	assert.deepEqual(all('del'), ['velho']);
+	assert.equal(ui.find('a').href, 'https://x.org/a');
+	assert.match(ui.root.textContent, /src\/\*\*\/\*\.ts, pages\/_app\.tsx e __init__/);
 });
 
 test('links com parênteses e colchetes no caminho abrem o caminho inteiro', () => {

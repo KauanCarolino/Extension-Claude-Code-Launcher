@@ -537,7 +537,7 @@ export class ChangesController implements
 		const codexOnly = enable && codexExtension && !vscode.extensions.getExtension('anthropic.claude-code')
 			&& config.get<string>('hookExecutionMode', 'auto') === 'auto';
 		if (codexOnly && !config.get<boolean>('captureCommandChanges', true)) {
-			void vscode.window.showWarningMessage(t('Para registrar mudanças do Codex, ative a captura por comando nas configurações do launcher.'));
+			void vscode.window.showWarningMessage(t('Para registrar mudanças do Codex, ative a captura por comando nas configurações do Agent Lobby.'));
 			return;
 		}
 		const target = codexOnly ? 'codex' : 'claude';
@@ -564,7 +564,7 @@ export class ChangesController implements
 		await this.refresh();
 		if (failed.length) { void vscode.window.showWarningMessage(t('Registro não concluído. {0}', failed.join(' '))); }
 		else { void vscode.window.showInformationMessage(enable ? t('Registro ativado para novas conversas, com política de cópias locais aplicada.') : t('Hooks próprios desligados; configurações alheias preservadas.')); }
-		if (codexReady) { void vscode.window.showInformationMessage(t('Para registrar as mudanças do Codex, aprove os hooks do launcher no /hooks do Codex. Ele só os roda em pastas confiáveis.')); }
+		if (codexReady) { void vscode.window.showInformationMessage(t('Para registrar as mudanças do Codex, aprove os hooks do Agent Lobby no /hooks do Codex. Ele só os roda em pastas confiáveis.')); }
 		if (enable && !failed.length && !this.disposed && !(await this.capture.nodeAvailable())) { void vscode.window.showWarningMessage(t(NODE_MISSING)); }
 	}
 

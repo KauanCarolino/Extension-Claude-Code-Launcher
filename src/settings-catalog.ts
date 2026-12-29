@@ -157,7 +157,7 @@ export async function loadHooks(sources: readonly SettingsSource[]): Promise<{ i
 					items.push({ id: `${source.scope}:${event}:${groupIndex}:${handlerIndex}`, name: describeHandler(handler), scope: source.scope,
 						state: disabled ? 'disabled' : 'active', event: clip(event, 64), matcher: clip(matcher, 80), type: typeof handler.type === 'string' ? clip(handler.type, 32) : '?',
 						file: source.file, keyPath: ['hooks', event], launcher,
-						note: launcher ? t('Criado pelo registro de mudanças do launcher. Use Ativar ou Desligar registro de mudanças.') : '' });
+						note: launcher ? t('Criado pelo registro de mudanças do Agent Lobby. Use Ativar ou Desligar registro de mudanças.') : '' });
 				});
 			});
 		}

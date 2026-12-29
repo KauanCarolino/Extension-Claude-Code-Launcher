@@ -2,7 +2,7 @@
 
 The chat is provided by the official Claude Code (`anthropic.claude-code`) and Codex (`openai.chatgpt`) extensions. You only need one of them.
 
-The launcher brings together in one place:
+Agent Lobby brings together in one place:
 
 - shortcuts to open the chat in the sidebar or in editor tabs;
 - your project conversations, ready to resume;

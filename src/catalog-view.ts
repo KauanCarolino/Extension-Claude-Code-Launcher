@@ -471,7 +471,7 @@ export const hooksSource: Source<HookHandlerInfo & Item> = {
 	view: ({ id, name, scope, state, event, matcher, type, note, launcher }) => ({
 		id, name, scope, state, note, canToggle: false, canDelete: false,
 		tags: [{ text: event, tone: '' }, ...(matcher ? [{ text: matcher, tone: 'off' }] : []), ...(type !== 'command' ? [{ text: type, tone: 'off' }] : []),
-			...(launcher ? [{ text: t('launcher'), tone: 'accent' }] : [])],
+			...(launcher ? [{ text: 'Agent Lobby', tone: 'accent' }] : [])],
 	}),
 	open: async (hook) => { await openMcpEntry(hook.file, hook.keyPath); },
 	reveal: async (hook) => { await reveal(hook.file); },

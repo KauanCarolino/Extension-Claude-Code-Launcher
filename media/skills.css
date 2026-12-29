@@ -52,7 +52,9 @@ select.set-input { color: var(--vscode-dropdown-foreground); background: var(--v
 .set-disk { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin: 8px 0 12px; }
 .set-pie { flex: none; width: 88px; height: 88px; }
 .set-slice { fill: none; stroke-width: 48; }
-.set-slice.claude { stroke: var(--accent); }
+.set-slice.codex { stroke: var(--provider-codex); }
+.set-swatch.codex { background: var(--provider-codex); }
+.set-slice.claude { stroke: var(--provider-claude); }
 .set-slice.other { stroke: var(--muted); }
 .set-slice.free { stroke: var(--surface-strong); }
 .set-pie-edge { fill: none; stroke: var(--muted); stroke-width: 1; pointer-events: none; }
@@ -60,6 +62,6 @@ select.set-input { color: var(--vscode-dropdown-foreground); background: var(--v
 .set-disk-item { display: grid; grid-template-columns: auto 1fr; column-gap: 6px; align-items: center; }
 .set-disk-item .set-desc { grid-column: 2; margin: 0; }
 .set-swatch { width: 10px; height: 10px; border: 1px solid var(--muted); border-radius: 2px; forced-color-adjust: none; }
-.set-swatch.claude { background: var(--accent); }
+.set-swatch.claude { background: var(--provider-claude); }
 .set-swatch.other { background: var(--muted); }
 .set-swatch.free { background: var(--surface-strong); }

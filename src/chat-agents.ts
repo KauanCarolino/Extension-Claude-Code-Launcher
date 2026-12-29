@@ -260,6 +260,70 @@ function mcpReply(mode: unknown, schema: Json, decision: Decision, answers: Chat
 	})) };
 }
 
+// ---- Limites das assinaturas ---------------------------------------------------------
+
+/** Uma janela de cota: quanto dela já foi usado e quando volta. */
+export interface UsageWindow { minutes: number; percent: number; resetsAt?: number }
+
+/** A resposta de `get_usage`. `undefined`: a conta não informa limites de assinatura (chave de API, por exemplo). */
+export function claudeUsage(response: unknown): UsageWindow[] | undefined {
+	const data = object(response), limits = object(data.rate_limits);
+	if (data.rate_limits_available !== true) { return undefined; }
+	const windows = ([['five_hour', 300], ['seven_day', 10080]] as const).flatMap(([key, minutes]): UsageWindow[] => {
+		const window = object(limits[key]);
+		return typeof window.utilization === 'number' ? [{ minutes, percent: window.utilization, resetsAt: Date.parse(str(window.resets_at)) || undefined }] : [];
+	});
+	return windows.length ? windows : undefined;
+}
+
+/** A resposta de `account/rateLimits/read`, com o horário em segundos. */
+export function codexUsage(response: unknown): UsageWindow[] | undefined {
+	const limits = object(object(response).rateLimits);
+	const windows = ['primary', 'secondary'].flatMap((key): UsageWindow[] => {
+		const window = object(limits[key]);
+		return typeof window.usedPercent === 'number' ? [{ minutes: Number(window.windowDurationMins) || 0, percent: window.usedPercent, resetsAt: Number(window.resetsAt) * 1000 || undefined }] : [];
+	});
+	return windows.length ? windows : undefined;
+}
+
+/** Um processo só para perguntar os limites: não abre conversa nem chama modelo. */
+class UsageProbe extends JsonLinesAgent {
+	constructor(private readonly provider: ProviderId, options: AgentOptions) {
+		super(options, provider === 'claude' ? ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose'] : ['app-server']);
+	}
+
+	protected request(id: string, method: string, params: Json): Json {
+		return this.provider === 'claude' ? { type: 'control_request', request_id: id, request: { subtype: method, ...params } } : { id, method, params };
+	}
+
+	protected receive(message: Json): void {
+		if (this.provider === 'claude') {
+			if (message.type !== 'control_response') { return; }
+			const response = object(message.response);
+			this.settle(str(response.request_id), object(response.response), response.subtype === 'error' ? str(response.error) : undefined);
+		} else if (message.method === undefined && message.id !== undefined) {
+			this.settle(String(message.id), object(message.result), message.error ? str(object(message.error).message) || 'error' : undefined);
+		}
+	}
+
+	async read(): Promise<UsageWindow[] | undefined> {
+		if (this.provider === 'claude') {
+			await this.call('initialize');
+			return claudeUsage(await this.call('get_usage'));
+		}
+		await this.call('initialize', { clientInfo: { name: 'launcher-for-claude-code', title: 'Agent Lobby', version: '1' }, capabilities: null });
+		this.write({ method: 'initialized' });
+		return codexUsage(await this.call('account/rateLimits/read'));
+	}
+}
+
+/** Fora do projeto, para os hooks dele não rodarem só por causa desta consulta. */
+export async function readUsage(provider: ProviderId, bin: string, timeout = 30_000): Promise<UsageWindow[] | undefined> {
+	const probe = new UsageProbe(provider, { bin, cwd: os.tmpdir(), emit: () => undefined });
+	const timer = setTimeout(() => probe.dispose(), timeout);
+	try { return await probe.read(); } finally { clearTimeout(timer); probe.dispose(); }
+}
+
 // ---- Claude Code ---------------------------------------------------------------------
 
 const IMAGE_TYPES: Record<string, string> = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp' };
@@ -668,7 +732,7 @@ export class CodexAgent extends JsonLinesAgent implements ChatAgent {
 	protected request(id: string, method: string, params: Json): Json { return { id, method, params }; }
 
 	async start(): Promise<ChatStart> {
-		const initialize = (capabilities: Json | null) => this.call('initialize', { clientInfo: { name: 'launcher-for-claude-code', title: 'Launcher for Claude Code & Codex', version: '1' },
+		const initialize = (capabilities: Json | null) => this.call('initialize', { clientInfo: { name: 'launcher-for-claude-code', title: 'Agent Lobby', version: '1' },
 			capabilities });
 		// Sem isto o Codex recusa os pedidos que encerram um comando em segundo plano. Uma versão que não o aceite segue sem eles.
 		await initialize({ experimentalApi: true }).catch(() => initialize(null));

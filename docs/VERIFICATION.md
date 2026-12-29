@@ -1,6 +1,6 @@
 # Verification and compatibility
 
-Verification details for Launcher for Claude Code & Codex, kept out of the README so it stays short. The full behavior is in the [reference](REFERENCE.md). [Versão em português](VERIFICACAO.md).
+Verification details for Agent Lobby, kept out of the README so it stays short. The full behavior is in the [reference](REFERENCE.md). [Versão em português](VERIFICACAO.md).
 
 ## Verification scope
 
@@ -18,7 +18,7 @@ The Node tests also load the view pages in Portuguese and with the English dicti
 
 ## Remote environments
 
-The launcher and the official extension are workspace extensions: in a remote window, both run on the workspace host, and the hook uses that host's `node` and `~/.claude`. This follows from the manifest (`extensionKind: ["workspace"]` in the launcher; the official extension does not declare `extensionKind` and, since it runs code, stays on the workspace) and has not been exercised in a real remote window: WSL, Remote-SSH, Dev Containers and Codespaces **have no automated test**.
+Agent Lobby and the official extension are workspace extensions: in a remote window, both run on the workspace host, and the hook uses that host's `node` and `~/.claude`. This follows from the manifest (`extensionKind: ["workspace"]` in Agent Lobby; the official extension does not declare `extensionKind` and, since it runs code, stays on the workspace) and has not been exercised in a real remote window: WSL, Remote-SSH, Dev Containers and Codespaces **have no automated test**.
 
 What was verified on 2026-11-22, in 1.2.9:
 

@@ -6,6 +6,7 @@ import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { CHAT_MODES, ClaudeAgent, CodexAgent, COMPACT_COMMAND, findCodex, PONYTAIL_COMMAND, rewindPoint, saysGone, type ChatAgent, type ChatAnswers, type ChatBand, type ChatChoice, type ChatCommand, type ChatContext, type ChatEvent, type ChatField, type ChatModel, type Decision, type ProviderId } from './chat-agents';
 import { isFile } from './catalog';
+import type { LimitsController } from './limits';
 import type { ChangesController } from './changes';
 import { CODEX_SESSION_PREFIX, listCodexSessionsAsync, localCodexHome } from './codex-sessions';
 import { assessResourceScope, MAX_PASTE_BYTES, validateMessage, type HistoryMessage } from './history';
@@ -869,6 +870,8 @@ export class ChatController implements vscode.WebviewViewProvider, vscode.Dispos
 	/** Reserva na barra de atividades, para o editor que não aceita contêineres na secundária. */
 	private static readonly sidebarViewId = 'claude-code-launcher.chatSidebar';
 	private view: vscode.WebviewView | undefined;
+	private readonly placed: Promise<string>;
+	private limitsWanted = false;
 	private lastTab = 0;
 	private tabs: Conversation[];
 	private active: Conversation;
@@ -890,7 +893,8 @@ export class ChatController implements vscode.WebviewViewProvider, vscode.Dispos
 	constructor(private readonly context: vscode.ExtensionContext, private readonly preferred: () => ProviderId,
 		private readonly logins: Pick<LoginController, 'signedOut' | 'notInstalled' | 'onDidChange' | 'refresh' | 'signIn'>,
 		/** Os arquivos que a IA mudou, para voltá-los junto com a conversa. */
-		readonly changes?: Pick<ChangesController, 'rewindPlan' | 'rewindFiles'>) {
+		readonly changes?: Pick<ChangesController, 'rewindPlan' | 'rewindFiles'>,
+		private readonly limits?: Pick<LimitsController, 'report' | 'refresh'>) {
 		const stored = context.workspaceState.get<SavedTabs>(TABS_KEY);
 		this.tabs = (stored?.tabs ?? []).flatMap((tab) => {
 			const folder = tab.folder ?? stored?.folder;
@@ -903,7 +907,7 @@ export class ChatController implements vscode.WebviewViewProvider, vscode.Dispos
 		this.active = this.tabs.find((tab) => tab.id === stored?.active) ?? this.tabs[0];
 		this.trackEditor(vscode.window.activeTextEditor);
 		for (const id of [ChatController.viewId, ChatController.sidebarViewId]) { this.subscriptions.push(vscode.window.registerWebviewViewProvider(id, this)); }
-		void this.placeView();
+		this.placed = this.placeView();
 		this.subscriptions.push(this.logChanged, vscode.workspace.registerTextDocumentContentProvider(TASK_SCHEME, {
 			onDidChange: this.logChanged.event,
 			provideTextDocumentContent: async (uri) => {
@@ -927,9 +931,26 @@ export class ChatController implements vscode.WebviewViewProvider, vscode.Dispos
 	}
 
 	/** O editor só cria o comando do contêiner que aceitou. O Cursor e o VS Code antigo recusam o da barra secundária, e a view cairia no Explorer. */
-	private async placeView(): Promise<void> {
+	private async placeView(): Promise<string> {
 		const accepted = (await vscode.commands.getCommands(true)).includes('workbench.view.extension.claude-code-launcher-chat');
 		await vscode.commands.executeCommand('setContext', 'claudeCodeLauncher.chatInSidebar', !accepted);
+		return accepted ? ChatController.viewId : ChatController.sidebarViewId;
+	}
+
+	/** O botão da barra de status: mostra o chat e sobe o popup dos limites. */
+	async showLimits(): Promise<void> {
+		// Uma página escondida é recriada ao aparecer: só a que já está à vista recebe agora, a outra no `ready`.
+		const visible = this.view?.visible;
+		this.limitsWanted = !visible;
+		await vscode.commands.executeCommand(`${await this.placed}.focus`);
+		if (visible) { await this.postLimits(true); }
+	}
+
+	private async postLimits(open: boolean, force = false): Promise<void> {
+		// Sem `providers` a página mostra que está lendo; uma leitura recente chega logo em seguida.
+		this.post({ type: 'limits', open });
+		await this.limits?.refresh(force);
+		this.post({ type: 'limits', providers: this.limits?.report ?? [] });
 	}
 
 	has(tab: Conversation): boolean { return this.tabs.includes(tab); }
@@ -1081,7 +1102,14 @@ export class ChatController implements vscode.WebviewViewProvider, vscode.Dispos
 		switch (command) {
 			case 'task': this.openTask = message.id ? { tab: tab.id, id: message.id } : undefined; this.postTasks(); return;
 			case 'taskLog': await this.openLog(tab, message.id ?? ''); return;
-			case 'ready': this.openTask = undefined; this.select(this.active); this.checkLogin(); await this.active.ensureAgent(); return;
+			case 'ready':
+				this.openTask = undefined;
+				this.select(this.active);
+				if (this.limitsWanted) { this.limitsWanted = false; void this.postLimits(true); }
+				this.checkLogin();
+				await this.active.ensureAgent();
+				return;
+			case 'refreshLimits': await this.postLimits(false, true); return;
 			case 'login': if (key === 'claude' || key === 'codex') { await this.logins.signIn(key); } return;
 			case 'new': await this.open(this.create(undefined, undefined, undefined, tab.available ? tab.folder : this.folder())); return;
 			case 'folder': {

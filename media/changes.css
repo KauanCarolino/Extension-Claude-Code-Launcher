@@ -1,4 +1,4 @@
-/* Painel "Mudanças do Claude". Base (tokens, botões, selos, avisos) em base.css. */
+/* Painel "Mudanças da IA". Base (tokens, botões, selos, avisos) em base.css. */
 
 :root {
 	--add-line: var(--vscode-diffEditor-insertedLineBackground, rgba(155, 185, 85, 0.15));
@@ -196,8 +196,6 @@ body.wide .toolbar {
 
 .files-title .count {
 	margin-left: 2px;
-	background: var(--accent);
-	color: var(--vscode-button-foreground, #fff);
 }
 
 .chevron-target .codicon-chevron-right,
@@ -911,7 +909,7 @@ body.wide .toolbar {
 	width: 7px;
 	height: 7px;
 	border-radius: 50%;
-	background: var(--accent);
+	background: var(--pending-fg);
 }
 
 .entry-file {
