@@ -1,19 +1,21 @@
-# Launcher for Claude Code & Codex
+# Agent Lobby
+
+Formerly Launcher for Claude Code & Codex.
 
 [Leia em português](https://github.com/KauanCarolino/Extension-Claude-Code-Launcher/blob/main/README.pt-BR.md)
 
-Open Claude Code or Codex in VS Code and Cursor and review changes file by file.
+Claude Code and Codex in one chat, inside VS Code and Cursor: switch agents without starting over, resume conversations, team them up on a task (experimental), review changes file by file and manage skills, plugins, rules, agents, MCP servers, permissions and hooks.
 
 Independent extension: it is not made or maintained by Anthropic or OpenAI. "Claude" and "Claude Code" are trademarks of Anthropic; "Codex" is a trademark of OpenAI.
 
-![Reviewing a request: open a change, compare side by side, accept everything](https://raw.githubusercontent.com/KauanCarolino/Extension-Claude-Code-Launcher/main/docs/images/review.gif)
+![Claude Code and Codex in the same chat](https://raw.githubusercontent.com/KauanCarolino/Extension-Claude-Code-Launcher/main/docs/images/chat.png)
 
 ## What it does
 
-- **Open chat** from the editor title icon or the status bar. Under **Settings → General → Default chat**, choose `codex`, `claude` or `auto`. With `auto`, the launcher uses Claude Code when available and Codex when only Codex is installed. In **Conversations**, resume project chats or start a new one with either extension.
-- **Chat in the launcher's own sidebar.** The **Launcher Chat** view, in the secondary sidebar next to Claude Code and Codex, brings both agents to the same message box: pick Claude Code or Codex, the model, the effort and the permission mode, use commands with `/` and attach files and images. Each conversation has its own tab, where you can switch between the two agents without starting over, and messages sent during a reply wait in a queue. It uses the program and sign-in of the official extensions.
-- **Reviews Claude's changes.** Every file Claude edits shows up in **Changes**, grouped by your request, with the diff and what Claude said before editing. Accept or reject a whole file, a single hunk or a whole request, in the panel or right in the editor, and undo a reject.
-- **Captures what commands changed.** Formatters, `npm install`, code generators and MCP tools change files without going through Claude's edit tools. At the end of each Claude reply, the launcher compares the project with how it was when you sent the request and lists those changes as **Changed by a command**, ready to review and reject. With Codex on the machine, the change log installs the same capture for Codex, so the files it changes show up the same way once you approve the hooks in Codex's `/hooks`.
+- **Open chat** from the editor title icon or the status bar. Under **Settings → General → Default chat**, choose `codex`, `claude` or `auto`. With `auto`, Agent Lobby uses Claude Code when available and Codex when only Codex is installed. In **Conversations**, resume project chats or start a new one with either extension.
+- **Chat in Agent Lobby's own sidebar.** The **Agent Lobby Chat** view, in the secondary sidebar next to Claude Code and Codex, brings both agents to the same message box: pick Claude Code or Codex, the model, the effort and the permission mode, use commands with `/` and attach files and images. Each conversation has its own tab, where you can switch between the two agents without starting over, and messages sent during a reply wait in a queue. It uses the program and sign-in of the official extensions.
+- **Reviews AI changes.** Captured edits from Claude Code and Codex show up in **Changes**, grouped by your request and accompanied by a diff. For Claude Code, the panel also shows any explanation captured before the edit. Accept or reject a whole file, a single hunk or a whole request, in the panel or right in the editor, and undo a reject.
+- **Captures what commands changed.** Formatters, `npm install`, code generators and MCP tools change files without going through Claude's edit tools. At the end of each Claude reply, Agent Lobby compares the project with how it was when you sent the request and lists those changes as **Changed by a command**, ready to review and reject. With Codex on the machine, the change log installs the same capture for Codex, so the files it changes show up the same way once you approve the hooks in Codex's `/hooks`.
 - **Copies a summary for your PR.** One click puts a Markdown summary of the changes, grouped by request, on the clipboard.
 - **Manages skills, plugins, rules, agents, MCP servers, permissions and hooks** in tabs of their own, including in multi-root workspaces. The Skills, Rules and MCP tabs also show Codex's skills, `AGENTS.md` files and MCP servers.
 - Chat restores interrupted and queued requests paused. Each tab can have its own folder and title. Use @ to add context and Ctrl+F or Cmd+F to find messages.
@@ -23,13 +25,17 @@ Independent extension: it is not made or maintained by Anthropic or OpenAI. "Cla
 
 Each official extension handles its own chat, sign-in, models and permissions.
 
-| Changes in the sidebar | Conversations | Permissions |
+| Conversations | Claude + Codex team | Change review |
 | --- | --- | --- |
-| ![Changes in the sidebar](https://raw.githubusercontent.com/KauanCarolino/Extension-Claude-Code-Launcher/main/docs/images/changes-sidebar.png) | ![Conversations](https://raw.githubusercontent.com/KauanCarolino/Extension-Claude-Code-Launcher/main/docs/images/conversations.png) | ![Permissions](https://raw.githubusercontent.com/KauanCarolino/Extension-Claude-Code-Launcher/main/docs/images/permissions.png) |
+| ![Conversations](https://raw.githubusercontent.com/KauanCarolino/Extension-Claude-Code-Launcher/main/docs/images/conversations.png) | ![Claude + Codex team](https://raw.githubusercontent.com/KauanCarolino/Extension-Claude-Code-Launcher/main/docs/images/orchestrator.png) | ![Change review](https://raw.githubusercontent.com/KauanCarolino/Extension-Claude-Code-Launcher/main/docs/images/changes-sidebar.png) |
+
+| MCP servers | Permissions |
+| --- | --- |
+| ![MCP servers](https://raw.githubusercontent.com/KauanCarolino/Extension-Claude-Code-Launcher/main/docs/images/mcp.png) | ![Permissions](https://raw.githubusercontent.com/KauanCarolino/Extension-Claude-Code-Launcher/main/docs/images/permissions.png) |
 
 ## Getting started
 
-The walkthrough (**Launcher for Claude Code & Codex: Open the Walkthrough**) opens on install and takes you through these steps:
+The walkthrough (**Agent Lobby: Open the Walkthrough**) opens on install and takes you through these steps:
 
 1. Install and open the official Claude Code or Codex extension.
 2. Sign in to the account of the agent you are going to use.
@@ -45,7 +51,7 @@ The walkthrough (**Launcher for Claude Code & Codex: Open the Walkthrough**) ope
 
 ## Privacy and local data
 
-- Review history stays on your disk. Launcher Chat and the Orchestrator use Claude Code and Codex to send requests to Anthropic or OpenAI. **By default, when chat reaches a usage limit, the other provider receives the request, attachments and conversation context.** To prevent automatic transfers, turn off **Settings → General → Switch agents at the usage limit** before sending your request.
+- Review history stays on your disk. Agent Lobby Chat and the Orchestrator use Claude Code and Codex to send requests to Anthropic or OpenAI. **By default, when chat reaches a usage limit, the other provider receives the request, attachments and conversation context.** To prevent automatic transfers, turn off **Settings → General → Switch agents at the usage limit** before sending your request.
 - For Claude Code, the change log adds hooks to the project's `.claude/settings.local.json` and keeps copies in `.claude/launcher-changes/`, which gets its own `.gitignore`. The hook only observes: it never approves or blocks a tool, and it never runs anything from your project. For Codex, it writes the turn hooks to `.codex/hooks.json`, which git does not ignore: do not commit it, because the script path belongs to your machine.
 - To capture what commands changed, the hook notes the project state when you send a request and keeps copies of text files, within half of the storage budget and up to 2,000 files. `.git`, `node_modules`, `.claude` and what the project's `.gitignore` files list (in any folder, with `!` negations) are skipped. Turn it off with `claudeCodeLauncher.captureCommandChanges`.
 - `.env` files, private keys, certificates and credential files are never copied (`claudeCodeLauncher.historyExcludedPatterns`). Reviewed history is cleaned up after 30 days.
@@ -53,14 +59,14 @@ The walkthrough (**Launcher for Claude Code & Codex: Open the Walkthrough**) ope
 
 ## Remote windows, WSL and containers
 
-The launcher runs where your workspace is, like the official extension: in WSL, over SSH or in a dev container, the hook uses that machine's `node` and conversations live in that machine's `~/.claude`. Install Node.js 22+ there. **Reveal in file manager** reveals in the Explorer instead (or copies the path), and where the file system has no trash, rejecting a created file stops and asks you to delete it by hand: the launcher never deletes permanently.
+Agent Lobby runs where your workspace is, like the official extension: in WSL, over SSH or in a dev container, the hook uses that machine's `node` and conversations live in that machine's `~/.claude`. Install Node.js 22+ there. **Reveal in file manager** reveals in the Explorer instead (or copies the path), and where the file system has no trash, rejecting a created file stops and asks you to delete it by hand: Agent Lobby never deletes permanently.
 
 ## Requirements
 
 - VS Code 1.94 or later, or a compatible Cursor.
 - The official Claude Code (`anthropic.claude-code`) or Codex (`openai.chatgpt`) extension to open its chat.
 - Node.js 22 or later on the `PATH` of the machine where the workspace is, for the change log.
-- A trusted workspace. The launcher stays off in Restricted Mode.
+- A trusted workspace. Agent Lobby stays off in Restricted Mode.
 - For the Orchestrator tab only: `git`, the Claude Code CLI (`claude`) or the Codex CLI (`codex`) signed in with a subscription, and `gh` signed in to open PRs. The tab checks each one before it calls a model.
 
 ## Settings
@@ -73,8 +79,8 @@ The launcher runs where your workspace is, like the official extension: in WSL, 
 | `claudeCodeLauncher.historyExcludedPatterns` | sensitive files | Paths that are never copied into the history |
 | `claudeCodeLauncher.historyRetentionDays` | `30` | Days to keep reviewed history; `0` keeps it |
 | `claudeCodeLauncher.historyMaxStorageMB` | `128` | Storage budget; new captures pause when it is reached |
-| `claudeCodeLauncher.manageEditorGroups` | `false` | Lets the launcher keep file tabs out of the chat's editor group |
-| `claudeCodeLauncher.chat.autoTransfer` | `true` | At a usage limit, Launcher Chat waits for subagents to finish, asks before stopping background commands and sends the request, attachments and recent context to the other provider (Anthropic or OpenAI). If both reach their limits, keep the tab open to resume at the earliest known reset. Use **Stop** to cancel. If no reset time is known, resume from the queue. |
+| `claudeCodeLauncher.manageEditorGroups` | `false` | Lets Agent Lobby keep file tabs out of the chat's editor group |
+| `claudeCodeLauncher.chat.autoTransfer` | `true` | At a usage limit, Agent Lobby Chat waits for subagents to finish, asks before stopping background commands and sends the request, attachments and recent context to the other provider (Anthropic or OpenAI). If both reach their limits, keep the tab open to resume at the earliest known reset. Use **Stop** to cancel. If no reset time is known, resume from the queue. |
 | `claudeCodeLauncher.defaultChat` | `auto` | Chat for shortcuts and new tabs |
 | `claudeCodeLauncher.showStatusBarItem` | `true` | Shows the default chat in the status bar |
 | `claudeCodeLauncher.hookExecutionMode` | `auto` | How the hook is registered; `disabled` turns it off |

@@ -210,7 +210,7 @@ class LauncherViewProvider implements vscode.WebviewViewProvider, vscode.Disposa
 	<link rel="stylesheet" href="${style}" />
 	<link rel="stylesheet" href="${skillsStyle}" />
 	<link rel="stylesheet" href="${orchestraStyle}" />
-	<title>Claude Code</title>
+	<title>Agent Lobby</title>
 </head>
 <body>
 	<div id="root" data-permissions-tab="${tabs.permissions}" data-hooks-tab="${tabs.hooks}"><p class="loading muted"><span class="codicon codicon-loading codicon-modifier-spin"></span> ${t('Carregando…')}</p></div>
@@ -435,7 +435,7 @@ export function activate(context: vscode.ExtensionContext): void {
 	}
 
 	const statusItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
-	statusItem.name = 'Launcher for Claude Code & Codex';
+	statusItem.name = 'Agent Lobby';
 	statusItem.command = 'claude-code-launcher.openSidebar';
 	const showStatusItem = () => {
 		const codex = prefersCodex();

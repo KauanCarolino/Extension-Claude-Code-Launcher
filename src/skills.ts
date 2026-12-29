@@ -78,7 +78,7 @@ export async function setSkillEnabled(skill: SkillInfo, enabled: boolean): Promi
 	if (skill.scope === 'claudeai') { throw new Error(t('Skills do claude.ai são somente leitura.')); }
 	const from = path.join(skill.dir, enabled ? DISABLED_FILE : SKILL_FILE);
 	const to = path.join(skill.dir, enabled ? SKILL_FILE : DISABLED_FILE);
-	if (!(await exists(from))) { throw new Error(enabled ? t('A skill já está ativa ou foi alterada fora do launcher.') : t('A skill já está desativada ou foi alterada fora do launcher.')); }
+	if (!(await exists(from))) { throw new Error(enabled ? t('A skill já está ativa ou foi alterada fora do Agent Lobby.') : t('A skill já está desativada ou foi alterada fora do Agent Lobby.')); }
 	if (await exists(to)) { throw new Error(t('Já existe {0} nesta pasta.', path.basename(to))); }
 	await fs.rename(from, to);
 }

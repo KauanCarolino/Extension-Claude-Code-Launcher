@@ -27,16 +27,16 @@
 	};
 	// Abas além de Conversas: Skills, Orquestrador e Configurações têm desenho próprio; as outras usam catalog.js.
 	const TABS = [
-		['chats', 'comment', t('Conversas')],
-		['skills', 'sparkle', t('Skills')],
-		['plugins', 'extensions', t('Plugins')],
-		['rules', 'law', t('Regras')],
-		['agents', 'hubot', t('Agentes')],
-		['mcp', 'plug', t('MCP')],
-		['permissions', 'shield', t('Permissões')],
-		['hooks', 'zap', t('Hooks')],
-		['orchestra', 'rocket', t('Orquestrador')],
-		['settings', 'settings-gear', t('Configurações')],
+		['chats', t('Conversas')],
+		['skills', t('Skills')],
+		['plugins', t('Plugins')],
+		['rules', t('Regras')],
+		['agents', t('Agentes')],
+		['mcp', t('MCP')],
+		['permissions', t('Permissões')],
+		['hooks', t('Hooks')],
+		['orchestra', t('Orquestrador')],
+		['settings', t('Configurações')],
 	];
 	const catalogStates = {};
 	let optionalTabs = { permissions: root.dataset.permissionsTab !== 'false', hooks: root.dataset.hooksTab !== 'false' };
@@ -55,7 +55,9 @@
 			if (!visibleTabs().some(([id]) => id === tab)) {
 				setTab('chats');
 			} else {
+				const focus = captureFocus();
 				root.querySelector('.tabbar')?.replaceWith(renderTabs());
+				restoreFocus(focus);
 			}
 		} else if (data.type === 'state') {
 			lastState = data;
@@ -200,7 +202,9 @@
 		} else if (lastState) {
 			render(lastState);
 		} else {
+			const focus = captureFocus();
 			root.replaceChildren(renderTabs());
+			restoreFocus(focus);
 		}
 	}
 
@@ -273,24 +277,32 @@
 		}
 	}
 
-	// Barra de abas: a ativa mostra o nome, as outras só o ícone.
 	function renderTabs() {
-		const bar = el('div', 'tabbar');
-		bar.setAttribute('role', 'tablist');
-		for (const [target, name, label] of visibleTabs()) {
-			const active = tab === target;
-			const item = el('button', 'tabbar-tab' + (active ? ' active' : ''));
-			item.type = 'button';
-			item.setAttribute('role', 'tab');
-			item.setAttribute('aria-selected', String(active));
-			item.title = label;
-			item.setAttribute('aria-label', label);
-			item.dataset.focusKey = 'tabbar:' + target;
-			item.append(icon(name));
-			if (active) { item.append(el('span', null, label)); }
-			item.addEventListener('click', () => setTab(target));
-			bar.append(item);
+		const bar = el('nav', 'tabbar');
+		bar.setAttribute('aria-label', t('Áreas do Agent Lobby'));
+		const [[, chatsLabel], ...areas] = visibleTabs();
+		const chats = el('button', 'tabbar-tab');
+		chats.type = 'button';
+		chats.dataset.focusKey = 'tabbar:chats';
+		if (tab === 'chats') { chats.setAttribute('aria-current', 'page'); }
+		chats.append(icon('comment'), el('span', null, chatsLabel));
+		chats.addEventListener('click', () => setTab('chats'));
+
+		const select = el('select', 'tabbar-select');
+		select.dataset.focusKey = 'tabbar:areas';
+		select.setAttribute('aria-label', t('Mais áreas'));
+		const placeholder = el('option', null, t('Mais áreas'));
+		placeholder.value = '';
+		placeholder.disabled = true;
+		select.append(placeholder);
+		for (const [target, label] of areas) {
+			const option = el('option', null, label);
+			option.value = target;
+			select.append(option);
 		}
+		select.value = tab === 'chats' ? '' : tab;
+		select.addEventListener('change', () => { if (select.value) { setTab(select.value); } });
+		bar.append(chats, select);
 		return bar;
 	}
 
@@ -298,7 +310,7 @@
 		const box = el('div', 'empty-state');
 		box.append(icon('sparkle'));
 		box.append(el('p', 'empty-title', t('Instale uma extensão de chat')));
-		box.append(el('p', null, t('O launcher trabalha com o Claude Code e o Codex. Instale um deles para iniciar e retomar conversas.')));
+		box.append(el('p', null, t('O Agent Lobby trabalha com o Claude Code e o Codex. Instale um deles para iniciar e retomar conversas.')));
 		box.append(button({ className: 'btn-primary', icon: 'cloud-download', label: t('Instalar Claude Code'), command: 'install', focusKey: 'install' }));
 		box.append(button({ className: 'btn-primary', icon: 'extensions', label: t('Ver Codex na loja'), command: 'codexStore', focusKey: 'codexStore' }));
 		return box;
@@ -381,6 +393,7 @@
 		});
 		main.append(el('span', 'live-dot' + (tab.active ? ' on' : '')));
 		main.append(el('span', 'row-title', tab.label));
+		main.append(el('span', 'chip provider', 'Claude'));
 		if (tab.active) {
 			main.setAttribute('aria-current', 'true');
 		}
@@ -407,9 +420,7 @@
 			focusKey: 'session:' + session.id,
 		});
 		main.append(el('span', 'row-title', session.title));
-		if (session.provider === 'codex') {
-			main.append(el('span', 'chip provider', 'Codex'));
-		}
+		main.append(el('span', 'chip provider', session.provider === 'codex' ? 'Codex' : 'Claude'));
 		main.append(el('span', 'row-time', shortTime(session.updated)));
 		item.append(main);
 		return item;

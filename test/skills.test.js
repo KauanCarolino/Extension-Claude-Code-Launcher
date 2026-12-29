@@ -93,7 +93,7 @@ test('ativar e desativar recusam estados inconsistentes sem apagar nada', async 
   writeSkill(root, 'mudou', 'x');
   const [, mudou] = await scanSkills(root, 'project');
   fs.renameSync(path.join(root, 'mudou', SKILL_FILE), path.join(root, 'mudou', DISABLED_FILE));
-  await assert.rejects(setSkillEnabled(mudou, false), /alterada fora do launcher/);
+  await assert.rejects(setSkillEnabled(mudou, false), /alterada fora do Agent Lobby/);
   assert.equal(fs.existsSync(path.join(root, 'mudou', DISABLED_FILE)), true);
 
   fs.mkdirSync(path.join(root, 'vazia'));

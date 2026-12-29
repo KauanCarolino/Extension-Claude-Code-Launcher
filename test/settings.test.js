@@ -129,8 +129,11 @@ test('o cache soma só as pastas descartáveis e separa as sessões inteiras sem
   for (const kept of ['projects/p/conversa.jsonl', 'file-history/s/a@v1', 'plugins/cache/x/y', '.credentials.json', 'settings.json', 'plans/p.md']) { write(path.join(config, kept), 1000); }
   age(path.join(config, 'projects')); write(path.join(config, 'projects', 'p', 'conversa-ativa.jsonl'), 1); write(path.join(config, 'sessions', '123.json'), 0); fs.writeFileSync(path.join(config, 'sessions', '123.json'), JSON.stringify({ pid: 123, sessionId: 'aberta' }));
   age(path.join(config, 'file-history')); age(path.join(config, 'plugins'));
+  age(write(path.join(base, '.codex/cache/old'), 10));
+  write(path.join(base, '.codex/models_cache.json'), 4);
+  write(path.join(base, '.codex/sessions/private'), 100);
   const report = await claudeCache.scanClaudeCache(places, Date.now(), config);
-  assert.deepEqual(report.places.map((place) => place.bytes), [165, 7, 3]);
+  assert.deepEqual(report.places.map((place) => place.bytes), [165, 7, 3, 14]);
   assert.deepEqual(report.unused.map((item) => [path.relative(base, item.path), item.bytes]).sort(), [
     [path.relative(base, path.join(temp, 'p', 'velha')), 100], [path.relative(base, path.join(places[1].roots[0], 'proj')), 7],
     [path.relative(base, path.join(config, 'shell-snapshots', 's.sh')), 3]].sort());
@@ -164,7 +167,7 @@ test('limpar o cache exige confirmação, confere cada item de novo e segue depo
   assert.deepEqual(empty.warnings, [], 'sem nada para limpar, não pergunta');
 });
 
-test('o disco vira três fatias que somam o total, com a porcentagem de cada uma', async () => {
+test('o disco vira quatro fatias que somam o total, com a porcentagem de cada uma', async () => {
   const GB = 1024 ** 3, parts = async (bytes, disk) => {
     const f = fixture({ cache: { ...EMPTY_CACHE, scanClaudeCache: async () => ({ places: [{ label: 'Logs do Claude Code', bytes }], unused: [], disk }) } });
     await f.controller.handle('settings.refresh');
@@ -172,7 +175,7 @@ test('o disco vira três fatias que somam o total, com a porcentagem de cada uma
   };
   const disk = await parts(5 * GB, { total: 200 * GB, free: 50 * GB });
   assert.equal(disk.total, '200 GB');
-  assert.deepEqual(disk.parts.map(({ id, percent, size }) => [id, percent, size]), [['claude', '2,5%', '5 GB'], ['other', '72,5%', '145 GB'], ['free', '25%', '50 GB']]);
+  assert.deepEqual(disk.parts.map(({ id, percent, size }) => [id, percent, size]), [['claude', '2,5%', '5 GB'], ['codex', '0%', '0 KB'], ['other', '72,5%', '145 GB'], ['free', '25%', '50 GB']]);
   assert.equal(disk.parts.reduce((sum, { share }) => sum + share, 0), 1);
   assert.equal((await parts(1024, { total: 200 * GB, free: 50 * GB })).parts[0].percent, 'menos de 0,1%');
   assert.equal((await parts(0, { total: 200 * GB, free: 200 * GB })).parts[0].percent, '0%');
@@ -187,6 +190,6 @@ test('os comandos que a página envia passam pelo filtro da view, e a aba é a �
   const sent = new Set([...media('settings.js').matchAll(/'(settings\.\w+)'/g)].map((match) => match[1]));
   assert.deepEqual([...sent].sort(), ['settings.clearCache', 'settings.open', 'settings.set']);
   for (const command of [...sent, 'settings.refresh']) { assert.ok(validateMessage({ command, key: 'language', text: 'en' }, 'home'), command); }
-  const tabs = [...media('home.js').matchAll(/^\t\t\['(\w+)', '[\w-]+', t\(/gm)].map((match) => match[1]);
+  const tabs = [...media('home.js').matchAll(/^\t\t\['(\w+)', t\(/gm)].map((match) => match[1]);
   assert.equal(tabs.at(-1), 'settings');
 });

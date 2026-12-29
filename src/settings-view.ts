@@ -51,9 +51,12 @@ function formatPercent(share: number): string {
 /** As três fatias do disco. `id` escolhe a cor na página; `share` vai de 0 a 1. */
 function diskView({ places, disk }: CacheReport) {
 	if (!disk) { return undefined; }
-	const claude = totalBytes(places), other = Math.max(0, disk.total - disk.free - claude);
+	const codex = totalBytes(places.filter(place => place.codex));
+	const claude = totalBytes(places) - codex, other = Math.max(0, disk.total - disk.free - claude - codex);
 	return { total: formatSize(disk.total), parts: [
-		{ id: 'claude', label: t('Cache do Claude'), bytes: claude }, { id: 'other', label: t('Outros arquivos'), bytes: other }, { id: 'free', label: t('Livre'), bytes: disk.free },
+		{ id: 'claude', label: t('Cache do Claude'), bytes: claude },
+		{ id: 'codex', label: t('Cache do Codex'), bytes: codex },
+		{ id: 'other', label: t('Outros arquivos'), bytes: other }, { id: 'free', label: t('Livre'), bytes: disk.free },
 	].map(({ id, label, bytes }) => ({ id, label, share: bytes / disk.total, percent: formatPercent(bytes / disk.total), size: formatSize(bytes) })) };
 }
 

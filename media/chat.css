@@ -1,8 +1,7 @@
 /* View Chat: abas no topo, conversa rolável no meio, fila e caixa de mensagem presas embaixo, menus logo acima delas. */
 
 :root {
-	--chat-claude: var(--accent);
-	--chat-accent: var(--chat-claude);
+	--chat-accent: var(--accent);
 	--input-bg: var(--vscode-input-background);
 	--menu-bg: var(--vscode-menu-background, var(--vscode-editorWidget-background, #252526));
 	--chat-blue: var(--vscode-textLink-foreground, #3794ff);
@@ -13,19 +12,14 @@
 	--chat-error: var(--vscode-errorForeground, #f14c4c);
 }
 
-body.vscode-light {
-	--chat-claude: color-mix(in srgb, var(--accent) 65%, var(--vscode-foreground) 35%);
-}
-
 .tab[data-provider='claude'],
 .log > [data-provider='claude'] {
-	--chat-accent: var(--chat-claude);
+	--chat-accent: var(--provider-claude);
 }
 
-body[data-provider='codex'],
 .tab[data-provider='codex'],
 .log > [data-provider='codex'] {
-	--chat-accent: var(--vscode-textLink-foreground);
+	--chat-accent: var(--provider-codex);
 }
 
 html,

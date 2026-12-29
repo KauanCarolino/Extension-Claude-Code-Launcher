@@ -2,7 +2,7 @@
 
 O chat é fornecido pelas extensões oficiais do Claude Code (`anthropic.claude-code`) e do Codex (`openai.chatgpt`). Basta uma delas.
 
-O launcher reúne em um só lugar:
+O Agent Lobby reúne em um só lugar:
 
 - atalhos para abrir o chat na barra lateral ou em abas;
 - as conversas do projeto, prontas para retomar;

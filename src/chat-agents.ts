@@ -668,7 +668,7 @@ export class CodexAgent extends JsonLinesAgent implements ChatAgent {
 	protected request(id: string, method: string, params: Json): Json { return { id, method, params }; }
 
 	async start(): Promise<ChatStart> {
-		const initialize = (capabilities: Json | null) => this.call('initialize', { clientInfo: { name: 'launcher-for-claude-code', title: 'Launcher for Claude Code & Codex', version: '1' },
+		const initialize = (capabilities: Json | null) => this.call('initialize', { clientInfo: { name: 'launcher-for-claude-code', title: 'Agent Lobby', version: '1' },
 			capabilities });
 		// Sem isto o Codex recusa os pedidos que encerram um comando em segundo plano. Uma versão que não o aceite segue sem eles.
 		await initialize({ experimentalApi: true }).catch(() => initialize(null));

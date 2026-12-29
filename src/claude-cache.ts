@@ -2,6 +2,7 @@ import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { claudeConfigDir } from './catalog';
+import { codexHome } from './orchestra';
 import { m } from './i18n';
 
 /**
@@ -12,9 +13,9 @@ export const UNUSED_DAYS = 7;
 /** Pastas de `~/.claude` que a documentação diz não fazerem falta: https://code.claude.com/docs/en/claude-directory */
 const CONFIG_LEFTOVERS = ['shell-snapshots', 'debug', 'image-cache', 'todos', 'statsig'];
 
-interface CachePlace { label: string; roots: string[]; /** Nível das pastas removíveis: 2 em `<projeto>/<sessão>`. */ depth: number }
+interface CachePlace { codex?: boolean; label: string; roots: string[]; /** Nível das pastas removíveis: 2 em `<projeto>/<sessão>`. */ depth: number }
 export interface CacheItem { path: string; bytes: number }
-export interface CacheReport { places: Array<{ label: string; bytes: number }>; unused: CacheItem[]; disk?: { total: number; free: number } }
+export interface CacheReport { places: Array<{ codex?: boolean; label: string; bytes: number }>; unused: CacheItem[]; disk?: { total: number; free: number } }
 
 export function cachePlaces(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform, home = os.homedir(), uid = process.getuid?.()): CachePlace[] {
 	const windows = platform === 'win32';
@@ -25,6 +26,7 @@ export function cachePlaces(env: NodeJS.ProcessEnv = process.env, platform: Node
 		{ label: m('Arquivos temporários das sessões'), roots: [temp], depth: 2 },
 		{ label: m('Logs do Claude Code'), roots: [logs], depth: 1 },
 		{ label: m('Sobras na pasta de configuração'), roots: CONFIG_LEFTOVERS.map((name) => path.join(claudeConfigDir(env, home), name)), depth: 1 },
+		{ codex: true, label: m('Cache do Codex'), roots: [path.join(codexHome(env, home), 'cache'), path.join(codexHome(env, home), 'models_cache.json')], depth: 1 },
 	];
 }
 
@@ -90,7 +92,11 @@ async function diskOf(target: string): Promise<CacheReport['disk']> {
 
 export async function scanClaudeCache(places = cachePlaces(), now = Date.now(), config = claudeConfigDir()): Promise<CacheReport> {
 	const unused: CacheItem[] = [], inUse = await sessionsInUse(config, now);
-	const sizes = await Promise.all(places.map(async ({ label, roots, depth }) => {
+	const sizes = await Promise.all(places.map(async ({ label, roots, depth, codex }) => {
+		if (codex) {
+			const sizes = await Promise.all(roots.map(measure));
+			return { codex, label, bytes: sizes.reduce((sum, item) => sum + item.bytes, 0) };
+		}
 		const items = (await Promise.all(roots.map((root) => itemsIn(root, depth)))).flat();
 		const measured = await Promise.all(items.map(async (item) => ({ path: item, ...await measure(item) })));
 		unused.push(...measured.filter(({ path: item, bytes, newest }) => bytes > 0 && isUnused(newest, now) && !inUse.has(path.basename(item))).map(({ path: item, bytes }) => ({ path: item, bytes })));

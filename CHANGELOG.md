@@ -2,6 +2,24 @@
 
 The project follows [Semantic Versioning](https://semver.org/) from 1.0.0 on. [Versão em português](https://github.com/KauanCarolino/Extension-Claude-Code-Launcher/blob/main/CHANGELOG.pt-BR.md).
 
+## 1.9.0 — 2026-12-29
+
+### Changed
+
+- **New name: Agent Lobby.** Formerly Launcher for Claude Code & Codex. Only the displayed name changed: the extension ID, your settings and the command shortcuts stay the same, and updates keep arriving as before.
+- **New icon.** Three agents gathered around the AI sparkle, like a lobby of AIs. The activity bar icon follows the same drawing.
+- **Panel navigation with names.** The row of icon-only tabs gave way to the **Conversations** button and the **More areas** list, where Skills, Plugins, Rules, Agents, MCP, Permissions, Hooks, Orchestrator and Settings appear by name.
+- **One color per agent.** Claude is purple and Codex is blue, in the chat and in the disk chart under **Settings**.
+- **Agent on every conversation.** The list shows the Claude or Codex tag on open and past conversations alike.
+- **Accent color.** The panel's accent now follows the type of theme (dark, light or high contrast). Customizing `claudeCodeLauncher.pendingChangeForeground` still changes the markers of pending changes, but no longer the rest of the panel.
+- **Description and README.** They now present the whole extension, not only review, with new pictures of the chat, the Claude + Codex team and MCP servers.
+
+## 1.8.5 — 2026-12-29
+
+### Added
+
+- Settings now shows Codex cache usage alongside Claude in the disk chart and combined total. Cleanup still applies only to Claude.
+
 ## 1.8.4 — 2026-12-28
 
 ### Added

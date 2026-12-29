@@ -11,7 +11,12 @@ const SIZE = 256;
 const UNITS = 28; // mesma grade de media/icon.svg
 const SAMPLES = 4; // 4x4 amostras por pixel
 const BACKGROUND = [0x1f, 0x23, 0x2b];
-const GLYPH = [0xf4, 0xf1, 0xea];
+const RING = [0x6b, 0x72, 0x80];
+// O roxo e o azul são os dos agentes na interface (--provider-claude e --provider-codex, media/base.css).
+const CLAUDE = [0xb1, 0x80, 0xd7];
+const CODEX = [0x47, 0x9c, 0xec];
+const OTHER = [0x3c, 0xc8, 0xb4];
+const SPARKLE = [0xf7, 0xf6, 0xf3];
 
 function roundedRect(x, y, left, top, right, bottom, radius) {
 	const dx = Math.max(left + radius - x, 0, x - (right - radius));
@@ -28,32 +33,41 @@ function nearSegment(x, y, a, b, width) {
 	const t = Math.max(0, Math.min(1, ((x - a[0]) * vx + (y - a[1]) * vy) / (vx * vx + vy * vy)));
 	return Math.hypot(x - (a[0] + t * vx), y - (a[1] + t * vy)) <= width / 2;
 }
-// Balão de conversa do ícone da barra de atividades, reduzido para caber na margem do quadro.
-function glyph(x, y) {
-	const scale = 0.78, cx = 14, cy = 14.4;
-	const gx = cx + (x - cx) / scale, gy = cy + (y - cy) / scale;
-	const bubble = roundedRect(gx, gy, 3.25, 5.25, 24.75, 19.75, 2.75) || triangle(gx, gy, [9.2, 19.6], [15.6, 19.6], [9.2, 23.6]);
-	// Sinal de "abrir": um ">" vazado no balão.
-	const chevron = nearSegment(gx, gy, [11.2, 9.3], [15.4, 12.5], 1.9) || nearSegment(gx, gy, [15.4, 12.5], [11.2, 15.7], 1.9);
-	return bubble && !chevron;
+// Versão colorida do símbolo da barra de atividades: três agentes reunidos em volta do brilho da IA.
+function glyphColor(x, y) {
+	const dx = x - 14, dy = y - 15, radius = 8.6;
+	if (Math.abs(dx) ** 0.56 + Math.abs(dy) ** 0.56 <= 5.9 ** 0.56) { return SPARKLE; }
+	// Um agente a cada 120 graus, no sentido horário a partir do topo.
+	const agents = [CLAUDE, OTHER, CODEX];
+	const at = (degrees) => [radius * Math.sin(degrees * Math.PI / 180), -radius * Math.cos(degrees * Math.PI / 180)];
+	for (let index = 0; index < 3; index += 1) {
+		const [cx, cy] = at(index * 120);
+		if (Math.hypot(dx - cx, dy - cy) <= 2.7) { return agents[index]; }
+	}
+	// Arcos entre os agentes, com respiro em volta de cada um.
+	const angle = (Math.atan2(dx, -dy) * 180 / Math.PI + 360) % 360, local = angle % 120, index = Math.floor(angle / 120) % 3;
+	const nearest = at(index * 120 + Math.max(27, Math.min(93, local)));
+	return Math.hypot(dx - nearest[0], dy - nearest[1]) <= 0.55 ? RING : BACKGROUND;
 }
 
 function render() {
 	const pixels = Buffer.alloc(SIZE * SIZE * 4);
 	for (let py = 0; py < SIZE; py += 1) {
 		for (let px = 0; px < SIZE; px += 1) {
-			let inside = 0, covered = 0;
+			let inside = 0;
+			const channels = [0, 0, 0];
 			for (let sy = 0; sy < SAMPLES; sy += 1) {
 				for (let sx = 0; sx < SAMPLES; sx += 1) {
 					const x = (px + (sx + 0.5) / SAMPLES) * UNITS / SIZE, y = (py + (sy + 0.5) / SAMPLES) * UNITS / SIZE;
-					if (!roundedRect(x, y, 0, 0, UNITS, UNITS, 6)) { continue; }
+					if (!roundedRect(x, y, 0, 0, UNITS, UNITS, 6.2)) { continue; }
 					inside += 1;
-					if (glyph(x, y)) { covered += 1; }
+					const color = glyphColor(x, y);
+					for (let channel = 0; channel < 3; channel += 1) { channels[channel] += color[channel]; }
 				}
 			}
-			const offset = (py * SIZE + px) * 4, total = SAMPLES * SAMPLES, mix = inside ? covered / inside : 0;
+			const offset = (py * SIZE + px) * 4, total = SAMPLES * SAMPLES;
 			for (let channel = 0; channel < 3; channel += 1) {
-				pixels[offset + channel] = Math.round(BACKGROUND[channel] + (GLYPH[channel] - BACKGROUND[channel]) * mix);
+				pixels[offset + channel] = inside ? Math.round(channels[channel] / inside) : 0;
 			}
 			pixels[offset + 3] = Math.round(255 * inside / total);
 		}

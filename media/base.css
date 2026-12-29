@@ -2,7 +2,10 @@
    Tudo sai das variáveis do tema do editor, então claro, escuro e alto contraste funcionam. */
 
 :root {
-	--accent: var(--vscode-claudeCodeLauncher-pendingChangeForeground, #d98c5f);
+	--accent: #d98c5f;
+	--pending-fg: var(--vscode-claudeCodeLauncher-pendingChangeForeground, var(--accent));
+	--provider-claude: var(--vscode-charts-purple, #b180d7);
+	--provider-codex: var(--vscode-charts-blue, #479cec);
 	--border: var(--vscode-panel-border, rgba(128, 128, 128, 0.35));
 	--border-subtle: color-mix(in srgb, var(--vscode-foreground) 10%, transparent);
 	--surface: color-mix(in srgb, var(--vscode-foreground) 4%, transparent);
@@ -24,6 +27,10 @@
 	--text-sm: 12px;
 	--text: var(--vscode-font-size, 13px);
 }
+
+body.vscode-light { --accent: #b5592a; }
+body.vscode-high-contrast { --accent: #f0a070; }
+body.vscode-high-contrast-light { --accent: #9a4a20; }
 
 * {
 	box-sizing: border-box;
@@ -393,22 +400,23 @@ body.vscode-high-contrast-light .btn-primary {
 	}
 }
 
-/* ---- Barra de abas do painel (Conversas, Skills, Plugins, Regras, Agentes, MCP) ---------- */
+/* ---- Navegação do painel ----------------------------------------------------------- */
 
 .tabbar {
-	display: flex;
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: var(--space-2);
 	margin: calc(var(--space-2) * -1) calc(var(--space-2) * -1) var(--space-3);
 	padding: 0 var(--space-2);
 	border-bottom: 1px solid var(--border-subtle);
-	overflow: hidden;
 }
 
 .tabbar-tab {
 	display: inline-flex;
 	align-items: center;
 	gap: 6px;
-	/* Dez abas precisam caber na barra lateral estreita: as inativas são só o ícone. */
-	padding: 8px 4px 7px;
+	justify-content: flex-start;
+	padding: 7px 4px;
 	border: 0;
 	border-bottom: 2px solid transparent;
 	background: transparent;
@@ -416,16 +424,21 @@ body.vscode-high-contrast-light .btn-primary {
 	font: inherit;
 	font-weight: 600;
 	cursor: pointer;
-	flex: none;
 }
 
-/* Com tantas abas na lateral estreita, só o nome da aba ativa encolhe. */
-.tabbar-tab.active {
-	flex: 0 1 auto;
+.tabbar-select {
 	min-width: 0;
+	width: 100%;
+	align-self: center;
+	padding: 3px 4px;
+	border: 1px solid var(--vscode-dropdown-border, var(--border));
+	border-radius: var(--radius-sm);
+	background: var(--vscode-dropdown-background, var(--surface-strong));
+	color: var(--vscode-dropdown-foreground, var(--vscode-foreground));
+	font: inherit;
 }
 
-.tabbar-tab.active span:not(.codicon) {
+.tabbar-tab span:not(.codicon) {
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
@@ -435,7 +448,7 @@ body.vscode-high-contrast-light .btn-primary {
 	color: var(--vscode-foreground);
 }
 
-.tabbar-tab.active {
+.tabbar-tab[aria-current] {
 	color: var(--vscode-foreground);
 	border-bottom-color: var(--accent);
 }

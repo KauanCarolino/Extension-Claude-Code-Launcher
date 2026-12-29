@@ -70,8 +70,8 @@ function page(memo = new Map()) {
 			vm.runInContext(fs.readFileSync(path.resolve(__dirname, '../media/home.js'), 'utf8'), context);
 			return (data) => deliver({ data });
 		},
-		focus(label) { const node = this.button(label); assert.ok(node, label); node.focus(); assert.equal(this.focused(), label); },
 		focused() { const node = document.activeElement; return node && (node.textContent || node.dataset.focusKey); },
+		hasFocus(key) { return document.activeElement === this.field(key); },
 		field(key) { const node = host.querySelector(`[data-focus-key="${key}"]`); assert.ok(node, key); return node; },
 		type(key, text) { const area = this.field(key); area.value = text; area.dispatch('input'); },
 		choose(key, value) { const select = this.field(key); assert.equal(select.tagName, 'select'); select.value = value; select.dispatch('change'); },
@@ -103,6 +103,24 @@ function state(extra = {}) {
 
 const running = (kind) => ({ label: 'Planejando…', kind, jobId: kind === 'plan' ? undefined : ID, startedAt: Date.parse('2026-12-02T12:00:00Z'), log: [], stopping: false });
 const later = '2026-12-02T12:05:00.000Z';
+
+test('home navigation exposes areas by name and restores selector focus after switching', () => {
+	const ui = page();
+	const deliver = ui.home();
+	deliver(state());
+	const areas = () => ui.field('tabbar:areas');
+	assert.equal(areas().value, 'orchestra');
+	assert.ok(areas().children.some((option) => option.value === 'settings' && option.textContent === 'Configurações'));
+	ui.click('Conversas');
+	assert.equal(areas().value, '');
+	areas().focus();
+	ui.choose('tabbar:areas', 'orchestra');
+	assert.equal(areas().value, 'orchestra');
+	assert.ok(ui.hasFocus('tabbar:areas'));
+	deliver({ type: 'tabVisibility', tabs: { permissions: false, hooks: false } });
+	assert.deepEqual(areas().children.filter((option) => ['permissions', 'hooks'].includes(option.value)), []);
+	assert.ok(ui.hasFocus('tabbar:areas'));
+});
 
 test('long requests stay accessible in a disclosure that remembers its state on refresh', () => {
 	const ui = page();
@@ -522,7 +540,7 @@ test('a full redraw keeps the keyboard focus on the control, or on its card when
 	deliver(state({ jobs: [other, stopped], running: running('resume') }));
 	assert.equal(mine().disabled, true);
 	assert.match(ui.focused(), /em andamento/, 'the CLI started: the focus waits on the same card, not at the top of the page');
-	ui.focus('Orquestrador');
+	ui.field('tabbar:areas').focus();
 	deliver(state({ jobs: [other, stopped] }));
-	assert.equal(ui.focused(), 'Orquestrador');
+	assert.ok(ui.hasFocus('tabbar:areas'));
 });

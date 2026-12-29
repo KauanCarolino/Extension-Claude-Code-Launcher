@@ -5,7 +5,7 @@ const SETTINGS = '.claude/settings.local.json';
 const REASONS: Record<string, string> = {
 	// Hooks e configuração
 	execArgumentsNotConfirmed: m('a versão instalada do Claude Code não declarou suporte a hooks com executável e argumentos separados. Atualize a extensão oficial ou revise a opção "Hook Execution Mode"'),
-	ambiguousHookOwnership: m('há em {0} um hook parecido com o do launcher que não foi criado por esta instalação. Revise ou remova esse hook'),
+	ambiguousHookOwnership: m('há em {0} um hook parecido com o do Agent Lobby que não foi criado por esta instalação. Revise ou remova esse hook'),
 	invalidSettingsJson: m('{0} não é um JSON válido'),
 	invalidSettingsShape: m('a seção de hooks de {0} tem um formato inesperado'),
 	invalidHookGroups: m('a seção de hooks de {0} tem um formato inesperado'),

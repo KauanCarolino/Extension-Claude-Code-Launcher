@@ -44,6 +44,7 @@ const THEME = {
   '--vscode-editor-background': '#1f1f1f', '--vscode-button-background': '#0078d4', '--vscode-button-foreground': '#ffffff', '--vscode-button-border': '#ffffff12',
   '--vscode-button-secondaryBackground': '#313131', '--vscode-button-secondaryForeground': '#cccccc', '--vscode-button-secondaryHoverBackground': '#3c3c3c',
   '--vscode-input-background': '#313131', '--vscode-input-foreground': '#cccccc', '--vscode-input-border': '#3c3c3c', '--vscode-input-placeholderForeground': '#989898',
+  '--vscode-dropdown-background': '#313131', '--vscode-dropdown-foreground': '#cccccc', '--vscode-dropdown-border': '#3c3c3c',
   '--vscode-panel-border': '#2b2b2b', '--vscode-list-hoverBackground': '#2a2d2e', '--vscode-list-inactiveSelectionBackground': '#37373d',
   '--vscode-toolbar-hoverBackground': '#5a5d5e50', '--vscode-badge-background': '#616161', '--vscode-badge-foreground': '#f8f8f8',
   '--vscode-editorLineNumber-foreground': '#6e7681', '--vscode-editorWarning-foreground': '#cca700',
@@ -62,6 +63,8 @@ const COPY = {
     reasonMiddleware: "I'll add a small middleware that limits login attempts per IP, then wire it into the auth route.",
     reasonRoute: 'Now I use the limiter on the login route.', reasonInstall: 'The middleware needs express-rate-limit, so I installed it.',
     reasonReadme: 'Fixing the spelling of "authentication".', chat: 'Add rate limiting to login',
+    plan: 'Plan: a small middleware that limits attempts per IP, wired into the login route.', implement: 'Implement it and run the tests.',
+    done: 'Done: the limiter is on the login route and the tests pass.', step: 'Create the rate limit middleware', step2: 'Use it on the login route', mcp: ['Project issues and pull requests', 'Read-only access to the database', 'Browser for end-to-end checks'],
     sessions: ['Add rate limiting to login', 'Fix the typo in the README', 'Write tests for the session store', 'Explain the deploy script', 'Upgrade to Node 22'],
   },
   'pt-br': {
@@ -69,6 +72,8 @@ const COPY = {
     reasonMiddleware: 'Vou criar um middleware pequeno que limita as tentativas de login por IP e depois ligá-lo à rota de autenticação.',
     reasonRoute: 'Agora uso o limitador na rota de login.', reasonInstall: 'O middleware precisa do express-rate-limit, então instalei o pacote.',
     reasonReadme: 'Corrigindo a grafia de "autenticação".', chat: 'Adicione limite de tentativas no login',
+    plan: 'Plano: um middleware pequeno que limita as tentativas por IP, ligado à rota de login.', implement: 'Implemente e rode os testes.',
+    done: 'Pronto: o limitador está na rota de login e os testes passaram.', step: 'Criar o middleware de limite de tentativas', step2: 'Usar o middleware na rota de login', mcp: ['Issues e pull requests do projeto', 'Acesso somente leitura ao banco', 'Navegador para testes de ponta a ponta'],
     sessions: ['Adicione limite de tentativas no login', 'Corrija o erro de digitação no README', 'Escreva testes para o armazenamento de sessão', 'Explique o script de deploy', 'Atualize para o Node 22'],
   },
 };
@@ -112,9 +117,10 @@ function demo(language) {
   const state = { type: 'state', hasFolder: true, enabled: true, entries, files, chat: { title: copy.chat, scoped: true, matches: 1, others: 0, unclaimed: 0 },
     canUndo: false, shell: null, captureHealth: [], reviewWriter: true, readOnlyReason: null, coverageMessage: null, _configured: configured };
   const accepted = { ...state, files: [], entries: entries.map((entry) => ({ ...entry, status: 'accepted', phase: 'complete', pendingParts: 0, acceptedParts: 1 })) };
-  const home = { type: 'state', installed: true, hasFolder: true, coverageMessage: null,
+  const home = { type: 'state', installed: true, codexInstalled: true, hasFolder: true, coverageMessage: null,
     openTabs: [{ key: '1:0:chat', label: copy.sessions[0], active: true }],
-    sessions: copy.sessions.slice(1).map((title, index) => ({ id: 'session-' + index, title, updated: Date.now() - [40, 300, 1500, 4000][index] * 60000, open: false })) };
+    sessions: copy.sessions.slice(1).map((title, index) => ({ id: 'session-' + index, title, updated: Date.now() - [40, 300, 1500, 4000][index] * 60000,
+      open: false, provider: index % 2 === 0 ? 'codex' : undefined })) };
   const t = i18n.t, kind = (name) => i18n.t({ allow: 'permitir', ask: 'perguntar', deny: 'negar' }[name]);
   const permissions = { type: 'catalog', kind: 'permissions', hasProject: true, problems: [],
     notes: [t('Negar vence perguntar, que vence permitir. As regras da organização (managed-settings.json) valem acima das demais.'), t('Modo padrão ({0}): {1}', t('Projeto'), 'acceptEdits')],
@@ -125,7 +131,28 @@ function demo(language) {
       { id: '4', name: 'Read(./.env)', scope: 'project', state: 'active', canDelete: true, tags: [{ text: kind('deny'), tone: 'broken' }] },
       { id: '5', name: 'WebFetch(domain:docs.acme.dev)', scope: 'user', state: 'active', canDelete: true, tags: [{ text: kind('allow'), tone: '' }] },
     ] };
-  return { state, accepted, home, permissions, dictionary: i18n.webviewDictionaryScript(), lang: i18n.htmlLanguage() };
+  // Os dois agentes na mesma aba: o Claude planeja, o Codex implementa.
+  const chat = { type: 'state', provider: 'codex', models: [], commands: [], modes: ['manual', 'acceptEdits', 'plan', 'auto'], choice: { mode: 'acceptEdits' }, files: [], queue: [],
+    band: null, context: { used: 42000, max: 200000, parts: [], sections: [] }, canCompact: true, busy: false, starting: false, missing: false, tab: 't1',
+    tabs: [{ id: 't1', provider: 'codex', title: copy.sessions[0], busy: false, waiting: false, folder: 'acme-api' }, { id: 't2', provider: 'claude', title: copy.sessions[2], busy: false, waiting: false, folder: 'acme-api' }],
+    openFile: 'auth.ts', hasFolder: true, folder: 'acme-api', chooseFolder: false, signedOut: [] };
+  const call = (id, name, summary) => ({ kind: 'tool', by: 'codex', id, name, summary, detail: summary, status: 'done', output: '' });
+  const chatItems = { type: 'items', tab: 't1', items: [
+    { kind: 'user', by: 'claude', text: copy.request, files: [] },
+    { kind: 'assistant', by: 'claude', id: 'a1', text: copy.plan },
+    { kind: 'user', by: 'codex', text: copy.implement, files: [] },
+    call('c1', 'Write', 'src/middleware/rateLimit.ts'), call('c2', 'Edit', 'src/routes/auth.ts'), call('c3', 'Bash', 'npm test'),
+    { kind: 'assistant', by: 'codex', id: 'a2', text: copy.done },
+  ] };
+  const step = (id, title, file) => ({ id, title, status: 'pending', files: [file], context: [], confidence: 0.9, provider: 'codex', risk: '', route: { path: 'cheap', maxTurns: 20 } });
+  const orchestra = { type: 'orchestra', folders: ['acme-api'], folderIndex: 0, hasFolder: true, hasProject: true, project: null, projectError: null, cli: { found: true },
+    providers: { providers: [{ id: 'claude', ok: true }, { id: 'codex', ok: true }], gh: { ok: true }, defaultProvider: 'claude' }, checkingProviders: false,
+    running: null, lastError: null, planOutcome: null, contextFiles: [], jobs: [{ id: 'j1', request: copy.request, goal: copy.request, planConfirmed: false, state: 'planning', questions: [], dialog: [], attachments: [],
+      teamPlanner: 'claude', plannerProvider: 'Claude', preferredProvider: 'Codex', steps: [step('1', copy.step, 'src/middleware/rateLimit.ts'), step('2', copy.step2, 'src/routes/auth.ts')],
+      timing: { modelMs: { claude: 42000 }, quotaWaitMs: 0 }, budget: {}, createdAt: minutesAgo(1), branch: 'orquestra/rate-limit', baseBranch: 'main', actions: ['confirm', 'replan', 'drop'] }] };
+  const mcp = { type: 'catalog', kind: 'mcp', hasProject: true, problems: [], notes: [], items: ['github', 'postgres', 'playwright'].map((name, index) => (
+    { id: name, name, description: copy.mcp[index], scope: index === 2 ? 'user' : 'project', state: index === 2 ? 'disabled' : 'active', canToggle: true, canDelete: true, tags: [] })) };
+  return { chat, chatItems, orchestra, mcp, state, accepted, home, permissions, dictionary: i18n.webviewDictionaryScript(), lang: i18n.htmlLanguage() };
 }
 
 function page(file, { lang, dictionary, scripts, styles, saved, messages, background, width }) {
@@ -169,6 +196,10 @@ function main() {
     for (const language of ['en', 'pt-br']) {
       const data = demo(language), suffix = language === 'en' ? '' : '.pt-br';
       const shots = [
+        // O estado vai de novo depois dos itens: só com a aba escolhida ela aparece marcada.
+        { name: 'chat', scripts: ['chat.js'], styles: ['base.css', 'chat.css'], width: 720, height: 640, background: sidebar, saved: {}, messages: [data.chat, data.chatItems, data.chat] },
+        { name: 'orchestrator', ...homeView, width: 380, height: 920, background: sidebar, saved: { tab: 'orchestra', orchestra: { provider: 'team' } }, messages: [data.home, data.orchestra] },
+        { name: 'mcp', ...homeView, width: 380, height: 560, background: sidebar, saved: { tab: 'mcp' }, messages: [data.home, data.mcp] },
         { name: 'changes-panel', ...changes, width: 1100, height: 900, background: editor, saved: { openCards: ['e4', 'e3'], filesOpen: true, layout: 'unified' },
           messages: [{ ...data.state, wide: true, captureHealth: [data.state._configured] }] },
         { name: 'changes-sidebar', ...changes, width: 380, height: 760, background: sidebar, saved: { openCards: [], filesOpen: true },
