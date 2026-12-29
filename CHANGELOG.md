@@ -4,6 +4,10 @@ The project follows [Semantic Versioning](https://semver.org/) from 1.0.0 on. [V
 
 ## 1.9.0 — 2026-12-29
 
+### Added
+
+- **Subscription limits.** The home screen and a new **Limits** button in the status bar show how much of the 5-hour and weekly windows of Claude and Codex you have used, and when each one resets. The bar changes color from 80% on. No request is sent to a model.
+
 ### Changed
 
 - **New name: Agent Lobby.** Formerly Launcher for Claude Code & Codex. Only the displayed name changed: the extension ID, your settings and the command shortcuts stay the same, and updates keep arriving as before.

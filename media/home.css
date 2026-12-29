@@ -151,3 +151,8 @@ body {
 .hint-box.notice .codicon {
 	color: var(--vscode-editorWarning-foreground, var(--mod-fg));
 }
+
+/* Limites das assinaturas. */
+.limits { margin-bottom: 14px; padding: 6px 10px; border: 1px solid var(--border-subtle); border-radius: var(--radius-lg); }
+.limits-title { cursor: pointer; font-weight: 600; }
+.limits > button { margin-top: 6px; }

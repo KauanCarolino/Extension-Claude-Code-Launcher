@@ -54,6 +54,7 @@ function launcher(t, { tabs, sessions }) {
       : id === './catalog-view' ? { registerCatalogs() {} }
       : id === './orchestra-view' ? { OrchestraController: class { dispose() {} } }
       : id === './settings-view' ? { SettingsController: class { dispose() {} } }
+      : id === './limits' ? { LimitsController: class { async refresh() {} async show() {} dispose() {} } }
       : id === './login' ? { LoginController: class { signedOut = []; onDidChange = () => ({ dispose() {} }); async refresh() {} dispose() {} } }
       : id === './chat' ? { ChatController: class { dispose() {} } }
       : id === './sessions' ? { sessionsDir: () => '/fixture/sessions', listSessionsAsync: async () => ({ sessions: listing, partial: false }) }

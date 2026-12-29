@@ -32,8 +32,10 @@
 	/** Os agentes e comandos em segundo plano de cada aba, e o que está aberto, com os detalhes. */
 	let tasks = /** @type {{ groups: any[], detail: any }} */ ({ groups: [], detail: null });
 	let openTask = /** @type {{ id: string, tab: string } | null} */ (null);
-	/** Menu aberto: 'add', 'model', 'commands', 'mode', 'find', 'tasks' ou 'context'. */
+	/** Menu aberto: 'add', 'model', 'commands', 'mode', 'find', 'tasks', 'context' ou 'limits'. */
 	let menu = '';
+	/** Os limites das assinaturas; `undefined` enquanto são lidos. */
+	let limits;
 
 	// ---- Estrutura fixa --------------------------------------------------------------
 
@@ -257,6 +259,32 @@
 		crew.classList.toggle('active', !!text);
 		crew.title = text ? `${t('Agentes e tarefas em segundo plano')}: ${text}` : t('Agentes e tarefas em segundo plano');
 		crew.setAttribute('aria-label', crew.title);
+	}
+
+	// ---- Limites das assinaturas -------------------------------------------------------
+
+	function limitsMenu() {
+		const head = el('div', 'usage-head'), again = el('button', null, t('Atualizar'));
+		again.type = 'button';
+		again.dataset.key = 'limits';
+		again.addEventListener('click', () => send('refreshLimits'));
+		head.append(el('p', 'heading', t('Limites das assinaturas')), again);
+		if (!limits) { return [head, el('p', 'note muted', t('Carregando…'))]; }
+		if (!limits.length) { return [head, el('p', 'note muted', t('Instale a extensão do Claude Code ou do Codex para ver os limites.'))]; }
+		return [head, ...limits.map((provider) => {
+			const block = el('div', 'limits-provider ' + provider.id);
+			block.append(el('span', 'limits-name', provider.name));
+			if (provider.note) { block.append(el('span', 'muted', provider.note)); }
+			for (const row of provider.windows) {
+				const line = el('div', 'limits-row' + (row.high ? ' high' : '')), used = el('progress', 'limits-bar');
+				used.max = 100;
+				used.value = row.percent;
+				used.setAttribute('aria-label', provider.name + ' · ' + row.label);
+				line.append(el('span', null, row.label), used, el('span', 'limits-percent', row.percent + '%'), el('span', 'muted', row.reset));
+				block.append(line);
+			}
+			return block;
+		})];
 	}
 
 	// ---- Uso do contexto ---------------------------------------------------------------
@@ -569,12 +597,12 @@
 		for (const [name, opener] of /** @type {Array<[string, HTMLElement]>} */ ([['add', attach], ['commands', commands], ['model', model], ['mode', mode], ['tasks', crew], ['context', meter]])) { opener.setAttribute('aria-expanded', String(menu === name)); }
 		popup.hidden = !menu || !state;
 		if (popup.hidden) { popup.replaceChildren(); return; }
-		popup.replaceChildren(...(menu === 'model' ? modelMenu() : menu === 'mode' ? modeMenu() : menu === 'find' ? findMenu() : menu === 'add' ? addMenu() : menu === 'tasks' ? taskMenu() : menu === 'context' ? contextMenu() : commandMenu()));
+		popup.replaceChildren(...(menu === 'model' ? modelMenu() : menu === 'mode' ? modeMenu() : menu === 'find' ? findMenu() : menu === 'add' ? addMenu() : menu === 'tasks' ? taskMenu() : menu === 'context' ? contextMenu() : menu === 'limits' ? limitsMenu() : commandMenu()));
 	}
 	/** Redesenha o menu aberto quando o estado muda, sem tirar o foco nem o que foi digitado no filtro. */
 	function refreshMenu() {
 		if (menu === 'context') { contextMenu(); return; }
-		if (!menu || menu === 'find' || menu === 'tasks' || menu === 'commands' && popup.childElementCount && state.commands.length === shownCommands) { return; }
+		if (!menu || menu === 'find' || menu === 'tasks' || menu === 'limits' || menu === 'commands' && popup.childElementCount && state.commands.length === shownCommands) { return; }
 		keepingFocus(popup, renderMenu);
 	}
 	function option(key, name, description, checked, onPick, iconName) {
@@ -1050,6 +1078,9 @@
 			for (const id of Object.keys(drafts)) { if (!data.tabs.some((item) => item.id === id)) { delete drafts[id]; } }
 			for (const key of Object.keys(filled)) { if (!data.tabs.some((item) => item.waiting && key.startsWith(`${item.id}:`))) { delete filled[key]; } }
 			renderTabs(); renderQueue(); renderBand(); renderBar(); renderCrew(); renderMeter(); refreshMenu(); keepingEnd(() => keepingFocus(log, renderEmpty));
+		} else if (data.type === 'limits') {
+			limits = data.providers;
+			if (data.open) { openMenu('limits'); } else if (menu === 'limits') { keepingFocus(popup, renderMenu); }
 		} else if (data.type === 'tasks') {
 			tasks = data;
 			renderCrew(); refreshTasks();

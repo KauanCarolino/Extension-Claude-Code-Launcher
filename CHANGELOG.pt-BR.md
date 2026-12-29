@@ -4,6 +4,10 @@ O projeto segue [Versionamento Semântico](https://semver.org/lang/pt-BR/) a par
 
 ## 1.9.0 — 2026-12-29
 
+### Adicionado
+
+- **Limites das assinaturas.** A tela inicial e um novo botão **Limites** na barra de status mostram quanto das janelas de 5 horas e da semana do Claude e do Codex você já usou, e quando cada uma volta. A barra muda de cor a partir de 80%. Nenhum pedido é enviado a um modelo.
+
 ### Mudado
 
 - **Novo nome: Agent Lobby.** Antes chamada Launcher for Claude Code & Codex. Só o nome exibido mudou: o ID da extensão, as suas configurações e os atalhos de comando continuam os mesmos, e as atualizações chegam como antes.

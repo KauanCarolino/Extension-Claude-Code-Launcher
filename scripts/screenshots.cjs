@@ -117,7 +117,9 @@ function demo(language) {
   const state = { type: 'state', hasFolder: true, enabled: true, entries, files, chat: { title: copy.chat, scoped: true, matches: 1, others: 0, unclaimed: 0 },
     canUndo: false, shell: null, captureHealth: [], reviewWriter: true, readOnlyReason: null, coverageMessage: null, _configured: configured };
   const accepted = { ...state, files: [], entries: entries.map((entry) => ({ ...entry, status: 'accepted', phase: 'complete', pendingParts: 0, acceptedParts: 1 })) };
-  const home = { type: 'state', installed: true, codexInstalled: true, hasFolder: true, coverageMessage: null,
+  const limits = [['claude', 'Claude', [[62, false], [31, false]]], ['codex', 'Codex', [[12, false], [88, true]]]].map(([id, name, rows]) => ({ id, name,
+    windows: rows.map(([percent, high], index) => ({ label: index ? i18n.t('Semana') : i18n.t('{0} h', 5), percent, high, reset: i18n.t('volta {0}', index ? '18/12' : '15:40') })) }));
+  const home = { type: 'state', limits, installed: true, codexInstalled: true, hasFolder: true, coverageMessage: null,
     openTabs: [{ key: '1:0:chat', label: copy.sessions[0], active: true }],
     sessions: copy.sessions.slice(1).map((title, index) => ({ id: 'session-' + index, title, updated: Date.now() - [40, 300, 1500, 4000][index] * 60000,
       open: false, provider: index % 2 === 0 ? 'codex' : undefined })) };
@@ -204,7 +206,7 @@ function main() {
           messages: [{ ...data.state, wide: true, captureHealth: [data.state._configured] }] },
         { name: 'changes-sidebar', ...changes, width: 380, height: 760, background: sidebar, saved: { openCards: [], filesOpen: true },
           messages: [{ ...data.state, wide: false, captureHealth: [data.state._configured] }] },
-        { name: 'conversations', ...homeView, width: 380, height: 420, background: sidebar, saved: { tab: 'chats' }, messages: [data.home] },
+        { name: 'conversations', ...homeView, width: 380, height: 640, background: sidebar, saved: { tab: 'chats' }, messages: [data.home] },
         { name: 'permissions', ...homeView, width: 380, height: 560, background: sidebar, saved: { tab: 'permissions' }, messages: [data.home, data.permissions] },
       ];
       if (language === 'en') {

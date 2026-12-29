@@ -91,6 +91,23 @@ test('o filtro de comandos continua com o texto e o foco quando os comandos do a
 	assert.doesNotMatch(ui.find('.popup').textContent, /Anexar/, 'a lista já abre filtrada');
 });
 
+test('o popup dos limites abre com as barras, pede releitura e não reabre depois de fechado', () => {
+	const ui = page();
+	ui.items(); ui.state();
+	ui.send({ type: 'limits', open: true });
+	assert.match(ui.find('.popup').textContent, /Carregando/);
+	const providers = [{ id: 'claude', name: 'Claude', windows: [{ label: '5 h', percent: 85, reset: 'volta 18:00', high: true }] }];
+	ui.send({ type: 'limits', providers });
+	assert.match(ui.find('.popup').textContent, /Claude5 h85%volta 18:00/);
+	assert.equal(ui.find('progress').value, 85);
+	assert.equal(ui.focused(), ui.button('Atualizar'));
+	ui.button('Atualizar').dispatch('click');
+	assert.equal(ui.messages.at(-1).command, 'refreshLimits');
+	ui.input.focus();
+	ui.send({ type: 'limits', providers });
+	assert.equal(ui.find('.popup').hidden, true);
+});
+
 test('links com parênteses e colchetes no caminho abrem o caminho inteiro', () => {
 	const ui = page();
 	const paths = ['app/(auth)/login/page.tsx#L10', 'app/[id]/page.tsx#L10', 'app/[[...slug]]/page.tsx'];

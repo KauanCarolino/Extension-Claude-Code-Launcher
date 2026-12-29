@@ -7,6 +7,7 @@
 	const root = /** @type {HTMLElement} */ (document.getElementById('root'));
 	const saved = readSaved();
 	let filter = saved.filter || '';
+	let limitsClosed = saved.limitsClosed === true;
 	let lastState = null;
 	let skillsState = null;
 	let orchestraState = null;
@@ -136,7 +137,7 @@
 	}
 
 	function save() {
-		vscode.setState({ filter, tab, orchestra: orchestraMemo });
+		vscode.setState({ filter, tab, limitsClosed, orchestra: orchestraMemo });
 	}
 
 	// ---- Helpers ---------------------------------------------------------------------
@@ -242,6 +243,7 @@
 				root.append(button({ className: 'btn-primary btn-wide', icon: 'sign-in', label: t('Fazer login no {0}', id === 'codex' ? 'Codex' : 'Claude Code'), command: 'login', extra: { key: id }, title: t('Entre com a sua conta para começar. O login é concluído no terminal e no navegador.'), focusKey: 'login:' + id }));
 			}
 			root.append(renderNew());
+			if (state.limits?.length) { root.append(renderLimits(state.limits)); }
 			renderConversations(state);
 		} else {
 			root.append(renderNotInstalled());
@@ -319,6 +321,33 @@
 	// Parece o campo de mensagem de um chat: chama para começar, sem gritar.
 	function renderNew() {
 		return button({ className: 'new-chat', icon: 'add', label: t('Nova conversa'), command: 'newChat', focusKey: 'newChat' });
+	}
+
+	/** O uso de cada assinatura. Sem leitura ainda, o cartão não aparece. */
+	function renderLimits(providers) {
+		const card = /** @type {HTMLDetailsElement} */ (el('details', 'limits'));
+		card.open = !limitsClosed;
+		const summary = el('summary', 'limits-title', t('Limites'));
+		summary.dataset.focusKey = 'limits';
+		card.addEventListener('toggle', () => { limitsClosed = !card.open; save(); });
+		card.append(summary);
+		for (const provider of providers) {
+			const block = el('div', 'limits-provider ' + provider.id);
+			block.append(el('span', 'limits-name', provider.name));
+			if (provider.note) { block.append(el('span', 'muted', provider.note)); }
+			for (const row of provider.windows) {
+				const line = el('div', 'limits-row' + (row.high ? ' high' : ''));
+				const meter = /** @type {HTMLMeterElement} */ (el('progress', 'limits-bar'));
+				meter.max = 100;
+				meter.value = row.percent;
+				meter.setAttribute('aria-label', provider.name + ' · ' + row.label);
+				line.append(el('span', 'limits-label', row.label), meter, el('span', 'limits-percent', row.percent + '%'), el('span', 'muted limits-reset', row.reset));
+				block.append(line);
+			}
+			card.append(block);
+		}
+		card.append(button({ className: 'btn-ghost btn-sm', icon: 'refresh', label: t('Atualizar'), command: 'refreshLimits', focusKey: 'refreshLimits' }));
+		return card;
 	}
 
 	function renderConversations(state) {

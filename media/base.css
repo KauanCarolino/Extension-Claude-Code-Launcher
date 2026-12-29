@@ -457,3 +457,15 @@ body.vscode-high-contrast-light .btn-primary {
 	outline: 1px solid var(--focus);
 	outline-offset: -2px;
 }
+
+/* Limites das assinaturas: o cartão da tela inicial e o popup do chat. */
+.limits-provider { display: flex; flex-direction: column; gap: 3px; margin-top: 8px; }
+.limits-provider.claude { --limit-color: var(--provider-claude); }
+.limits-provider.codex { --limit-color: var(--provider-codex); }
+.limits-name { color: var(--limit-color); font-weight: 600; }
+.limits-row { display: grid; grid-template-columns: 4.5em minmax(30px, 1fr) 3em auto; column-gap: 6px; align-items: center; font-size: var(--text-xs); }
+.limits-bar { appearance: none; width: 100%; height: 5px; border: 0; border-radius: 3px; overflow: hidden; background: var(--surface-strong); }
+.limits-bar::-webkit-progress-bar { background: var(--surface-strong); }
+.limits-bar::-webkit-progress-value { background: var(--limit-color); }
+.limits-row.high .limits-bar::-webkit-progress-value { background: var(--vscode-editorWarning-foreground, #cca700); }
+.limits-percent { text-align: right; }

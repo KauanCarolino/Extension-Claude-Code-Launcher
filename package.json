@@ -217,6 +217,12 @@
         "icon": "$(refresh)"
       },
       {
+        "command": "claude-code-launcher.showLimits",
+        "title": "%command.showLimits%",
+        "category": "Agent Lobby",
+        "icon": "$(dashboard)"
+      },
+      {
         "command": "claude-code-launcher.refreshSessions",
         "title": "%command.refreshSessions%",
         "category": "Agent Lobby",

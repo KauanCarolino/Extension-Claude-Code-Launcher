@@ -1008,6 +1008,10 @@ textarea::placeholder {
 	border-color: var(--border);
 }
 
+.popup .limits-provider {
+	margin: var(--space-2) 6px;
+}
+
 .usage-bar {
 	display: flex;
 	gap: 1px;

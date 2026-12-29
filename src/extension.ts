@@ -11,6 +11,7 @@ import { ManagedPreference, PreferenceManager } from './preferences';
 import { validateMessage } from './history';
 import { SettingsController } from './settings-view';
 import { ChatController } from './chat';
+import { LimitsController } from './limits';
 import { LoginController } from './login';
 import { configureLanguage, htmlLanguage, resolveLanguage, t, webviewDictionaryScript } from './i18n';
 
@@ -36,7 +37,7 @@ class LauncherViewProvider implements vscode.WebviewViewProvider, vscode.Disposa
 	private disposed = false;
 	private viewSubscriptions: vscode.Disposable[] = [];
 
-	constructor(private readonly context: vscode.ExtensionContext, private readonly logins: LoginController) {}
+	constructor(private readonly context: vscode.ExtensionContext, private readonly logins: LoginController, private readonly limits: LimitsController) {}
 
 	resolveWebviewView(webviewView: vscode.WebviewView): void {
 		if (this.disposed) { return; }
@@ -49,6 +50,7 @@ class LauncherViewProvider implements vscode.WebviewViewProvider, vscode.Disposa
 			if (webviewView.visible) {
 				this.postTabVisibility();
 				void this.logins.refresh();
+				void this.limits.refresh();
 				void this.postState();
 			}
 		}), webviewView.onDidDispose(() => {
@@ -70,7 +72,11 @@ class LauncherViewProvider implements vscode.WebviewViewProvider, vscode.Disposa
 					case 'ready':
 						this.postTabVisibility();
 						void this.logins.refresh();
+						void this.limits.refresh();
 						break;
+					case 'refreshLimits':
+						await this.limits.refresh(true);
+						return;
 					case 'login':
 						if (message.key === 'claude' || message.key === 'codex') { await this.logins.signIn(message.key); }
 						break;
@@ -182,6 +188,7 @@ class LauncherViewProvider implements vscode.WebviewViewProvider, vscode.Disposa
 			openTabs,
 			sessions,
 			signedOut: this.logins.signedOut,
+			limits: this.limits.report,
 		});
 	}
 
@@ -373,7 +380,10 @@ export function activate(context: vscode.ExtensionContext): void {
 			target === 'global' ? vscode.ConfigurationTarget.Global : vscode.ConfigurationTarget.Workspace); },
 	}, scope);
 	const logins = new LoginController();
-	provider = new LauncherViewProvider(context, logins);
+	// Antes do botão do chat: os dois ficam lado a lado, o do chat primeiro.
+	const limits = new LimitsController(() => provider?.refresh(0));
+	provider = new LauncherViewProvider(context, logins, limits);
+	context.subscriptions.push(limits);
 	context.subscriptions.push(logins, logins.onDidChange(() => provider?.refresh(0)));
 	changes = registerChanges(context);
 	registerInline(context, changes);
@@ -381,7 +391,7 @@ export function activate(context: vscode.ExtensionContext): void {
 	skills = registerSkills(context, (message) => { void provider?.postRaw(message); });
 	orchestra = new OrchestraController(context, (message) => { void provider?.postRaw(message); }, () => provider?.isVisible() ?? false);
 	settings = new SettingsController(context.extension, (message) => { void provider?.postRaw(message); });
-	const chat = new ChatController(context, () => prefersCodex() ? 'codex' : 'claude', logins, changes);
+	const chat = new ChatController(context, () => prefersCodex() ? 'codex' : 'claude', logins, changes, limits);
 	context.subscriptions.push(orchestra, settings, chat);
 	catalogs = registerCatalogs(context, (message) => { void provider?.postRaw(message); }, (panel) => {
 		if (!orchestra) { return; }
@@ -403,6 +413,7 @@ export function activate(context: vscode.ExtensionContext): void {
 		vscode.commands.registerCommand('claude-code-launcher.loginCodex', () => logins.signIn('codex')),
 		vscode.commands.registerCommand('claude-code-launcher.newCodex', () => openCodex('tab')),
 		vscode.commands.registerCommand('claude-code-launcher.newTab', () => openDefaultChat('tab')),
+		vscode.commands.registerCommand('claude-code-launcher.showLimits', () => chat.showLimits()),
 		vscode.commands.registerCommand('claude-code-launcher.refreshSessions', () => provider?.refresh(0)),
 		vscode.window.tabGroups.onDidChangeTabGroups(() => { provider?.refresh(); scheduleActiveChat(); }),
 		vscode.window.tabGroups.onDidChangeTabs((event) => {
