@@ -77,6 +77,25 @@ function page() {
 		button: (title) => root.querySelectorAll('button').find((node) => node.title === title || node.textContent === title) };
 }
 
+test('os indicadores de uma execução persistem durante atualizações e saem ao concluir', () => {
+	const ui = page();
+	const tool = { kind: 'tool', by: 'claude', name: 'Bash', status: 'running', summary: 'sleep 1' };
+	const tabs = [{ id: '1', title: 'Cliente', provider: 'claude', busy: true }];
+	ui.items([tool]);
+	ui.state({ tabs, busy: true });
+	const marks = () => ['.tab-open', '.call', '.working'].map((selector) =>
+		ui.find(selector).querySelector('.codicon-modifier-spin'));
+	const running = marks();
+	assert.ok(running.every(Boolean));
+	ui.state({ tabs, busy: true, folder: 'projeto' });
+	marks().forEach((mark, index) => assert.equal(mark, running[index]));
+	ui.send({ type: 'item', index: 0, item: { ...tool, status: 'done' } });
+	ui.state({ tabs: [{ ...tabs[0], busy: false }], busy: false });
+	assert.equal(ui.find('.working'), null);
+	assert.equal(ui.find('.codicon-modifier-spin'), null);
+	assert.ok(ui.find('.call.done').querySelector('.codicon-check'));
+});
+
 test('o filtro de comandos continua com o texto e o foco quando os comandos do agente chegam', () => {
 	const ui = page();
 	ui.items(); ui.state();

@@ -781,13 +781,15 @@
 		const old = log.querySelector('.empty');
 		if (old) { old.remove(); }
 		const status = log.querySelector('.working');
+		const working = state && items.length && state.busy && !items.some((item) => item.kind === 'ask' && !item.answer);
+		if (working && status?.classList.contains('muted')) { return; }
 		if (status) { status.remove(); }
 		if (!state) { return; }
 		if (items.length) {
-			if (state.busy && !items.some((item) => item.kind === 'ask' && !item.answer)) {
-				const working = el('p', 'working muted');
-				working.append(icon('loading codicon-modifier-spin'), el('span', null, t('Trabalhando…')));
-				log.append(working);
+			if (working) {
+				const indicator = el('p', 'working muted');
+				indicator.append(icon('loading codicon-modifier-spin'), el('span', null, t('Trabalhando…')));
+				log.append(indicator);
 			} else if (state.missing || state.signedOut.includes(state.provider)) {
 				const notice = el('div', 'working');
 				notice.append(...(state.missing ? installNotice() : [loginButton(state.provider)]));

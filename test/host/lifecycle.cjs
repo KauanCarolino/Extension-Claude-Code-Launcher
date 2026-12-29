@@ -27,7 +27,7 @@ exports.run = async () => {
   const report = { scenario: 'owned-component-lifecycle', editor: vscode.env.appName, vscode: vscode.version,
     node: process.version, platform: process.platform, arch: process.arch,
     artifactSha256: process.env.LAUNCHER_HOST_ARTIFACT_SHA256, checks: [], cycles: [], homeCycles: [],
-    method: 'Verified installed component source, observational CommonJS loader, real ExtensionContext and forwarded real editor/fs APIs. The private controller, home and login classes are exposed from the installed bundle by appended test-only exports in the VM; production bytes are unchanged. Counts cover these component instances, not all editor handles. Heap deltas are noisy process observations, not GC-retained size or proof of leak.' };
+    method: 'Verified installed component source, observational CommonJS loader, real ExtensionContext and forwarded real editor/fs APIs. The changes, home, login and limits classes are exposed from the installed bundle by appended test-only exports in the VM; production bytes are unchanged. Counts cover these component instances, not all editor handles. Heap deltas are noisy process observations, not GC-retained size or proof of leak.' };
   try {
     const extension = vscode.extensions.getExtension(LAUNCHER_ID); assert(extension);
     report.extensionVersion = extension.packageJSON.version;
@@ -87,16 +87,21 @@ exports.run = async () => {
     }
     for (let index = 0; index < 5; index++) {
       const observer = observeRuntime(vscode, path.join(extension.extensionPath, 'dist'));
-      const { __testHomeProvider: Home, __testLoginController: LoginController } = observer.load(path.join(extension.extensionPath, 'dist/extension.js'),
-        { __testHomeProvider: 'LauncherViewProvider', __testLoginController: 'LoginController' });
-      const logins = new LoginController(); const provider = new Home(componentContext, logins); let wrapped;
+      const { __testHomeProvider: Home, __testLoginController: LoginController, __testLimitsController: LimitsController } =
+        observer.load(path.join(extension.extensionPath, 'dist/extension.js'), {
+          __testHomeProvider: 'LauncherViewProvider', __testLoginController: 'LoginController', __testLimitsController: 'LimitsController',
+        });
+      const logins = new LoginController();
+      const limits = new LimitsController(() => provider.refresh(0));
+      const provider = new Home(componentContext, logins, limits);
+      let wrapped;
       const viewId = 'launcher-contract-driver.home' + index;
       const registration = vscode.window.registerWebviewViewProvider(viewId, { resolveWebviewView(view) {
         wrapped = observer.wrapView(view); provider.resolveWebviewView(wrapped.view);
       } });
       try {
         await vscode.commands.executeCommand(viewId + '.focus');
-        await until(() => observer.posts.length, 'real home view initial result');
+        await until(() => observer.posts.some(post => post.type === 'state'), 'real home view initial result');
         const baseline = observer.snapshot(); const refresh = [];
         for (let repeat = 0; repeat < 3; repeat++) {
           refresh.push(await measure(() => provider.postState(), observer));
@@ -108,13 +113,13 @@ exports.run = async () => {
         const pending = provider.postState();
         assert.equal(observer.io['fs.promises.readdir'] - readsBefore, 2, 'Disposal must interrupt both session listings (Claude and Codex), not an invisible-view no-op');
         provider.refresh(30);
-        observer.markDisposed(); provider.dispose(); logins.dispose(); await pending;
+        observer.markDisposed(); provider.dispose(); logins.dispose(); limits.dispose(); await pending;
         registration.dispose(); wrapped?.disposeObservation();
         await new Promise(resolve => setTimeout(resolve, 450));
         const after = observer.snapshot(); report.homeCycles.push({ index, syntheticSessions: 1000, baseline, refresh, after });
         assert.equal(after.total, 0, 'Home-owned listeners/timers must drain: ' + JSON.stringify(after));
         assert.equal(after.latePosts, 0, 'Home must discard pending results after disposal');
-      } finally { provider.dispose(); logins.dispose(); registration.dispose(); wrapped?.disposeObservation(); }
+      } finally { provider.dispose(); logins.dispose(); limits.dispose(); registration.dispose(); wrapped?.disposeObservation(); }
     }
     report.checks.push('five real home view lifecycles with 1000 synthetic sessions, hide/show, queued refresh and in-flight IO discarded on disposal');
     report.status = 'passed';
