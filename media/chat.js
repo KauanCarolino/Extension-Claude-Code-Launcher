@@ -957,76 +957,125 @@
 		return node;
 	}
 
-	// ---- Markdown: só o que os agentes usam no dia a dia -------------------------------
+	// ---- Markdown: o que os agentes escrevem, montado sem interpretar HTML -------------
+
+	const HEADING = /^\s{0,3}(#{1,6})\s+(.*)/, FENCE = /^\s*(`{3,}|~{3,})/, BULLET = /^(\s*)(?:[-*+]|(\d+)[.)])\s+(.*)/,
+		QUOTE = /^\s{0,3}>\s?/, RULE = /^\s{0,3}([-*_])(\s*\1){2,}\s*$/, DIVIDER = /^\s*\|?(\s*:?-+:?\s*\|)*\s*:?-+:?\s*\|?\s*$/;
+	const cells = (line) => line.trim().replace(/^\||(?<!\\)\|$/g, '').split(/(?<!\\)\|/).map((cell) => cell.trim().replace(/\\\|/g, '|'));
 
 	function markdown(source) {
 		const blocks = [], lines = source.split('\n');
-		let paragraph = [], list = null;
+		/** As listas abertas, da de fora para a de dentro. */
+		const lists = [];
+		let paragraph = [];
 		const flush = () => { if (paragraph.length) { const node = el('p'); inline(node, paragraph.join('\n')); blocks.push(node); paragraph = []; } };
+		const close = () => { flush(); lists.length = 0; };
 		for (let index = 0; index < lines.length; index += 1) {
-			const line = lines[index], fence = /^\s*(`{3,}|~{3,})/.exec(line);
+			const line = lines[index], fence = FENCE.exec(line), heading = HEADING.exec(line), bullet = BULLET.exec(line);
 			if (fence) {
 				const code = [];
 				while (++index < lines.length && !(lines[index].trim().startsWith(fence[1]) && !lines[index].trim().slice(fence[1].length).replace(/[`~]/g, ''))) { code.push(lines[index]); }
-				flush(); list = null;
+				close();
 				const box = el('div', 'code'), text = code.join('\n');
 				box.append(el('pre', null, text), copyButton(t('Copiar código'), text));
 				blocks.push(box);
-				continue;
-			}
-			const heading = /^#{1,6}\s+(.*)/.exec(line), bullet = /^(\s*)(?:[-*+]|(\d+)[.)])\s+(.*)/.exec(line);
-			if (heading) {
-				flush(); list = null;
-				const node = el('p', 'md-heading');
-				inline(node, heading[1]);
+			} else if (heading) {
+				close();
+				const node = el('h' + heading[1].length, 'md-heading');
+				inline(node, heading[2]);
 				blocks.push(node);
+			} else if (QUOTE.test(line)) {
+				close();
+				const quoted = [line.replace(QUOTE, '')];
+				// Como no Markdown, a linha sem `>` logo abaixo continua o parágrafo citado.
+				const continues = (next) => QUOTE.test(next) || !!quoted[quoted.length - 1].trim() && !!next.trim() && ![FENCE, HEADING, BULLET, RULE].some((start) => start.test(next));
+				while (index + 1 < lines.length && continues(lines[index + 1])) { quoted.push(lines[++index].replace(QUOTE, '')); }
+				const node = el('blockquote');
+				node.append(...markdown(quoted.join('\n')));
+				blocks.push(node);
+			} else if (RULE.test(line)) {
+				close();
+				blocks.push(el('hr'));
 			} else if (bullet) {
 				flush();
-				const tag = bullet[2] ? 'ol' : 'ul';
-				if (!list || list.tagName.toLowerCase() !== tag) { list = el(tag); if (bullet[2]) { list.start = Number(bullet[2]); } blocks.push(list); }
-				const node = el('li', bullet[1].length > 1 ? 'nested' : null);
-				inline(node, bullet[3]);
-				list.append(node);
-			} else if (/^\s*\|.*\|\s*$/.test(line)) {
-				// shortcut: tabela fica em texto alinhado, como veio; desenhar uma quando a leitura pedir.
-				const rows = [line];
-				while (index + 1 < lines.length && /^\s*\|/.test(lines[index + 1])) { rows.push(lines[++index]); }
-				flush(); list = null;
-				blocks.push(el('pre', null, rows.join('\n')));
-			} else if (!line.trim()) { flush(); } else if (list && /^\s{2,}/.test(line) && list.lastElementChild) {
-				list.lastElementChild.append('\n'); inline(list.lastElementChild, line.trim());
-			} else { list = null; paragraph.push(line); }
+				const tag = bullet[2] ? 'ol' : 'ul', indent = bullet[1].length;
+				while (lists.length && indent < lists[lists.length - 1].indent) { lists.pop(); }
+				let top = lists[lists.length - 1];
+				const deeper = !!top && indent >= top.indent + 2;
+				if (!top || deeper || top.node.tagName.toLowerCase() !== tag) {
+					const node = el(tag);
+					if (bullet[2]) { node.start = Number(bullet[2]); }
+					if (!deeper) { lists.pop(); }
+					const outer = lists[lists.length - 1];
+					if (outer) { outer.node.lastElementChild.append(node); } else { blocks.push(node); }
+					lists.push(top = { indent, node });
+				}
+				const item = el('li'), task = /^\[([ xX])\]\s+(.*)/.exec(bullet[3]);
+				if (task) {
+					const box = el('input');
+					box.type = 'checkbox';
+					box.disabled = true;
+					box.checked = task[1] !== ' ';
+					item.className = 'task';
+					item.append(box);
+				}
+				inline(item, task ? task[2] : bullet[3]);
+				top.node.append(item);
+			} else if (line.includes('|') && (lines[index + 1] || '').includes('|') && DIVIDER.test(lines[index + 1])) {
+				close();
+				const sides = cells(lines[++index]).map((cell) => (!cell.endsWith(':') ? null : cell.startsWith(':') ? 'center' : 'right'));
+				const box = el('div', 'md-table'), table = el('table');
+				const row = (tag, text) => {
+					const node = el('tr'), values = cells(text);
+					sides.forEach((side, column) => { const cell = el(tag, side); inline(cell, values[column] || ''); node.append(cell); });
+					table.append(node);
+				};
+				row('th', line);
+				while ((lines[index + 1] || '').includes('|')) { row('td', lines[++index]); }
+				box.append(table);
+				blocks.push(box);
+			} else if (!line.trim()) {
+				flush();
+			} else if (lists.length && /^\s{2,}/.test(line)) {
+				const item = lists[lists.length - 1].node.lastElementChild;
+				item.append('\n'); inline(item, line.trim());
+			} else { lists.length = 0; paragraph.push(line); }
 		}
 		flush();
 		return blocks;
 	}
 	function inline(node, text) {
 		// Rotas como `app/(auth)/[[...slug]]/page.tsx` trazem parênteses e colchetes aos pares, no texto e no caminho.
-		const pattern = /(`+)([\s\S]+?)\1(?!`)|\*\*(\S(?:[\s\S]*?\S)?)\*\*|\[((?:[^[\]\n]|\[(?:[^[\]\n]|\[[^[\]\n]*\])*\]){1,500})\]\(((?:[^()\s]|\([^()\s]*\))+)\)/g;
+		// Um `*` ou `_` colado a letra ou barra é caminho ou glob, não itálico.
+		const pattern = /(`+)([\s\S]+?)\1(?!`)|\*\*(\S(?:[\s\S]*?\S)?)\*\*(?!\*)|\[((?:[^[\]\n]|\[(?:[^[\]\n]|\[[^[\]\n]*\])*\]){1,500})\]\(((?:[^()\s]|\([^()\s]*\))+)\)|~~(\S(?:[\s\S]*?\S)?)~~|(?<![\w*/.\\])\*(?![\s*])((?:\*\*[^*]+\*\*|[^*])+?)(?<![\s/\\])\*(?![\w*])|(?<![\w/\\])_(?![\s_])([^_]+?)(?<![\s/\\])_(?![\w/\\])|(https?:\/\/[^\s<>`]*[^\s<>`.,;:!?'"*_~)\]}])/g;
 		let last = 0;
+		const wrap = (tag, inner) => { const child = el(tag); inline(child, inner); node.append(child); };
+		const web = (label, address) => { const link = el('a', null, label); link.href = address; link.title = address; node.append(link); };
 		for (const match of text.matchAll(pattern)) {
 			node.append(text.slice(last, match.index));
 			last = match.index + match[0].length;
-			if (match[2] !== undefined) {
+			const [, , code, strong, label, href, struck, star, under, address] = match;
+			if (code !== undefined) {
 				// `src/a.ts:10` é como o Claude cita um arquivo no terminal.
-				const code = el('code', null, /^[^\s:]+\.\w+:\d+(?:[-:]\d+)*$/.test(match[2]) ? null : match[2]);
-				if (!code.textContent) { code.append(fileLink(match[2], match[2])); }
-				node.append(code);
-			} else if (match[3] !== undefined) {
-				const strong = el('strong');
-				inline(strong, match[3]);
-				node.append(strong);
-			} else if (/^https?:\/\//i.test(match[5])) {
-				const link = el('a', null, match[4]);
-				link.href = match[5];
-				link.title = match[5];
-				node.append(link);
-			} else if (/^(?:#|[a-z][\w+.-]+:(?!\d))/i.test(match[5])) {
+				const span = el('code', null, /^[^\s:]+\.\w+:\d+(?:[-:]\d+)*$/.test(code) ? null : code);
+				if (!span.textContent) { span.append(fileLink(code, code)); }
+				node.append(span);
+			} else if (strong !== undefined) {
+				wrap('strong', strong);
+			} else if (struck !== undefined) {
+				wrap('del', struck);
+			} else if (star !== undefined || under !== undefined) {
+				wrap('em', star ?? under);
+			} else if (address !== undefined) {
+				web(address, address);
+			} else if (/^https?:\/\//i.test(href)) {
+				web(label, href);
+			} else if (/^(?:#|[a-z][\w+.-]+:(?!\d))/i.test(href)) {
 				// Outro esquema ou uma âncora: não há o que abrir.
-				const other = el('code', null, match[4]);
-				other.title = match[5];
+				const other = el('code', null, label);
+				other.title = href;
 				node.append(other);
-			} else { node.append(fileLink(match[4], match[5])); }
+			} else { node.append(fileLink(label, href)); }
 		}
 		node.append(text.slice(last));
 	}

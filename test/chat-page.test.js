@@ -108,6 +108,30 @@ test('o popup dos limites abre com as barras, pede releitura e não reabre depoi
 	assert.equal(ui.find('.popup').hidden, true);
 });
 
+test('o Markdown do agente vira títulos, citação, listas aninhadas, tarefas e tabela, sem tocar em caminhos', () => {
+	const ui = page();
+	ui.items([{ kind: 'assistant', by: 'claude', text: [
+		'## Card', '', '> **O problema**', '> *Antes: a **Mesa** de 2026*', 'continua a citação', '>', '> 1. Entre', '> 2. Saia', '',
+		'- um', '  - dentro', '- [x] feito', '', '| Ano | Total |', '|:----|------:|', '| 2026 | a \\| b |', '', '---', '',
+		'~~velho~~ em https://x.org/a. Ficam src/**/*.ts, pages/_app.tsx e __init__',
+	].join('\n') }]);
+	const all = (tag) => ui.root.querySelectorAll(tag).map((node) => node.textContent);
+	assert.deepEqual([ui.find('.md-heading').tagName, ui.find('.md-heading').textContent], ['h2', 'Card']);
+	assert.equal(ui.find('blockquote').querySelector('strong').textContent, 'O problema');
+	assert.deepEqual(all('em'), ['Antes: a Mesa de 2026']);
+	assert.match(ui.find('blockquote').textContent, /continua a citação/);
+	assert.equal(ui.find('blockquote').querySelector('ol').children.length, 2);
+	assert.equal(ui.find('ul').children.length, 2);
+	assert.equal(ui.find('ul').children[0].querySelector('ul').textContent, 'dentro');
+	assert.equal(ui.find('li.task').querySelector('input').checked, true);
+	assert.deepEqual([all('th'), all('td')], [['Ano', 'Total'], ['2026', 'a | b']]);
+	assert.equal(ui.find('td.right').textContent, 'a | b');
+	assert.equal(all('hr').length, 1);
+	assert.deepEqual(all('del'), ['velho']);
+	assert.equal(ui.find('a').href, 'https://x.org/a');
+	assert.match(ui.root.textContent, /src\/\*\*\/\*\.ts, pages\/_app\.tsx e __init__/);
+});
+
 test('links com parênteses e colchetes no caminho abrem o caminho inteiro', () => {
 	const ui = page();
 	const paths = ['app/(auth)/login/page.tsx#L10', 'app/[id]/page.tsx#L10', 'app/[[...slug]]/page.tsx'];

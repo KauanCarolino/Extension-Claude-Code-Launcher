@@ -28,17 +28,19 @@
 	};
 	// Abas além de Conversas: Skills, Orquestrador e Configurações têm desenho próprio; as outras usam catalog.js.
 	const TABS = [
-		['chats', t('Conversas')],
-		['skills', t('Skills')],
-		['plugins', t('Plugins')],
-		['rules', t('Regras')],
-		['agents', t('Agentes')],
-		['mcp', t('MCP')],
-		['permissions', t('Permissões')],
-		['hooks', t('Hooks')],
-		['orchestra', t('Orquestrador')],
-		['settings', t('Configurações')],
+		['chats', t('Conversas'), 'comment'],
+		['skills', t('Skills'), 'sparkle'],
+		['plugins', t('Plugins'), 'extensions'],
+		['rules', t('Regras'), 'law'],
+		['agents', t('Agentes'), 'organization'],
+		['mcp', t('MCP'), 'plug'],
+		['permissions', t('Permissões'), 'shield'],
+		['hooks', t('Hooks'), 'zap'],
+		['orchestra', t('Orquestrador'), 'type-hierarchy'],
+		['settings', t('Configurações'), 'settings-gear'],
 	];
+	/** O menu "Mais áreas" está aberto; sobrevive aos redesenhos. */
+	let areasOpen = false;
 	const catalogStates = {};
 	let optionalTabs = { permissions: root.dataset.permissionsTab !== 'false', hooks: root.dataset.hooksTab !== 'false' };
 	let tab = visibleTabs().some(([id]) => id === saved.tab) ? saved.tab : 'chats';
@@ -195,6 +197,7 @@
 	function setTab(next, fromHost) {
 		if (tab === next || !visibleTabs().some(([id]) => id === next)) { return; }
 		tab = next;
+		areasOpen = false;
 		save();
 		if (!fromHost) { send('showPanel', { key: next }); }
 		if (next !== 'chats') {
@@ -290,23 +293,62 @@
 		chats.append(icon('comment'), el('span', null, chatsLabel));
 		chats.addEventListener('click', () => setTab('chats'));
 
-		const select = el('select', 'tabbar-select');
-		select.dataset.focusKey = 'tabbar:areas';
-		select.setAttribute('aria-label', t('Mais áreas'));
-		const placeholder = el('option', null, t('Mais áreas'));
-		placeholder.value = '';
-		placeholder.disabled = true;
-		select.append(placeholder);
-		for (const [target, label] of areas) {
-			const option = el('option', null, label);
-			option.value = target;
-			select.append(option);
-		}
-		select.value = tab === 'chats' ? '' : tab;
-		select.addEventListener('change', () => { if (select.value) { setTab(select.value); } });
-		bar.append(chats, select);
+		const current = areas.find(([id]) => id === tab);
+		const more = el('button', 'tabbar-tab tabbar-areas');
+		more.type = 'button';
+		more.dataset.focusKey = 'tabbar:areas';
+		more.title = t('Mais áreas');
+		more.setAttribute('aria-expanded', String(areasOpen));
+		if (current) { more.setAttribute('aria-current', 'page'); }
+		more.append(icon(current ? current[2] : 'library'), el('span', null, current ? current[1] : t('Mais áreas')), icon(areasOpen ? 'chevron-up' : 'chevron-down'));
+		more.addEventListener('click', () => openAreas(!areasOpen, areasOpen ? 'tabbar:areas' : 'tabbar:area:' + (current || areas[0])[0]));
+		bar.append(chats, more);
+		if (areasOpen) { bar.append(areasMenu(areas)); }
+		bar.addEventListener('keydown', (event) => {
+			if (!areasOpen) { return; }
+			if (event.key === 'Escape') { openAreas(false, 'tabbar:areas'); return; }
+			if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') { return; }
+			const items = [...bar.querySelectorAll('button')].slice(2);
+			const next = items[items.indexOf(document.activeElement) + (event.key === 'ArrowDown' ? 1 : -1)];
+			if (next) { event.preventDefault(); next.focus(); }
+		});
+		// Sair com Tab fecha; um redesenho tira o foco sem destino e não conta.
+		bar.addEventListener('focusout', (event) => {
+			if (areasOpen && event.relatedTarget && !bar.contains(event.relatedTarget)) { openAreas(false); }
+		});
 		return bar;
 	}
+
+	function areasMenu(areas) {
+		const menu = el('div', 'tabbar-menu');
+		menu.append(el('p', 'tabbar-group', t('Biblioteca')));
+		for (const [target, label, name] of areas) {
+			if (target === 'orchestra') { menu.append(el('hr')); }
+			const item = el('button', 'tabbar-item');
+			item.type = 'button';
+			item.dataset.focusKey = 'tabbar:area:' + target;
+			item.append(icon(name), el('span', null, label));
+			if (target === tab) {
+				item.setAttribute('aria-current', 'page');
+				item.append(icon('check'));
+			}
+			item.addEventListener('click', () => { openAreas(false, 'tabbar:areas'); setTab(target); });
+			menu.append(item);
+		}
+		return menu;
+	}
+
+	/** Redesenha só a barra. Sem `focusKey`, o foco fica onde estava. */
+	function openAreas(open, focusKey) {
+		areasOpen = open;
+		const focus = captureFocus();
+		root.querySelector('.tabbar')?.replaceWith(renderTabs());
+		if (focusKey) { /** @type {HTMLElement | null} */ (root.querySelector(`[data-focus-key="${focusKey}"]`))?.focus(); } else { restoreFocus(focus); }
+	}
+
+	document.addEventListener('click', (event) => {
+		if (areasOpen && !(/** @type {HTMLElement} */ (event.target)).closest('.tabbar')) { openAreas(false); }
+	});
 
 	function renderNotInstalled() {
 		const box = el('div', 'empty-state');

@@ -12,12 +12,12 @@
 	--chat-error: var(--vscode-errorForeground, #f14c4c);
 }
 
-.tab[data-provider='claude'],
+body[data-provider='claude'],
 .log > [data-provider='claude'] {
-	--chat-accent: var(--provider-claude);
+	--chat-accent: var(--accent);
 }
 
-.tab[data-provider='codex'],
+body[data-provider='codex'],
 .log > [data-provider='codex'] {
 	--chat-accent: var(--provider-codex);
 }
@@ -71,6 +71,7 @@ body {
 }
 
 .tab {
+	--chat-accent: var(--vscode-charts-purple, #b180d7);
 	display: flex;
 	flex: 0 1 150px;
 	align-items: center;
@@ -301,13 +302,77 @@ li {
 	white-space: pre-wrap;
 }
 
-li.nested {
-	margin-left: var(--space-4);
+.assistant li :is(ul, ol),
+.plan li :is(ul, ol) {
+	margin: 2px 0 0;
+}
+
+li.task {
+	list-style: none;
+}
+
+li.task input {
+	margin: 0 6px 0 -18px;
+	vertical-align: middle;
 }
 
 .md-heading {
-	margin-top: var(--space-3);
+	margin: var(--space-3) 0 var(--space-2);
+	font-size: 1em;
 	font-weight: 600;
+}
+
+h1.md-heading {
+	font-size: 1.3em;
+}
+
+h2.md-heading {
+	font-size: 1.15em;
+}
+
+blockquote {
+	margin: 0 0 var(--space-2);
+	padding: 2px 0 2px var(--space-3);
+	border-left: 3px solid var(--border);
+}
+
+blockquote > :last-child {
+	margin-bottom: 0;
+}
+
+hr {
+	margin: var(--space-3) 0;
+	border: 0;
+	border-top: 1px solid var(--border);
+}
+
+/* Uma tabela larga rola dentro dela, sem alargar a conversa. */
+.md-table {
+	margin: 0 0 var(--space-2);
+	overflow-x: auto;
+}
+
+.md-table table {
+	border-collapse: collapse;
+}
+
+.md-table :is(th, td) {
+	padding: 4px var(--space-2);
+	border: 1px solid var(--border);
+	text-align: left;
+	vertical-align: top;
+}
+
+.md-table th {
+	background: var(--surface-strong);
+}
+
+.md-table .center {
+	text-align: center;
+}
+
+.md-table .right {
+	text-align: right;
 }
 
 .call {

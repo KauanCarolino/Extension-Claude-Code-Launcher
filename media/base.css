@@ -403,6 +403,7 @@ body.vscode-high-contrast-light .btn-primary {
 /* ---- Navegação do painel ----------------------------------------------------------- */
 
 .tabbar {
+	position: relative;
 	display: grid;
 	grid-template-columns: repeat(2, minmax(0, 1fr));
 	gap: var(--space-2);
@@ -426,16 +427,81 @@ body.vscode-high-contrast-light .btn-primary {
 	cursor: pointer;
 }
 
-.tabbar-select {
+.tabbar-tab {
 	min-width: 0;
+}
+
+.tabbar-areas .codicon:last-child {
+	margin-left: auto;
+}
+
+.tabbar-menu {
+	position: absolute;
+	top: calc(100% + var(--space-1));
+	right: var(--space-2);
+	z-index: 10;
+	width: max(200px, 50%);
+	max-width: calc(100% - var(--space-4));
+	max-height: 75vh;
+	padding: 6px;
+	overflow-y: auto;
+	border: 1px solid var(--vscode-menu-border, var(--border));
+	border-radius: var(--radius-lg);
+	background: var(--vscode-menu-background, var(--vscode-editorWidget-background, var(--vscode-editor-background)));
+	box-shadow: 0 8px 24px var(--vscode-widget-shadow, transparent);
+}
+
+.tabbar-group {
+	margin: var(--space-1) var(--space-2);
+	color: var(--muted);
+	font-size: var(--text-xs);
+	font-weight: 600;
+}
+
+.tabbar-menu hr {
+	margin: 6px var(--space-1);
+	border: 0;
+	border-top: 1px solid var(--border);
+}
+
+.tabbar-item {
+	display: flex;
+	align-items: center;
+	gap: 10px;
 	width: 100%;
-	align-self: center;
-	padding: 3px 4px;
-	border: 1px solid var(--vscode-dropdown-border, var(--border));
-	border-radius: var(--radius-sm);
-	background: var(--vscode-dropdown-background, var(--surface-strong));
-	color: var(--vscode-dropdown-foreground, var(--vscode-foreground));
+	padding: 6px var(--space-2);
+	border: 0;
+	border-radius: var(--radius);
+	background: transparent;
+	color: var(--vscode-menu-foreground, var(--vscode-foreground));
 	font: inherit;
+	text-align: left;
+	cursor: pointer;
+}
+
+.tabbar-item span:not(.codicon) {
+	flex: 1;
+}
+
+.tabbar-item .codicon {
+	color: var(--muted);
+}
+
+.tabbar-item:hover {
+	background: var(--hover);
+}
+
+.tabbar-item[aria-current] {
+	background: color-mix(in srgb, var(--accent) 16%, transparent);
+}
+
+.tabbar-item[aria-current] .codicon {
+	color: var(--accent);
+}
+
+.tabbar-item:focus-visible {
+	outline: 1px solid var(--focus);
+	outline-offset: -1px;
 }
 
 .tabbar-tab span:not(.codicon) {
@@ -460,12 +526,13 @@ body.vscode-high-contrast-light .btn-primary {
 
 /* Limites das assinaturas: o cartão da tela inicial e o popup do chat. */
 .limits-provider { display: flex; flex-direction: column; gap: 3px; margin-top: 8px; }
-.limits-provider.claude { --limit-color: var(--provider-claude); }
-.limits-provider.codex { --limit-color: var(--provider-codex); }
-.limits-name { color: var(--limit-color); font-weight: 600; }
+/* As cores das empresas, fixas: não mudam com o tema. O verde é o do ChatGPT, porque a marca atual da OpenAI é preto e branco. */
+.limits-provider.claude { --limit-color: #d97757; }
+.limits-provider.codex { --limit-color: #10a37f; }
+.limits-name { color: color-mix(in srgb, var(--limit-color) 80%, var(--vscode-foreground)); font-weight: 600; }
 .limits-row { display: grid; grid-template-columns: 4.5em minmax(30px, 1fr) 3em auto; column-gap: 6px; align-items: center; font-size: var(--text-xs); }
 .limits-bar { appearance: none; width: 100%; height: 5px; border: 0; border-radius: 3px; overflow: hidden; background: var(--surface-strong); }
 .limits-bar::-webkit-progress-bar { background: var(--surface-strong); }
 .limits-bar::-webkit-progress-value { background: var(--limit-color); }
-.limits-row.high .limits-bar::-webkit-progress-value { background: var(--vscode-editorWarning-foreground, #cca700); }
+.limits-row.high .limits-bar::-webkit-progress-value { background: #e5b800; }
 .limits-percent { text-align: right; }

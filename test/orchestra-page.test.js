@@ -49,7 +49,7 @@ function page(memo = new Map()) {
 	class FakeDate extends Date { static now() { return clock.now; } }
 	const document = {
 		documentElement: { lang: 'pt-BR' }, getElementById: (id) => (id === 'root' ? host : null), createElement: (tag) => new Element(tag),
-		querySelector: (selector) => host.querySelector(selector), querySelectorAll: () => [],
+		querySelector: (selector) => host.querySelector(selector), querySelectorAll: () => [], addEventListener() {},
 		// Como no navegador: um elemento tirado da página perde o foco.
 		get activeElement() { return host.all().includes(focused) ? focused : null; },
 	};
@@ -109,16 +109,22 @@ test('home navigation exposes areas by name and restores selector focus after sw
 	const deliver = ui.home();
 	deliver(state());
 	const areas = () => ui.field('tabbar:areas');
-	assert.equal(areas().value, 'orchestra');
-	assert.ok(areas().children.some((option) => option.value === 'settings' && option.textContent === 'Configurações'));
+	assert.equal(areas().textContent, 'Orquestrador');
 	ui.click('Conversas');
-	assert.equal(areas().value, '');
-	areas().focus();
-	ui.choose('tabbar:areas', 'orchestra');
-	assert.equal(areas().value, 'orchestra');
+	assert.equal(areas().textContent, 'Mais áreas');
+	assert.equal(ui.button('Configurações'), null);
+	areas().dispatch('click');
+	assert.ok(ui.hasFocus('tabbar:area:skills'));
+	assert.equal(ui.field('tabbar:area:settings').textContent, 'Configurações');
+	ui.field('tabbar:area:orchestra').dispatch('click');
+	assert.equal(areas().textContent, 'Orquestrador');
+	assert.equal(ui.button('Configurações'), null, 'escolher fecha o menu');
 	assert.ok(ui.hasFocus('tabbar:areas'));
+	areas().dispatch('click');
 	deliver({ type: 'tabVisibility', tabs: { permissions: false, hooks: false } });
-	assert.deepEqual(areas().children.filter((option) => ['permissions', 'hooks'].includes(option.value)), []);
+	assert.equal(ui.button('Permissões') || ui.button('Hooks'), null);
+	ui.field('tabbar:area:orchestra').parent.parent.dispatch('keydown', { key: 'Escape' });
+	assert.equal(ui.button('Configurações'), null);
 	assert.ok(ui.hasFocus('tabbar:areas'));
 });
 
