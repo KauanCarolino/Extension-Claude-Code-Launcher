@@ -1,5 +1,5 @@
 import * as vscode from 'vscode';
-import { findCodex, signedOut, type ProviderId } from './chat-agents';
+import { findCodex, signedOut, type CloudProviderId } from './chat-agents';
 import { t } from './i18n';
 import { findClaude } from './plugins';
 
@@ -7,16 +7,16 @@ const PROVIDERS = {
 	claude: { extension: 'anthropic.claude-code', name: 'Claude Code', args: ['auth', 'login'], find: findClaude },
 	codex: { extension: 'openai.chatgpt', name: 'Codex', args: ['login'], find: findCodex },
 };
-const IDS: readonly ProviderId[] = ['claude', 'codex'];
-const binary = (id: ProviderId): Promise<string | undefined> => PROVIDERS[id].find(vscode.extensions.getExtension(PROVIDERS[id].extension)?.extensionPath);
+const IDS: readonly CloudProviderId[] = ['claude', 'codex'];
+const binary = (id: CloudProviderId): Promise<string | undefined> => PROVIDERS[id].find(vscode.extensions.getExtension(PROVIDERS[id].extension)?.extensionPath);
 
 /** Quem está instalado e sem login, para as views oferecerem o botão. O login é o da própria CLI, num terminal. */
 export class LoginController implements vscode.Disposable {
-	signedOut: ProviderId[] = [];
+	signedOut: CloudProviderId[] = [];
 	/** Quem não está neste computador: a troca automática do chat não pode passar a tarefa a ele. */
-	notInstalled: ProviderId[] = [];
+	notInstalled: CloudProviderId[] = [];
 	private generation = 0;
-	private readonly terminals = new Map<ProviderId, vscode.Terminal>();
+	private readonly terminals = new Map<CloudProviderId, vscode.Terminal>();
 	private readonly changed = new vscode.EventEmitter<void>();
 	readonly onDidChange = this.changed.event;
 	private readonly subscriptions: vscode.Disposable[] = [
@@ -43,7 +43,7 @@ export class LoginController implements vscode.Disposable {
 		this.changed.fire();
 	}
 
-	async signIn(id: ProviderId): Promise<void> {
+	async signIn(id: CloudProviderId): Promise<void> {
 		const { name, args, extension } = PROVIDERS[id];
 		const bin = await binary(id);
 		if (!bin) { await vscode.commands.executeCommand('workbench.extensions.search', '@id:' + extension); return; }

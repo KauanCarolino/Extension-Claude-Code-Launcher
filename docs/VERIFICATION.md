@@ -16,6 +16,8 @@ The regular validation pins VS Code 1.94.0, the minimum declared version. Every 
 
 The Node tests also load the view pages in Portuguese and with the English dictionary, and `test/l10n.test.js` fails when a phrase marked in the code has no translation or when the manifest uses a key missing from `package.nls.json` or `package.nls.pt-br.json`.
 
+The **Local** agent is covered with a simulated Ollama and a simulated Codex; the tests that start the simulated Codex are skipped on Windows. On 2026-12-30, on Windows, the `codex.exe` from the official extension 26.1218.102019 was also run against a fake Ollama server: it accepted `modelProvider: ollama`, sent its requests to `CODEX_OSS_BASE_URL` and saved the client name as the session's `originator`, which is how Local conversations are told apart. No run with a real Ollama model has been done, so reply quality, tool use and context size are not verified.
+
 ## Remote environments
 
 Agent Lobby and the official extension are workspace extensions: in a remote window, both run on the workspace host, and the hook uses that host's `node` and `~/.claude`. This follows from the manifest (`extensionKind: ["workspace"]` in Agent Lobby; the official extension does not declare `extensionKind` and, since it runs code, stays on the workspace) and has not been exercised in a real remote window: WSL, Remote-SSH, Dev Containers and Codespaces **have no automated test**.

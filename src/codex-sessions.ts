@@ -23,12 +23,15 @@ const MAX_TITLE = 80;
 const THREAD_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** `headRead`: o título já foi procurado no primeiro MiB (só se faz para conversas de pastas abertas). */
-interface CodexMeta { id: string; cwd: string; title: string | null; headRead: boolean }
+interface CodexMeta { id: string; cwd: string; title: string | null; headRead: boolean; provider: 'codex' | 'local' }
 const metaCache = new Map<string, { mtime: number; size: number; meta: CodexMeta | null }>();
 const MAX_CACHE = 1000;
 
-/** Prefixo do id na lista da view: diz ao `openSession` que a conversa é do Codex. */
+/** Prefixo dos ids de conversas armazenadas pelo Codex. */
 export const CODEX_SESSION_PREFIX = 'codex:';
+export const LOCAL_SESSION_PREFIX = 'local:';
+/** Nome de cliente do agente Local, que o Codex grava como `originator`. O provedor não serve: o `config.toml` também pode escolher o Ollama. */
+export const LOCAL_ORIGINATOR = 'agent-lobby-local';
 
 /** Pasta do Codex desta máquina: `CODEX_HOME`, ou `~/.codex`. */
 export function localCodexHome(): string { return codexHome(process.env, os.homedir()); }
@@ -36,7 +39,7 @@ export function localCodexHome(): string { return codexHome(process.env, os.home
 export function codexSessionsDir(codexHome: string): string { return path.join(codexHome, 'sessions'); }
 
 /** Conversas do Codex abertas numa das `folders`, da mais recente para a mais antiga. */
-export async function listCodexSessionsAsync(codexHome: string, folders: readonly string[], limit: number, cancelled: () => boolean = () => false): Promise<SessionListing> {
+export async function listCodexSessionsAsync(codexHome: string, folders: readonly string[], limit: number, cancelled: () => boolean = () => false, includeLocal = true): Promise<SessionListing> {
 	const result: SessionListing = { sessions: [], partial: false, scanned: 0, total: 0 };
 	const wanted = new Set(folders.map(folderKey));
 	const files = await newestFiles(codexSessionsDir(codexHome), MAX_STAT_FILES + 1, result, cancelled);
@@ -65,7 +68,7 @@ export async function listCodexSessionsAsync(codexHome: string, folders: readonl
 			metaCache.set(item.file, { mtime: item.mtime, size: item.size, meta });
 			while (metaCache.size > MAX_CACHE) { metaCache.delete(metaCache.keys().next().value as string); }
 		}
-		if (!meta || !wanted.has(folderKey(meta.cwd))) { continue; }
+		if (!meta || !includeLocal && meta.provider === 'local' || !wanted.has(folderKey(meta.cwd))) { continue; }
 		// Só busca o título além do começo na conversa de um projeto aberto: essa leitura é cara.
 		if (!meta.title && !meta.headRead) {
 			const head = await readHead(item.file, Math.min(item.size, HEAD_BYTES));
@@ -74,7 +77,8 @@ export async function listCodexSessionsAsync(codexHome: string, folders: readonl
 		}
 		names ??= await threadNames(codexHome);
 		const title = clip(names.get(meta.id) || meta.title || t('Conversa sem título'));
-		result.sessions.push({ id: CODEX_SESSION_PREFIX + meta.id, title, aliases: [], updated: item.mtime, provider: 'codex' });
+		result.sessions.push({ id: (meta.provider === 'local' ? LOCAL_SESSION_PREFIX : CODEX_SESSION_PREFIX) + meta.id,
+			title, aliases: [], updated: item.mtime, provider: meta.provider });
 	}
 	return result;
 }
@@ -134,7 +138,7 @@ export function parseMeta(head: string, whole = false): CodexMeta | null {
 	const payload = entry?.type === 'session_meta' ? entry.payload : undefined;
 	if (!payload || typeof payload.id !== 'string' || !THREAD_ID.test(payload.id) || typeof payload.cwd !== 'string' || !path.isAbsolute(payload.cwd)
 		|| typeof payload.source !== 'string' || payload.source === 'exec') { return null; }
-	return { id: payload.id, cwd: payload.cwd, title: firstUserText(head), headRead: whole };
+	return { id: payload.id, cwd: payload.cwd, title: firstUserText(head), headRead: whole, provider: payload.originator === LOCAL_ORIGINATOR ? 'local' : 'codex' };
 }
 
 /** Primeira mensagem do usuário, sem o contexto que o Codex injeta (`<environment_context>`, `# AGENTS.md instructions`) nem o do editor. */

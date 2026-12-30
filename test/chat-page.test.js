@@ -237,6 +237,30 @@ test('o agente escolhido na tela vazia e a ferramenta que termina não perdem o 
 	assert.equal(ui.focused(), ui.find('summary'));
 });
 
+test('Local aparece com o Ollama parado e permite adicionar modelos quando ele responde', () => {
+	const ui = page();
+	ui.items(); ui.state();
+	assert.ok(ui.button('Local'));
+	ui.button('Agente, modelo e intensidade').dispatch('click');
+	assert.equal(ui.messages.at(-1).command, 'localModels');
+	ui.find('.popup').querySelector('[data-key="provider:local"]').dispatch('click');
+	assert.equal(ui.messages.at(-1).key, 'local');
+	ui.state({ provider: 'local', localAvailable: false });
+	assert.match(ui.find('.popup').textContent, /Instale e inicie o Ollama/);
+	assert.equal(ui.find('.popup').querySelector('[data-key="local:add"]'), null);
+	ui.state({ provider: 'local', localAvailable: true });
+	ui.find('.popup').querySelector('[data-key="local:add"]').dispatch('click');
+	assert.equal(ui.messages.at(-1).command, 'pullLocalModel');
+	const model = { id: 'qwen3:4b', name: 'qwen3:4b', efforts: [], auto: false };
+	ui.state({ provider: 'local', localAvailable: true, models: [model], modes: ['manual', 'acceptEdits', 'plan', 'auto'],
+		choice: { mode: 'manual', model: model.id }, signedOut: ['codex'] });
+	assert.ok(ui.find('.popup').querySelector('[data-key="model:qwen3:4b"]'));
+	assert.equal(ui.find('[data-key="login:codex"]'), null);
+	ui.find('.mode').dispatch('click');
+	assert.ok(ui.find('[data-key="mode:plan"]'));
+	assert.equal(ui.find('[data-key="mode:auto"]'), null);
+});
+
 test('o digitado antes da primeira resposta vira o rascunho da aba, e o texto devolvido a outra aba também', () => {
 	const ui = page();
 	ui.input.value = 'oi';

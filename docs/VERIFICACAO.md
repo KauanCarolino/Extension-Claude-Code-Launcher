@@ -16,6 +16,8 @@ A validação comum fixa o VS Code 1.94.0, a versão mínima declarada. Toda sem
 
 Os testes de Node também carregam as páginas das views em português e com o dicionário em inglês, e `test/l10n.test.js` reprova quando uma frase marcada no código não tem tradução ou quando o manifesto usa uma chave ausente em `package.nls.json` ou `package.nls.pt-br.json`.
 
+O agente **Local** é coberto com um Ollama e um Codex simulados; os testes que iniciam o Codex simulado são pulados no Windows. Em 2026-12-30, no Windows, o `codex.exe` da extensão oficial 26.1218.102019 também foi executado contra um servidor Ollama falso: aceitou `modelProvider: ollama`, enviou os pedidos ao `CODEX_OSS_BASE_URL` e gravou o nome do cliente como `originator` da sessão, que é o que separa as conversas do Local. Nenhuma execução com um modelo real do Ollama foi feita, então a qualidade das respostas, o uso de ferramentas e o tamanho do contexto não estão verificados.
+
 ## Ambientes remotos
 
 O Agent Lobby e a extensão oficial são extensões de workspace: numa janela remota, os dois rodam no host do workspace, e o hook usa o `node` e o `~/.claude` desse host. Isso decorre do manifesto (`extensionKind: ["workspace"]` no Agent Lobby; a oficial não declara `extensionKind` e, por rodar código, fica no workspace) e não foi exercitado numa janela remota real: WSL, Remote-SSH, Dev Containers e Codespaces **não têm teste automatizado**.

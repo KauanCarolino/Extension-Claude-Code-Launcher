@@ -5,7 +5,7 @@ import * as vscode from 'vscode';
 import { ChangesController, registerChanges } from './changes';
 import { registerInline } from './inline';
 import { listSessionsAsync, sessionsDir, type SessionInfo } from './sessions';
-import { CODEX_SESSION_PREFIX, codexSessionsDir, listCodexSessionsAsync, localCodexHome } from './codex-sessions';
+import { CODEX_SESSION_PREFIX, LOCAL_SESSION_PREFIX, codexSessionsDir, listCodexSessionsAsync, localCodexHome } from './codex-sessions';
 import { matchChatSessions, sessionsForTabLabel } from './logic';
 import { ManagedPreference, PreferenceManager } from './preferences';
 import { validateMessage } from './history';
@@ -177,7 +177,7 @@ class LauncherViewProvider implements vscode.WebviewViewProvider, vscode.Disposa
 		const cancelled = () => this.disposed || this.generation !== generation || this.view !== view;
 		const results = await Promise.allSettled([
 			...folders.map((folder) => listSessionsAsync(folder, RECENT_SESSIONS, cancelled)),
-			listCodexSessionsAsync(localCodexHome(), folders, RECENT_SESSIONS, cancelled),
+			listCodexSessionsAsync(localCodexHome(), folders, RECENT_SESSIONS, cancelled, false),
 		]);
 		const listings = results.flatMap((result) => result.status === 'fulfilled' ? [result.value] : []);
 		if (cancelled() || !view) { return; }
@@ -273,7 +273,7 @@ async function closeClaudeTab(key: string | undefined): Promise<void> {
 }
 
 async function openSession(id: string | undefined): Promise<void> {
-	if (!id) {
+	if (!id || id.startsWith(LOCAL_SESSION_PREFIX)) {
 		return;
 	}
 	if (id.startsWith(CODEX_SESSION_PREFIX)) {

@@ -2,6 +2,12 @@
 
 O projeto segue [Versionamento Semântico](https://semver.org/lang/pt-BR/) a partir da 1.0.0. [English version](https://github.com/KauanCarolino/Extension-Claude-Code-Launcher/blob/main/CHANGELOG.md).
 
+## 1.10.0
+
+### Adicionado
+
+- **Modelos locais no Chat do Agent Lobby.** Escolha Local no seletor para baixar ou selecionar um modelo do Ollama. Use-o em sessão própria e troque manualmente para Codex ou Claude Code para continuar na mesma aba. Modelos do Hugging Face (`hf.co/...`) também podem ser baixados.
+
 ## 1.9.1 — 2026-12-30
 
 ### Corrigido

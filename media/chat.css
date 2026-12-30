@@ -22,6 +22,11 @@ body[data-provider='codex'],
 	--chat-accent: var(--provider-codex);
 }
 
+body[data-provider='local'],
+.log > [data-provider='local'] {
+	--chat-accent: var(--chat-purple);
+}
+
 html,
 body {
 	height: 100%;

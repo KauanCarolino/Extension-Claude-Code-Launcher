@@ -8,6 +8,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const OUT = process.env.LAUNCHER_TEST_OUT || path.resolve(__dirname, '../out');
 const agents = require(path.join(OUT, 'chat-agents.js'));
+const { ollamaModels, pullOllamaModel, validOllamaModel } = require(path.join(OUT, 'ollama.js'));
 const { ChatPonytail } = require(path.join(OUT, 'chat-ponytail.js'));
 const { ChatTasks, RestartNeeded, ClaudeTaskReader, CodexTaskReader } = require(path.join(OUT, 'chat-tasks.js'));
 const { validateMessage } = require(path.join(OUT, 'history.js'));
@@ -84,6 +85,72 @@ function fake(t, source, Agent, extra = {}) {
   const sent = () => fs.readFileSync(path.join(dir, 'log'), 'utf8').trim().split('\n').map((line) => JSON.parse(line));
   return { agent, events, until, sent, dir };
 }
+
+test('Ollama lista modelos locais no loopback e exclui os modelos de nuvem', async (t) => {
+  const fetch = t.mock.method(globalThis, 'fetch', async (url, options) => {
+    assert.equal(url, 'http://127.0.0.1:11434/api/tags');
+    assert.equal(options.redirect, 'error');
+    return { ok: true, json: async () => ({ models: [
+      { name: 'qwen3:4b' }, { name: 'qwen3:4b' }, { name: 'qwen:cloud' },
+      { name: 'alias', remote_host: 'https://ollama.com' }, { name: 'copied', remote_model: 'remote' },
+    ] }) };
+  });
+  assert.deepEqual(await ollamaModels(), ['qwen3:4b']);
+  fetch.mock.mockImplementation(async () => { throw Error('offline'); });
+  assert.equal(await ollamaModels(), undefined);
+});
+
+test('Ollama baixa apenas o modelo solicitado e espera confirmação mesmo com linhas divididas', async (t) => {
+  const abort = new AbortController();
+  const fetch = t.mock.method(globalThis, 'fetch', async (url, options) => {
+    assert.equal(url, 'http://127.0.0.1:11434/api/pull');
+    assert.equal(options.method, 'POST');
+    assert.equal(options.signal, abort.signal);
+    assert.deepEqual(JSON.parse(options.body), { model: 'qwen2.5:1.5b', stream: true });
+    return new Response(new ReadableStream({ start(controller) {
+      const encoder = new TextEncoder();
+      controller.enqueue(encoder.encode('{"status":"pulling","total":10,"completed":5}\n{"status":'));
+      controller.enqueue(encoder.encode('"success"}\n'));
+      controller.close();
+    } }));
+  });
+  const messages = [];
+  await pullOllamaModel('qwen2.5:1.5b', abort.signal, (message) => messages.push(message));
+  assert.match(messages[0], /50%/);
+  assert.ok(validOllamaModel('hf.co/org/model:Q4_K_M'));
+  assert.equal(validOllamaModel('example.com/org/model'), false);
+  await assert.rejects(pullOllamaModel('qwen:cloud', abort.signal, () => {}));
+  assert.equal(fetch.mock.callCount(), 1);
+  fetch.mock.mockImplementation(async () => new Response('{"error":"model not found"}\n'));
+  await assert.rejects(pullOllamaModel('qwen2.5:1.5b', abort.signal, () => {}), /model not found/);
+});
+
+test('Local abre e retoma com Ollama e recusa um provedor divergente', { skip }, async (t) => {
+  const source = HEADER + `
+function receive(m) {
+  if (m.method === 'model/list') throw new Error('catalog should come from Ollama');
+  if (!m.id) return;
+  const result = ['thread/start', 'thread/resume'].includes(m.method)
+    ? { thread: { id: 'T', modelProvider: m.params.modelProvider }, model: 'test:4b' }
+    : {};
+  out({ id: m.id, result });
+}`;
+  for (const resume of [undefined, 'T']) {
+    const f = fake(t, source, agents.CodexAgent, { resume, ollamaModels: ['test:4b'] });
+    const opened = await f.agent.start();
+    const request = f.sent().find(line => line.method === (resume ? 'thread/resume' : 'thread/start'));
+    assert.equal(request.params.modelProvider, 'ollama');
+    assert.equal(request.params.threadId, resume);
+    assert.deepEqual(opened.models.map(model => [model.id, model.auto]), [['test:4b', false]]);
+    await assert.rejects(f.agent.send({ text: 'test', files: [] }, { model: 'external', mode: 'manual' }));
+    assert.equal(f.sent().some(line => line.method === 'turn/start'), false);
+  }
+  const mismatch = fake(t, source.replace('modelProvider: m.params.modelProvider', 'modelProvider: "openai"'), agents.CodexAgent, { ollamaModels: ['test:4b'] });
+  await assert.rejects(mismatch.agent.start(), /provedor diferente|provider other/);
+  // Codex com Ollama escolhido no config.toml continua retomando a própria conversa.
+  const configured = fake(t, source.replace('modelProvider: m.params.modelProvider', 'modelProvider: "ollama"').replace("if (m.method === 'model/list') throw", "if (m.method === 'never') throw"), agents.CodexAgent, { resume: 'T' });
+  await configured.agent.start();
+});
 
 test('Claude: modelos, texto em pedaços, permissão só da sessão e comando local', { skip }, async (t) => {
   const f = fake(t, CLAUDE, agents.ClaudeAgent);
@@ -236,6 +303,7 @@ function controller({ saved = {}, folder = '/p', bin = '/bin/x', failStart = fal
     constructor(options) { this.options = options; this.sessionId = options.resume; this.calls = []; created.push(this); }
     async start() { if (state.gone && this.options.resume) { throw new Error(state.gone); } if (state.failStart) { throw new Error('sem login'); } if (this.options.resume) { state.history?.forEach((event) => this.options.emit(event)); } return { models: MODELS, commands: [], choice: { model: 'big', effort: 'low', mode: 'manual' } }; }
     async send(message, choice) { this.message = message; this.calls.push(['send', message.text, choice, message.context]); this.sessionId ??= this.options.resume ?? 's' + created.indexOf(this); }
+    updateOllamaModels(names) { return names.map((id) => ({ id, name: id, efforts: [], auto: false })); }
     answer(...args) { this.calls.push(['answer', ...args]); }
     interrupt() { this.calls.push(['interrupt']); }
     async contextUsage() { if (state.context instanceof Error) { throw state.context; } return state.context; }
@@ -255,11 +323,15 @@ function controller({ saved = {}, folder = '/p', bin = '/bin/x', failStart = fal
     extensions: { getExtension: () => undefined, onDidChange: disposable }, commands: { getCommands: async () => editorCommands, executeCommand: async (...args) => { contexts.push(args); } },
   };
   const stubs = { vscode, './chat-agents': { ...agents, ClaudeAgent: Fake, CodexAgent: Fake, findCodex: async () => bin, rewindPoint: async (...args) => { state.asked = args; return state.point; } }, './plugins': { findClaude: async () => bin },
+    './ollama': { ollamaModels: async () => state.ollama, ollamaUnavailable: () => 'Ollama indisponível', validOllamaModel,
+      pullOllamaModel: async (name) => { state.downloaded = name; state.ollama = [name]; } },
     './sessions': { listSessionsAsync: async () => ({ sessions: state.sessions }) },
-    './codex-sessions': { CODEX_SESSION_PREFIX: 'codex:', localCodexHome: () => '/codex', listCodexSessionsAsync: async () => ({ sessions: state.codexSessions }) } };
+    './codex-sessions': { CODEX_SESSION_PREFIX: 'codex:', LOCAL_SESSION_PREFIX: 'local:', localCodexHome: () => '/codex', listCodexSessionsAsync: async () => ({ sessions: state.codexSessions }) } };
+  vscode.ProgressLocation = { Notification: 15 };
+  vscode.window.withProgress = async (_options, task) => task({ report() {} }, { onCancellationRequested: disposable });
   const logins = { signedOut: [], notInstalled: [], asked: [], onDidChange: (fn) => { logins.fire = fn; return disposable(); }, refresh: async () => {}, signIn: async (id) => { logins.asked.push(id); } };
   const module = { exports: {} }, filename = path.join(OUT, 'chat.js');
-  vm.runInNewContext(fs.readFileSync(filename, 'utf8'), { module, exports: module.exports, Error, Date, setTimeout, clearTimeout, require: (id) => stubs[id] ?? require(id.startsWith('.') ? path.join(OUT, id) : id) }, { filename });
+  vm.runInNewContext(fs.readFileSync(filename, 'utf8'), { module, exports: module.exports, Error, Date, AbortController, setTimeout, clearTimeout, require: (id) => stubs[id] ?? require(id.startsWith('.') ? path.join(OUT, id) : id) }, { filename });
   const chat = new module.exports.ChatController({ extensionUri: '/ext', storageUri: { fsPath: storage }, globalState: { get: () => state.saved, update: async (_key, value) => { state.saved = value; } },
     workspaceState: { get: () => state.tabs, update: async (_key, value) => { state.tabs = JSON.parse(JSON.stringify(value)); } } }, () => 'claude', logins, changes, limits);
   let receive;
@@ -267,6 +339,47 @@ function controller({ saved = {}, folder = '/p', bin = '/bin/x', failStart = fal
   return { logins, contexts, chat, created, state, receive: (message) => receive(message), last: () => posted.filter((message) => message.type === 'state').at(-1),
     posted, items: () => JSON.parse(JSON.stringify(chat.active.items)) };
 }
+
+test('Local mantém sessão própria e passa o trabalho ao Codex só após a troca manual', async (t) => {
+  const f = controller({ saved: { provider: 'codex' } });
+  t.after(() => f.chat.dispose());
+  await f.receive({ command: 'ready' });
+  await f.receive({ command: 'provider', key: 'local' });
+  assert.equal(f.last().provider, 'local');
+  assert.equal(f.created.length, 1);
+  await f.receive({ command: 'pullLocalModel' });
+  assert.equal(f.state.downloaded, undefined);
+  assert.equal(f.chat.canTransfer('local'), false);
+  f.state.ollama = [];
+  f.state.title = 'big';
+  await f.receive({ command: 'localModels' });
+  await f.receive({ command: 'pullLocalModel' });
+  await new Promise(setImmediate);
+  assert.equal(f.state.downloaded, 'big');
+  const local = f.created[1];
+  assert.deepEqual(local.options.ollamaModels, ['big']);
+  await f.receive({ command: 'mode', key: 'auto' });
+  await f.receive({ command: 'send', text: 'Comece a edição' });
+  assert.equal(local.calls[0][2].mode, 'manual');
+  local.options.emit({ type: 'message', id: 'draft', text: 'Editei o primeiro arquivo.' });
+  local.options.emit({ type: 'done', error: "You've hit your weekly limit" });
+  assert.equal(f.last().provider, 'local');
+  assert.equal(f.state.tabs.tabs[0].sessions.local, local.sessionId);
+  assert.equal(f.state.tabs.tabs[0].sessions.codex, undefined);
+  // Voltar a uma aba Local atualiza os modelos sem abrir o menu.
+  const tab = f.last().tab;
+  await f.receive({ command: 'new' });
+  f.state.ollama = ['big', 'other'];
+  await f.receive({ command: 'selectTab', key: tab });
+  await new Promise(setImmediate);
+  assert.deepEqual(f.last().models.map((model) => model.id), ['big', 'other']);
+  await f.receive({ command: 'provider', key: 'codex' });
+  await f.receive({ command: 'send', text: 'Confira e termine' });
+  const codex = f.created.at(-1);
+  assert.equal(codex.options.ollamaModels, undefined);
+  assert.equal(codex.options.resume, undefined);
+  assert.match(codex.message.context, /Editei o primeiro arquivo/);
+});
 
 test('o botão dos limites foca o chat e abre o popup quando a página fica pronta', async () => {
   const forced = [];
@@ -403,6 +516,7 @@ test('os dois adaptadores desenham o mesmo Ponytail e enviam seu nível ao model
     call: async () => ({ drawn_by: ['ponytail'], tree: { type: 'Button', props: { key: 'level' }, children: ['●', ' full'], press: { plugin: 'ponytail', handle: 99 } } }),
   });
   const codex = Object.assign(Object.create(agents.CodexAgent.prototype), {
+    provider: 'codex',
     tasks: { read() {} }, ponytail: '$ponytail:', ponytailState: shared, thread: 'T', streamed: new Set(),
     emit: (event) => events.push(event), call: async (_method, params) => { sent.push(params); return {}; },
   });

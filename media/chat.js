@@ -5,7 +5,7 @@
 	const { t, plural, locale } = window.launcherL10n;
 	const vscode = acquireVsCodeApi();
 	const root = /** @type {HTMLElement} */ (document.getElementById('root'));
-	const PROVIDERS = [['claude', 'Claude Code'], ['codex', 'Codex']];
+	const PROVIDERS = [['claude', 'Claude Code'], ['codex', 'Codex'], ['local', 'Local']];
 	const EFFORTS = { minimal: t('Mínima'), low: t('Baixa'), medium: t('Média'), high: t('Alta'), xhigh: t('Muito alta'), max: t('Máxima') };
 	const MODES = {
 		manual: { icon: 'shield', name: t('Manual'), claude: t('Pergunta antes de editar e da maioria dos comandos'), codex: t('Pergunta antes de editar e da maioria dos comandos') },
@@ -167,7 +167,7 @@
 	let draggedTab = '';
 	function renderTabs() {
 		update(tabs, [tab, state.tabs], () => state.tabs.map((item) => {
-			const agent = item.provider === 'codex' ? 'Codex' : 'Claude Code', name = item.title || agent;
+			const agent = providerName(item.provider), name = item.title || agent;
 			const status = item.waiting ? t('espera a sua resposta') : item.busy ? t('em andamento') : '';
 			const node = el('span', 'tab'), open = el('button', 'tab-open'), close = tool('close', t('Fechar {0}', name), () => send('closeTab', { key: item.id }));
 			node.dataset.provider = item.provider;
@@ -325,7 +325,7 @@
 	function contextNodes() {
 		const { context } = state, head = el('div', 'usage-head'), title = el('p', 'heading', t('Uso do contexto'));
 		if (!context) {
-			return [title, el('p', 'note muted', context === undefined ? t('Carregando…') : state.provider === 'codex' ? t('O Codex informa o uso depois da primeira resposta.') : t('Esta versão do Claude Code não informa o uso do contexto.'))];
+			return [title, el('p', 'note muted', context === undefined ? t('Carregando…') : state.provider !== 'claude' ? t('O uso do contexto aparece depois da primeira resposta.') : t('Esta versão do Claude Code não informa o uso do contexto.'))];
 		}
 		const { used, max } = context, about = el('div'), compactNow = el('button', null, t('Compactar'));
 		if (context.model) { about.append(el('div', 'muted', context.model)); }
@@ -506,7 +506,7 @@
 		return true;
 	}
 	function sendMessage() {
-		if (!state || state.missing || !state.hasFolder || (!input.value.trim() && !state.files.length)) { return; }
+		if (!state || state.missing || !state.hasFolder || state.provider === 'local' && !state.models.length || (!input.value.trim() && !state.files.length)) { return; }
 		// Um log colado do terminal traz códigos de cor, e a extensão recusa mensagem com caracteres de controle.
 		if (sending.has(tab)) { return; }
 		const text = input.value.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '');
@@ -563,7 +563,7 @@
 		submit.hidden = busy && empty;
 		submit.title = title;
 		submit.setAttribute('aria-label', title);
-		submit.disabled = sending.has(tab) || !state || state.missing || !state.hasFolder || empty;
+		submit.disabled = sending.has(tab) || !state || state.missing || !state.hasFolder || state.provider === 'local' && !state.models.length || empty;
 		// Na caixa o link é só texto: a etiqueta é o que abre a linha antes de enviar.
 		const links = [...new Set(Array.from(input.value.matchAll(new RegExp(CODE_LINK, 'g')), (match) => match[1]))];
 		update(linked, links, () => links.map((link) => { const node = el('span', 'chip'); node.append(icon('file'), fileLink(link.split('/').pop(), link)); return node; }));
@@ -595,7 +595,7 @@
 		node.append(icon('file'), el('span', 'chip-name', label), remove);
 		return node;
 	}
-	function providerName(id = state.provider) { return id === 'codex' ? 'Codex' : 'Claude Code'; }
+	function providerName(id = state.provider) { return PROVIDERS.find(([provider]) => provider === id)?.[1] ?? 'Claude Code'; }
 	function effortName(effort) { return EFFORTS[effort] || effort; }
 
 	// ---- Menus -----------------------------------------------------------------------
@@ -604,6 +604,7 @@
 	function openMenu(name) {
 		if (openTask) { openTask = null; tasks.detail = null; send('task'); }
 		menu = name;
+		if (name === 'model') { send('localModels'); }
 		renderMenu();
 		if (name) { const first = /** @type {HTMLElement | null} */ (popup.querySelector('input[type="text"], .option[aria-checked="true"]') || popup.querySelector('button')); if (first) { first.focus(); } }
 	}
@@ -633,7 +634,7 @@
 		node.addEventListener('click', onPick);
 		return node;
 	}
-	/** Claude Code ou Codex. Quem entra continua a conversa da aba, mas não no meio de uma resposta. */
+	/** Quem entra continua a conversa da aba, mas não no meio de uma resposta. */
 	function providerSwitch() {
 		const node = el('div', 'switch');
 		node.setAttribute('role', 'radiogroup');
@@ -650,12 +651,26 @@
 		}
 		return node;
 	}
+	function localModelActions() {
+		const refresh = option('local:refresh', t('Atualizar modelos locais'), '', undefined, () => send('localModels'), 'refresh');
+		if (!state.localAvailable) {
+			return [el('p', 'muted note', t('Instale e inicie o Ollama em 127.0.0.1:11434 para usar o agente Local.')), refresh];
+		}
+		const add = option('local:add', state.localDownloading ? t('Baixando modelo…') : t('Adicionar modelo'),
+			t('Baixe um modelo pelo nome, por exemplo qwen2.5:1.5b.'), undefined, () => send('pullLocalModel'), 'add');
+		add.disabled = state.localDownloading;
+		return [add, refresh];
+	}
 	function modelMenu() {
 		const pick = (item) => option('model:' + item.id, item.name, item.description, item.id === state.choice.model, () => send('model', { key: item.id }));
 		const nodes = [el('p', 'heading', t('Agente')), providerSwitch()];
-		if (items.length) { nodes.push(el('p', 'muted note', state.busy ? t('Espere a resposta terminar para trocar de agente.') : t('Ao trocar, a conversa continua nesta aba: quem entra recebe o que já foi dito.'))); }
+		if (items.length) { nodes.push(el('p', 'muted note', state.busy ? t('Espere a resposta terminar para trocar de agente.')
+			: state.provider === 'local' ? t('Ao continuar com um agente na nuvem, o próximo pedido envia o contexto desta conversa a ele.')
+				: t('Ao trocar, a conversa continua nesta aba: quem entra recebe o que já foi dito.'))); }
 		nodes.push(el('p', 'heading', t('Modelo')));
-		if (!state.models.length) { nodes.push(el('p', 'muted note', state.starting ? t('Carregando…') : t('Nenhum modelo disponível.'))); }
+		if (!state.models.length && (state.provider !== 'local' || state.localAvailable)) {
+			nodes.push(el('p', 'muted note', state.starting ? t('Carregando…') : t('Nenhum modelo disponível.')));
+		}
 		nodes.push(...state.models.filter((item) => !item.extra).map(pick));
 		const extra = state.models.filter((item) => item.extra);
 		if (extra.length) {
@@ -664,6 +679,7 @@
 			more.append(el('summary', null, t('Mais modelos')), ...extra.map(pick));
 			nodes.push(more);
 		}
+		if (state.provider === 'local') { nodes.push(...localModelActions()); }
 		const current = state.models.find((item) => item.id === state.choice.model);
 		if (current && current.efforts.length) {
 			const row = el('label', 'effort'), range = el('input'), name = el('span', 'muted', state.choice.effort ? effortName(state.choice.effort) : '');
@@ -692,8 +708,8 @@
 	}
 	function modeMenu() {
 		const current = state.models.find((item) => item.id === state.choice.model);
-		return [el('p', 'heading', t('Modo')), ...state.modes.filter((id) => id !== 'auto' || !current || current.auto)
-			.map((id) => option('mode:' + id, MODES[id].name, MODES[id][state.provider], id === state.choice.mode, () => { send('mode', { key: id }); close(); }, MODES[id].icon))];
+		return [el('p', 'heading', t('Modo')), ...state.modes.filter((id) => id !== 'auto' || state.provider !== 'local' && (!current || current.auto))
+			.map((id) => option('mode:' + id, MODES[id].name, MODES[id][state.provider === 'local' ? 'codex' : state.provider], id === state.choice.mode, () => { send('mode', { key: id }); close(); }, MODES[id].icon))];
 	}
 	function findMenu() {
 		const filter = el('input'), found = el('div', 'options');
@@ -813,7 +829,8 @@
 		const box = el('div', 'empty');
 		box.append(el('p', 'title', providerName()), providerSwitch());
 		if (!state.hasFolder) { box.append(el('p', 'muted', t('Abra a pasta de um projeto para iniciar uma conversa.'))); } else if (state.missing) { box.append(...installNotice()); }
-		if (state.signedOut.length) { box.append(el('p', 'muted', t('Entre com a sua conta para começar. O login é concluído no terminal e no navegador.')), ...state.signedOut.map(loginButton)); }
+		if (state.provider === 'local' && !state.models.length) { box.append(...localModelActions()); }
+		if (state.provider !== 'local' && state.signedOut.length) { box.append(el('p', 'muted', t('Entre com a sua conta para começar. O login é concluído no terminal e no navegador.')), ...state.signedOut.map(loginButton)); }
 		log.append(box);
 	}
 	function installNotice() {
@@ -821,7 +838,7 @@
 		install.type = 'button';
 		install.dataset.key = 'install';
 		install.addEventListener('click', () => send('install'));
-		return [el('p', 'muted', t('Para usar este chat, instale a extensão oficial do {0}.', providerName())), install];
+		return [el('p', 'muted', t('Para usar este chat, instale a extensão oficial do {0}.', state.provider === 'local' ? 'Codex' : providerName())), install];
 	}
 	function loginButton(id) {
 		const node = el('button', 'btn-primary', t('Fazer login no {0}', providerName(id)));

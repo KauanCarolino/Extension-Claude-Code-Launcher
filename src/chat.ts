@@ -4,11 +4,12 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
-import { CHAT_MODES, ClaudeAgent, CodexAgent, COMPACT_COMMAND, findCodex, PONYTAIL_COMMAND, rewindPoint, saysGone, type ChatAgent, type ChatAnswers, type ChatBand, type ChatChoice, type ChatCommand, type ChatContext, type ChatEvent, type ChatField, type ChatModel, type Decision, type ProviderId } from './chat-agents';
+import { CHAT_MODES, ClaudeAgent, CodexAgent, COMPACT_COMMAND, findCodex, PONYTAIL_COMMAND, PROVIDER_IDS, rewindPoint, saysGone, type ChatAgent, type ChatAnswers, type ChatBand, type ChatChoice, type ChatCommand, type ChatContext, type ChatEvent, type ChatField, type ChatModel, type CloudProviderId, type Decision, type ProviderId } from './chat-agents';
 import { isFile } from './catalog';
 import type { LimitsController } from './limits';
 import type { ChangesController } from './changes';
-import { CODEX_SESSION_PREFIX, listCodexSessionsAsync, localCodexHome } from './codex-sessions';
+import { CODEX_SESSION_PREFIX, LOCAL_SESSION_PREFIX, listCodexSessionsAsync, localCodexHome } from './codex-sessions';
+import { ollamaModels, ollamaUnavailable, pullOllamaModel, validOllamaModel } from './ollama';
 import { assessResourceScope, MAX_PASTE_BYTES, validateMessage, type HistoryMessage } from './history';
 import { htmlLanguage, t, webviewDictionaryScript } from './i18n';
 import type { LoginController } from './login';
@@ -18,8 +19,8 @@ import { ChatPonytail, PONYTAIL_ACTION, type PonytailState } from './chat-ponyta
 import { ChatTasks, RestartNeeded, type SavedTasks } from './chat-tasks';
 import { MAX_SHARE_BYTES, parseShare, readShare, SHARE_EXTENSION, writeShare, type SharedChat } from './chat-share';
 
-const EXTENSIONS: Record<ProviderId, string> = { claude: 'anthropic.claude-code', codex: 'openai.chatgpt' };
-const NAMES: Record<ProviderId, string> = { claude: 'Claude Code', codex: 'Codex' };
+const EXTENSIONS: Record<ProviderId, string> = { claude: 'anthropic.claude-code', codex: 'openai.chatgpt', local: 'openai.chatgpt' };
+const NAMES: Record<ProviderId, string> = { claude: 'Claude Code', codex: 'Codex', local: 'Local' };
 const SAVED_KEY = 'claudeCodeLauncher.chat.v1';
 const TABS_KEY = 'claudeCodeLauncher.chatTabs.v1';
 const MAX_FILES = 20;
@@ -158,15 +159,16 @@ class Conversation {
 	saved(keep = false): SavedTab | undefined {
 		// Reabre com quem respondeu por último: a sessão dele já tem o que o outro disse. Quem só assumiu a aba ainda não ouviu nada.
 		const speaker = this.lastSpeaker ?? this.items.filter((item) => item.kind === 'user').at(-1)?.by ?? this.provider;
-		const provider = [speaker, 'claude' as const, 'codex' as const].find((id) => this.sessionId(id));
+		const provider = [speaker, ...PROVIDER_IDS].find((id) => this.sessionId(id));
 		const pending: Pending[] = this.queue.map((item) => ({ text: item.text, attachments: item.missing ?? item.files.map((file) => path.basename(file)), interrupted: item.interrupted }));
 		if (this.current) { pending.unshift({ text: this.current.text, attachments: this.current.files.map((file) => path.basename(file)), interrupted: true }); }
 		// `keep`: a aba à vista volta mesmo vazia, porque a página guarda o rascunho pelo id dela.
 		if (!keep && !provider && !pending.length && !this.name && !this.source) { return undefined; }
 		const lead = this.lead;
-		return { id: this.id, folder: this.folder, pending, provider: provider ?? this.provider, name: this.summary().title, sessions: { claude: this.sessionId('claude'), codex: this.sessionId('codex') },
+		return { id: this.id, folder: this.folder, pending, provider: provider ?? this.provider, name: this.summary().title,
+			sessions: Object.fromEntries(PROVIDER_IDS.map((id) => [id, this.sessionId(id)])),
 			choices: { ...this.choices, ...(this.agent ? { [this.provider]: this.choice } : {}) }, ponytail: this.ponytail.state, tasks: this.tasks.size ? this.taskFile : undefined, rewound: this.isRewound ? this.rewound : undefined,
-			imported: this.source && { file: this.source.name, heard: (['claude', 'codex'] as const).filter((id) => this.sessionId(id) && (this.seen[id] ?? 0) >= lead) } };
+			imported: this.source && { file: this.source.name, heard: PROVIDER_IDS.filter((id) => this.sessionId(id) && (this.seen[id] ?? 0) >= lead) } };
 	}
 	/** Sem o arquivo, ou com ele ilegível, a aba só perde a lista. */
 	private restoreTasks(name: string): void {
@@ -185,7 +187,7 @@ class Conversation {
 	dropTasks(): void { try { fs.rmSync(this.host.taskPath(this.taskFile), { force: true }); } catch { /* Em uso: a próxima janela limpa. */ } }
 	/** Quantos itens, no começo, vieram do arquivo importado. */
 	private get lead(): number { const first = this.items.findIndex((item) => !item.imported); return first < 0 ? this.items.length : first; }
-	get empty(): boolean { return !this.items.length && !this.replay && !this.busy && !this.sessionId('claude') && !this.sessionId('codex'); }
+	get empty(): boolean { return !this.items.length && !this.replay && !this.busy && !PROVIDER_IDS.some((id) => this.sessionId(id)); }
 
 	sessionId(provider: ProviderId): string | undefined { return (provider === this.provider ? this.agent?.sessionId : undefined) ?? this.sessions[provider]; }
 	get isRewound(): boolean { return !!this.rewound && this.rewound.session === this.sessionId('claude'); }
@@ -318,7 +320,7 @@ class Conversation {
 	private fit(choice: ChatChoice): ChatChoice {
 		const model = this.models.find((item) => item.id === choice.model);
 		const effort = !model || (choice.effort && model.efforts.includes(choice.effort)) ? choice.effort : model.defaultEffort;
-		return { model: choice.model, effort, mode: choice.mode === 'auto' && model && !model.auto ? 'manual' : choice.mode };
+		return { model: choice.model, effort, mode: choice.mode === 'auto' && (this.provider === 'local' || model && !model.auto) ? 'manual' : choice.mode };
 	}
 	private choose(choice: ChatChoice): void { this.choice = this.fit(choice); this.host.save({ provider: this.provider, [this.provider]: this.choice }); this.host.postState(); }
 
@@ -361,7 +363,7 @@ class Conversation {
 		if (!this.items.length) { void vscode.window.showWarningMessage(t('Esta aba ainda não tem conversa para exportar.')); return; }
 		const items = [...this.items], { title } = this.summary(), all = t('Exportar tudo'), brief = t('Sem saídas das ferramentas');
 		// Ao recarregar a janela, só volta a parte do agente da aba.
-		const absent = (['claude', 'codex'] as const).find((id) => this.sessionId(id) && !items.some((item) => item.by === id && !item.imported));
+		const absent = PROVIDER_IDS.find((id) => this.sessionId(id) && !items.some((item) => item.by === id && !item.imported));
 		const picked = await vscode.window.showWarningMessage(t('Exportar o contexto desta conversa?'), { modal: true, detail: [
 			t('O arquivo leva mensagens, respostas, comandos, trechos de código e caminhos deste computador. As saídas das ferramentas podem conter senhas e chaves. Revise o arquivo antes de enviá-lo.'),
 			absent && t('A parte do {0} nesta conversa não está carregada e fica de fora.', NAMES[absent]),
@@ -489,8 +491,8 @@ class Conversation {
 		if (item?.kind !== 'user' || !session || !folder) { return; }
 		if (this.busy) { void vscode.window.showWarningMessage(t('Espere a resposta terminar para voltar a esta mensagem.')); return; }
 		// O Codex lembraria do que a conversa deixou de ter.
-		if (this.provider === 'codex' || this.sessionId('codex') && (this.seen.codex ?? Infinity) > from) {
-			void vscode.window.showWarningMessage(t('Só o Claude Code sabe voltar no tempo, e o Codex está nesta aba ou participou da conversa depois desta mensagem.')); return;
+		if (this.provider !== 'claude' || (['codex', 'local'] as const).some((id) => this.sessionId(id) && (this.seen[id] ?? Infinity) > from)) {
+			void vscode.window.showWarningMessage(t('Só o Claude Code sabe voltar no tempo, e outro agente está nesta aba ou participou da conversa depois desta mensagem.')); return;
 		}
 		const point = await rewindPoint(folder, session, uuid);
 		if (!point) { void vscode.window.showWarningMessage(t('Não dá para voltar a esta mensagem: ela já foi resumida para liberar contexto ou não está no registro da conversa.')); return; }
@@ -556,6 +558,21 @@ class Conversation {
 		return this.starting;
 	}
 
+	updateLocalModels(names: readonly string[] | undefined): boolean {
+		if (this.provider !== 'local' || this.busy) { return false; }
+		if (!(this.agent instanceof CodexAgent)) {
+			if (names?.length) { void this.ensureAgent(); }
+			return false;
+		}
+		const models = names ?? [];
+		if (models.length === this.models.length && models.every((id, i) => id === this.models[i].id)) { return false; }
+		this.models = this.agent.updateOllamaModels(models);
+		const saved = this.choices.local ?? this.host.saved().local;
+		const model = [this.choice.model, saved?.model].find((id) => id && models.includes(id)) ?? models[0];
+		this.choice = this.fit({ model, mode: this.choice.mode });
+		return true;
+	}
+
 	/** `current` fica falso quando a pessoa fecha a aba ou troca de agente durante a partida. */
 	private async launch(current: () => boolean): Promise<ChatAgent | undefined> {
 		await Promise.resolve();
@@ -568,8 +585,16 @@ class Conversation {
 		let agent: ChatAgent | undefined;
 		const history: ChatEvent[] = [];
 		try {
+			const local = provider === 'local' ? await ollamaModels() : undefined;
+			if (!current()) { return undefined; }
+			if (provider === 'local' && !this.sessions.local && !local?.length) {
+				this.missing = false;
+				this.starting = undefined;
+				this.host.postState();
+				return undefined;
+			}
 			const options = { bin, cwd, resume: this.sessions[provider], at: provider === 'claude' && this.isRewound ? this.rewound?.at : undefined, ponytail: this.ponytail, tasks: this.tasks, emit: (event: ChatEvent) => { if (this.agent === agent) { this.receive(event); } else if (!this.agent) { history.push(event); } } };
-			agent = provider === 'claude' ? new ClaudeAgent(options) : new CodexAgent(options);
+			agent = provider === 'claude' ? new ClaudeAgent(options) : new CodexAgent({ ...options, ollamaModels: provider === 'local' ? local ?? [] : undefined });
 			const started = await agent.start();
 			if (!current()) { agent.dispose(); return undefined; }
 			if (this.replay) { this.showHistory(history); }
@@ -671,7 +696,7 @@ class Conversation {
 		} catch (error) {
 			if (this.current !== message) { return; }
 			const reason = error instanceof Error ? error.message : String(error);
-			if (this.agent && isChatQuota(this.provider, reason)) { this.onQuota(reason); return; }
+			if (this.agent && this.provider !== 'local' && isChatQuota(this.provider, reason)) { this.onQuota(reason); return; }
 			this.fail(error); this.recover();
 		}
 		this.host.postState();
@@ -685,7 +710,9 @@ class Conversation {
 	}
 
 	private onQuota(reason: string): void {
-		const from = this.provider, other = from === 'claude' ? 'codex' : 'claude';
+		const from = this.provider;
+		if (from === 'local') { return; }
+		const other = from === 'claude' ? 'codex' : 'claude';
 		const reset = parseResetAt(reason, new Date())?.getTime();
 		this.blocked[from] = reset ? reset + QUOTA_GRACE_MS : Infinity;
 		// Já esperava com o agente aberto: um turno que as tarefas acordaram também bateu no limite.
@@ -825,7 +852,7 @@ class Conversation {
 			case 'done': case 'exit':
 				// O que roda em segundo plano passa do fim do turno, e o pedido de um subagente ainda espera a pessoa.
 				this.close((item) => event.type === 'exit' || !(item.kind === 'tool' && this.tasks.isRunning(item.id)) && !(item.kind === 'ask' && this.tasks.isRunning(item.task)));
-				const quota = event.type === 'done' && event.quota || (event.error && isChatQuota(this.provider, event.error) ? event.error : undefined);
+				const quota = this.provider !== 'local' && (event.type === 'done' && event.quota || (event.error && isChatQuota(this.provider, event.error) ? event.error : undefined));
 				if (quota && !this.replaying) {
 					if (event.type === 'exit') { this.stopAgent(); }
 					this.onQuota(quota); return;
@@ -881,7 +908,10 @@ export class ChatController implements vscode.WebviewViewProvider, vscode.Dispos
 	/** A última seleção que vale um link, para reconhecer o trecho quando ele for colado. */
 	private copied: { file: string; lines: string; text: string } | undefined;
 	private readonly subscriptions: vscode.Disposable[] = [];
-	private signedOut: ProviderId[] = [];
+	private signedOut: CloudProviderId[] = [];
+	private localAvailable = false;
+	private localCheck?: Promise<void>;
+	private localDownload?: AbortController;
 	private savedTabs = '';
 	/** O subagente aberto na página, que recebe os detalhes. */
 	private openTask: { tab: string; id: string } | undefined;
@@ -924,6 +954,7 @@ export class ChatController implements vscode.WebviewViewProvider, vscode.Dispos
 
 	dispose(): void {
 		this.view = undefined;
+		this.localDownload?.abort();
 		this.tabs.forEach((tab) => tab.dispose());
 		clearTimeout(this.tasksTimer);
 		this.saveTasks();
@@ -956,14 +987,14 @@ export class ChatController implements vscode.WebviewViewProvider, vscode.Dispos
 
 	has(tab: Conversation): boolean { return this.tabs.includes(tab); }
 	canTransfer(provider: ProviderId): boolean {
-		return !this.logins.signedOut.includes(provider) && !this.logins.notInstalled.includes(provider) && vscode.workspace.getConfiguration().get<boolean>('claudeCodeLauncher.chat.autoTransfer', true);
+		return provider !== 'local' && !this.logins.signedOut.includes(provider) && !this.logins.notInstalled.includes(provider) && vscode.workspace.getConfiguration().get<boolean>('claudeCodeLauncher.chat.autoTransfer', true);
 	}
 
 	checkLogin(): void { void this.logins.refresh(); }
 	private loginChanged(): void {
 		const entered = this.signedOut.filter((id) => !this.logins.signedOut.includes(id));
 		this.signedOut = [...this.logins.signedOut];
-		this.tabs.filter((tab) => entered.includes(tab.provider)).forEach((tab) => tab.signedIn(tab === this.active));
+		this.tabs.filter((tab) => tab.provider !== 'local' && entered.includes(tab.provider)).forEach((tab) => tab.signedIn(tab === this.active));
 		this.postState();
 	}
 
@@ -1051,7 +1082,8 @@ export class ChatController implements vscode.WebviewViewProvider, vscode.Dispos
 		if (!this.view) { return; }
 		this.post({ type: 'state', ...this.active.state(), tab: this.active.id, tabs: this.tabs.map((tab) => tab.summary()),
 			openFile: this.active.openFile && path.basename(this.active.openFile), openLines: this.active.openLines, hasFolder: this.active.available,
-			folder: this.active.folder && path.basename(this.active.folder), chooseFolder: this.folders().length > 1 || !this.active.available && !!this.folder(), signedOut: this.signedOut });
+			folder: this.active.folder && path.basename(this.active.folder), chooseFolder: this.folders().length > 1 || !this.active.available && !!this.folder(),
+			signedOut: this.signedOut, localAvailable: this.localAvailable, localDownloading: !!this.localDownload });
 		const waiting = this.tabs.reduce((sum, tab) => sum + tab.waiting, 0);
 		this.view.badge = waiting ? { value: waiting, tooltip: t('O chat espera a sua resposta') } : undefined;
 	}
@@ -1106,11 +1138,14 @@ export class ChatController implements vscode.WebviewViewProvider, vscode.Dispos
 			case 'ready':
 				this.openTask = undefined;
 				this.select(this.active);
+				void this.refreshLocal();
 				if (this.limitsWanted) { this.limitsWanted = false; void this.postLimits(true); }
 				this.checkLogin();
 				await this.active.ensureAgent();
 				return;
 			case 'readLimits': case 'refreshLimits': await this.postLimits(false, message.command === 'refreshLimits'); return;
+			case 'localModels': await this.refreshLocal(); return;
+			case 'pullLocalModel': if (tab.provider === 'local') { await this.downloadLocalModel(); } return;
 			case 'login': if (key === 'claude' || key === 'codex') { await this.logins.signIn(key); } return;
 			case 'new': await this.open(this.create(undefined, undefined, undefined, tab.available ? tab.folder : this.folder())); return;
 			case 'folder': {
@@ -1145,7 +1180,7 @@ export class ChatController implements vscode.WebviewViewProvider, vscode.Dispos
 				return;
 			}
 			case 'provider':
-				if ((key !== 'claude' && key !== 'codex') || key === tab.provider || tab.busy) { return; }
+				if ((key !== 'claude' && key !== 'codex' && key !== 'local') || key === tab.provider || tab.busy) { return; }
 				// Leia a sessão original antes de passar o contexto ao outro agente.
 				// Se ela não carregar, mantenha a aba para a pessoa tentar novamente.
 				if (tab.replay) {
@@ -1157,9 +1192,54 @@ export class ChatController implements vscode.WebviewViewProvider, vscode.Dispos
 				if (tab.busy || key === tab.provider || !this.tabs.includes(tab)) { return; }
 				this.save({ provider: key });
 				tab.switchTo(key);
+				if (key === 'local') { void this.refreshLocal(); }
 				await tab.ensureAgent();
 				return;
 			default: await tab.handle(message);
+		}
+	}
+
+	private refreshLocal(): Promise<void> {
+		return this.localCheck ??= ollamaModels().then((models) => {
+			const available = models !== undefined;
+			const changed = available !== this.localAvailable;
+			this.localAvailable = available;
+			if (this.active.updateLocalModels(models) || changed) { this.postState(); }
+		}).finally(() => { this.localCheck = undefined; });
+	}
+
+	private async downloadLocalModel(): Promise<void> {
+		if (this.localDownload) { return; }
+		const download = new AbortController();
+		this.localDownload = download;
+		this.postState();
+		try {
+			await this.refreshLocal();
+			if (!this.localAvailable) { void vscode.window.showWarningMessage(ollamaUnavailable()); return; }
+			const name = (await vscode.window.showInputBox({
+				title: t('Adicionar modelo'),
+				placeHolder: 'qwen2.5:1.5b',
+				prompt: t('Pressione Enter para baixar o modelo pelo Ollama.'),
+				validateInput: (value) => validOllamaModel(value.trim()) ? undefined : t('Informe um nome de modelo local válido, como qwen2.5:1.5b.'),
+			}))?.trim();
+			if (!name || download.signal.aborted) { return; }
+			await vscode.window.withProgress({
+				location: vscode.ProgressLocation.Notification, title: t('Baixando {0} no Ollama', name), cancellable: true,
+			}, async (progress, token) => {
+				const cancellation = token.onCancellationRequested(() => download.abort());
+				if (token.isCancellationRequested) { download.abort(); }
+				try { await pullOllamaModel(name, download.signal, (message) => progress.report({ message })); }
+				finally { cancellation.dispose(); }
+			});
+		} catch (error) {
+			if (!download.signal.aborted) {
+				void vscode.window.showErrorMessage(t('Não foi possível baixar o modelo no Ollama. {0}', error instanceof Error ? error.message : String(error)));
+			}
+		} finally {
+			this.localDownload = undefined;
+			await this.localCheck;
+			await this.refreshLocal();
+			this.postState();
 		}
 	}
 
@@ -1190,6 +1270,7 @@ export class ChatController implements vscode.WebviewViewProvider, vscode.Dispos
 		this.postFrom(tab, { type: 'items', items: tab.items });
 		this.postState();
 		this.postTasks();
+		if (tab.provider === 'local') { void this.refreshLocal(); }
 	}
 	private async open(tab: Conversation): Promise<void> {
 		this.tabs.push(tab);
@@ -1228,7 +1309,7 @@ export class ChatController implements vscode.WebviewViewProvider, vscode.Dispos
 		const list = async () => (await Promise.all([listSessionsAsync(folder, MAX_HISTORY), listCodexSessionsAsync(localCodexHome(), [folder], MAX_HISTORY)]))
 			.flatMap((listing) => listing.sessions).sort((a, b) => b.updated - a.updated).map(({ id, title, updated, provider = 'claude' as const }) => ({
 				label: title, description: `${NAMES[provider]} · ${new Date(updated).toLocaleString(htmlLanguage(), { dateStyle: 'short', timeStyle: 'short' })}`,
-				provider, session: provider === 'codex' ? id.slice(CODEX_SESSION_PREFIX.length) : id,
+				provider, session: provider === 'claude' ? id : id.slice((provider === 'local' ? LOCAL_SESSION_PREFIX : CODEX_SESSION_PREFIX).length),
 			}));
 		const picked = await vscode.window.showQuickPick(list(), { title: t('Histórico de conversas'), placeHolder: t('Escolha uma conversa para continuar em uma aba'), matchOnDescription: true });
 		if (!picked || !this.folders().includes(folder)) { return; }

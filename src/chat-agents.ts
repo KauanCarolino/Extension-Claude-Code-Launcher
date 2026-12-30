@@ -9,14 +9,18 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { isFile } from './catalog';
+import { LOCAL_ORIGINATOR } from './codex-sessions';
 import { t } from './i18n';
 import { findExecutable } from './node-runtime';
+import { OLLAMA_URL, ollamaEmpty } from './ollama';
 import { readTranscript } from './sessions';
 import { ChatPonytail, PONYTAIL_ACTION, PONYTAIL_COMMAND } from './chat-ponytail';
 import { ChatTasks, ClaudeTaskReader, CodexTaskReader } from './chat-tasks';
 export { PONYTAIL_COMMAND } from './chat-ponytail';
 
-export type ProviderId = 'claude' | 'codex';
+export type CloudProviderId = 'claude' | 'codex';
+export const PROVIDER_IDS = ['claude', 'codex', 'local'] as const;
+export type ProviderId = typeof PROVIDER_IDS[number];
 /** Resume a conversa para liberar contexto. O Claude Code o reconhece; no Codex, o `CodexAgent` faz o pedido equivalente. */
 export const COMPACT_COMMAND = '/compact';
 export const CHAT_MODES = ['manual', 'acceptEdits', 'plan', 'auto'] as const;
@@ -122,7 +126,7 @@ function cleanEnv(): NodeJS.ProcessEnv {
 }
 
 /** Só a resposta explícita da CLI conta: falha, demora ou saída desconhecida não pedem login a quem já o fez. */
-export function saysSignedOut(provider: ProviderId, output: string): boolean {
+export function saysSignedOut(provider: CloudProviderId, output: string): boolean {
 	if (provider === 'codex') { return /^not logged in/im.test(output); }
 	try { return object(JSON.parse(output)).loggedIn === false; } catch { return false; }
 }
@@ -131,7 +135,7 @@ export function saysSignedOut(provider: ProviderId, output: string): boolean {
 export function saysGone(error: string): boolean { return /no conversation found with session id|no rollout found for thread id/i.test(error); }
 
 /** Pergunta à própria CLI, sem chamar modelo. */
-export function signedOut(provider: ProviderId, bin: string): Promise<boolean> {
+export function signedOut(provider: CloudProviderId, bin: string): Promise<boolean> {
 	const args = provider === 'claude' ? ['auth', 'status', '--json'] : ['login', 'status'];
 	return new Promise((resolve) => {
 		execFile(bin, args, { env: cleanEnv(), timeout: 15_000, windowsHide: true }, (_error, stdout, stderr) => resolve(saysSignedOut(provider, `${stdout}\n${stderr}`.trim()))).stdin?.end();
@@ -147,10 +151,10 @@ abstract class JsonLinesAgent {
 	private stderr = '';
 	private ended = false;
 
-	constructor(options: AgentOptions, args: readonly string[]) {
+	constructor(options: AgentOptions, args: readonly string[], env = cleanEnv()) {
 		this.emit = (event) => { if (!this.ended) { options.emit(event); } };
 		this.cwd = options.cwd;
-		this.child = spawn(options.bin, args, { cwd: options.cwd, env: cleanEnv(), windowsHide: true });
+		this.child = spawn(options.bin, args, { cwd: options.cwd, env, windowsHide: true });
 		// Os pedaços da linha atual, juntados só no fim dela: uma conversa inteira do Codex chega numa linha de vários MB.
 		let pieces: string[] = [];
 		this.child.stdout.setEncoding('utf8').on('data', (chunk: string) => {
@@ -288,7 +292,7 @@ export function codexUsage(response: unknown): UsageWindow[] | undefined {
 
 /** Um processo só para perguntar os limites: não abre conversa nem chama modelo. */
 class UsageProbe extends JsonLinesAgent {
-	constructor(private readonly provider: ProviderId, options: AgentOptions) {
+	constructor(private readonly provider: CloudProviderId, options: AgentOptions) {
 		super(options, provider === 'claude' ? ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose'] : ['app-server']);
 	}
 
@@ -318,7 +322,7 @@ class UsageProbe extends JsonLinesAgent {
 }
 
 /** Fora do projeto, para os hooks dele não rodarem só por causa desta consulta. */
-export async function readUsage(provider: ProviderId, bin: string, timeout = 30_000): Promise<UsageWindow[] | undefined> {
+export async function readUsage(provider: CloudProviderId, bin: string, timeout = 30_000): Promise<UsageWindow[] | undefined> {
 	const probe = new UsageProbe(provider, { bin, cwd: os.tmpdir(), emit: () => undefined });
 	const timer = setTimeout(() => probe.dispose(), timeout);
 	try { return await probe.read(); } finally { clearTimeout(timer); probe.dispose(); }
@@ -706,6 +710,10 @@ export function codexPolicy(mode: ChatMode): Json {
 	};
 }
 
+function localModels(names: readonly string[]): ChatModel[] {
+	return names.map((id) => ({ id, name: id, description: '', efforts: [], auto: false, extra: false }));
+}
+
 export class CodexAgent extends JsonLinesAgent implements ChatAgent {
 	sessionId: string | undefined;
 	private thread = '';
@@ -722,9 +730,13 @@ export class CodexAgent extends JsonLinesAgent implements ChatAgent {
 	private readonly tasks: CodexTaskReader;
 	private replaying = false;
 	private context: ChatContext | undefined;
+	private readonly provider: 'codex' | 'local';
 
-	constructor(private readonly options: AgentOptions) {
-		super(options, ['app-server']);
+	constructor(private readonly options: AgentOptions & { ollamaModels?: readonly string[] }) {
+		const local = options.ollamaModels !== undefined;
+		super(options, local ? ['-c', 'model_provider="ollama"', '-c', 'web_search="disabled"', 'app-server'] : ['app-server'],
+			local ? { ...cleanEnv(), CODEX_OSS_BASE_URL: OLLAMA_URL + '/v1' } : undefined);
+		this.provider = local ? 'local' : 'codex';
 		this.ponytailState = options.ponytail ?? new ChatPonytail();
 		this.tasks = new CodexTaskReader(options.tasks ?? new ChatTasks(), (item) => this.describeItem(item), (method, params) => this.call(method, params));
 	}
@@ -732,21 +744,29 @@ export class CodexAgent extends JsonLinesAgent implements ChatAgent {
 	protected request(id: string, method: string, params: Json): Json { return { id, method, params }; }
 
 	async start(): Promise<ChatStart> {
-		const initialize = (capabilities: Json | null) => this.call('initialize', { clientInfo: { name: 'launcher-for-claude-code', title: 'Agent Lobby', version: '1' },
+		const initialize = (capabilities: Json | null) => this.call('initialize', { clientInfo: { name: this.provider === 'local' ? LOCAL_ORIGINATOR : 'launcher-for-claude-code', title: 'Agent Lobby', version: '1' },
 			capabilities });
 		// Sem isto o Codex recusa os pedidos que encerram um comando em segundo plano. Uma versão que não o aceite segue sem eles.
 		await initialize({ experimentalApi: true }).catch(() => initialize(null));
 		this.write({ method: 'initialized' });
 		// O uso de tokens de uma conversa retomada pode chegar colado na resposta, antes de `opened`.
 		this.thread = this.options.resume ?? '';
+		const local = this.options.ollamaModels;
+		const routing = local ? { modelProvider: 'ollama' } : {};
+		const listedModels = local ? Promise.resolve<Json>({}) : this.call('model/list');
 		const [listed, skills, opened] = await Promise.all([
-			this.call('model/list'), this.call('skills/list', { cwds: [this.cwd] }).catch((): Json => ({})),
-			this.options.resume ? this.call('thread/resume', { threadId: this.options.resume, cwd: this.cwd }) : this.call('thread/start', { cwd: this.cwd }),
+			listedModels, this.call('skills/list', { cwds: [this.cwd] }).catch((): Json => ({})),
+			this.options.resume ? this.call('thread/resume', { ...routing, threadId: this.options.resume, cwd: this.cwd })
+				: this.call('thread/start', { ...routing, ...(local ? { model: local[0] } : {}), cwd: this.cwd }),
 		]);
+		const engine = object(opened.thread).modelProvider ?? opened.modelProvider;
+		if (local && engine !== 'ollama') {
+			throw new Error(t('O Codex abriu a conversa com um provedor diferente do solicitado.'));
+		}
 		this.thread = str(object(opened.thread).id);
 		this.sessionId = this.options.resume;
 		if (this.sessionId) { await this.replay(); }
-		const models = list(listed.data).filter((model) => str(model.model) && model.hidden !== true).map((model): ChatModel => ({
+		const models = local ? localModels(local) : list(listed.data).filter((model) => str(model.model) && model.hidden !== true).map((model): ChatModel => ({
 			id: str(model.model), name: str(model.displayName) || str(model.model), description: str(model.description),
 			efforts: list(model.supportedReasoningEfforts).map((effort) => str(effort.reasoningEffort)).filter(Boolean), defaultEffort: str(model.defaultReasoningEffort) || undefined, auto: true, extra: false,
 		}));
@@ -757,8 +777,13 @@ export class CodexAgent extends JsonLinesAgent implements ChatAgent {
 		// Depois que quem chamou `start` já assumiu o agente.
 		setImmediate(() => this.drawBand());
 		return {
-			commands, models, choice: { model: str(opened.model) || undefined, effort: str(opened.reasoningEffort) || current?.defaultEffort, mode: 'manual' },
+			commands, models, choice: { model: local ? current?.id ?? local[0] : str(opened.model) || undefined, effort: local ? undefined : str(opened.reasoningEffort) || current?.defaultEffort, mode: 'manual' },
 		};
+	}
+
+	updateOllamaModels(names: readonly string[]): ChatModel[] {
+		this.options.ollamaModels = names;
+		return localModels(names);
 	}
 
 	private drawBand(): void {
@@ -776,7 +801,7 @@ export class CodexAgent extends JsonLinesAgent implements ChatAgent {
 		const ponytail = new ChatPonytail();
 		const { thread } = await this.call('thread/read', { threadId: this.thread, includeTurns: true }).catch((): Json => ({}));
 		if (Array.isArray(object(thread).turns)) {
-			const usage = this.ponytailState.usage('codex'); usage.turns = 0; usage.ms = 0;
+			const usage = this.ponytailState.usage(this.provider); usage.turns = 0; usage.ms = 0;
 			for (const turn of list(object(thread).turns)) { this.countTurn(turn); }
 		}
 		this.replaying = true;
@@ -792,6 +817,7 @@ export class CodexAgent extends JsonLinesAgent implements ChatAgent {
 
 	async send({ text, files, openFile, openLines, context }: Parameters<ChatAgent['send']>[0], choice: ChatChoice): Promise<void> {
 		this.usageLimit = false;
+		if (this.provider === 'local' && (!choice.model || !this.options.ollamaModels?.includes(choice.model))) { throw new Error(ollamaEmpty()); }
 		if (text === COMPACT_COMMAND) { this.failure = ''; await this.call('thread/compact/start', { threadId: this.thread }); return; }
 		this.ponytailState.note(text);
 		this.tasks.asked = text;
@@ -801,7 +827,7 @@ export class CodexAgent extends JsonLinesAgent implements ChatAgent {
 		const preamble = setup ? `# Context from my IDE setup:\n\n${setup}\n\n${REQUEST_HEADING}` : '';
 		this.failure = '';
 		const started = await this.call('turn/start', {
-			threadId: this.thread, model: choice.model, effort: choice.effort, ...codexPolicy(choice.mode),
+			threadId: this.thread, model: choice.model, effort: choice.effort, ...codexPolicy(this.provider === 'local' && choice.mode === 'auto' ? 'manual' : choice.mode),
 			input: [...images.map((file) => ({ type: 'localImage', path: file })), { type: 'text', text: preamble + [text, others.join('\n')].filter(Boolean).join('\n\n'), text_elements: [] }],
 		});
 		this.turn = str(object(started.turn).id);
@@ -843,7 +869,7 @@ export class CodexAgent extends JsonLinesAgent implements ChatAgent {
 				const usage = object(params.tokenUsage), max = Number(usage.modelContextWindow) || 0;
 				// `total` soma a conversa inteira; o que está na janela é o último pedido.
 				this.context = max ? { used: Number(object(usage.last).totalTokens) || 0, max, parts: [], sections: [] } : undefined;
-				this.ponytailState.usage('codex').tokens = Number(object(usage.total).totalTokens) || 0; this.drawBand(); return;
+				this.ponytailState.usage(this.provider).tokens = Number(object(usage.total).totalTokens) || 0; this.drawBand(); return;
 			}
 			case 'hook/completed':
 				// O que o hook do ponytail diz ao modelo é o nível que vale, inclusive o de partida.
@@ -875,7 +901,7 @@ export class CodexAgent extends JsonLinesAgent implements ChatAgent {
 				this.streamed.clear();
 				this.countTurn(turn); this.ponytailState.initialLevel('off'); this.drawBand();
 				const error = turn.status === 'failed' ? str(object(turn.error).message) || this.failure || 'failed' : undefined;
-				if (error && (this.usageLimit || object(turn.error).codexErrorInfo === 'usageLimitExceeded' || isChatQuota('codex', error))) {
+				if (this.provider === 'codex' && error && (this.usageLimit || object(turn.error).codexErrorInfo === 'usageLimitExceeded' || isChatQuota('codex', error))) {
 					this.emit({ type: 'done', quota: error });
 				} else { this.emit({ type: 'done', error }); }
 				return;
@@ -883,7 +909,7 @@ export class CodexAgent extends JsonLinesAgent implements ChatAgent {
 		}
 	}
 
-	private countTurn(turn: Json): void { const usage = this.ponytailState.usage('codex'); usage.turns += 1; usage.ms += Number(turn.durationMs) || 0; }
+	private countTurn(turn: Json): void { const usage = this.ponytailState.usage(this.provider); usage.turns += 1; usage.ms += Number(turn.durationMs) || 0; }
 
 	private item(item: Json, id: string): void {
 		const tool = this.describeItem(item);

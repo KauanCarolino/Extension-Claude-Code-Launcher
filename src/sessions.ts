@@ -24,7 +24,7 @@ export interface SessionInfo {
 	 */
 	aliases: string[];
 	/** Ausente: conversa do Claude Code. */
-	provider?: 'codex';
+	provider?: 'codex' | 'local';
 }
 
 interface SessionTitles { title: string; aliases: string[] }

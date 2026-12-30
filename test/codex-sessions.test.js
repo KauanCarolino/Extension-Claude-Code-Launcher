@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { listCodexSessionsAsync, CODEX_SESSION_PREFIX } = require('../out/codex-sessions.js');
+const { listCodexSessionsAsync, CODEX_SESSION_PREFIX, LOCAL_SESSION_PREFIX } = require('../out/codex-sessions.js');
 
 const id = number => `01a20000-0000-7000-8000-${String(number).padStart(12, '0')}`;
 
@@ -52,6 +52,16 @@ function writeRaw(home, day, name, lines, time = 5000) {
 }
 const meta = (number, cwd, extra = {}) => JSON.stringify({ type: 'session_meta', payload: { id: id(number), cwd, source: 'cli', ...extra } });
 const prompt = text => JSON.stringify({ type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text }] } });
+
+test('only Agent Lobby Local sessions are Local, even when config.toml also picks Ollama and Local never takes a slot in the official list', async t => {
+  const f = fixture(t), project = path.resolve('/synthetic/local');
+  writeRaw(f.home, '05', 'openai.jsonl', [meta(1, project, { model_provider: 'ollama', originator: 'codex_vscode' }), prompt('configured')], 4000);
+  writeRaw(f.home, '05', 'ollama.jsonl', [meta(2, project, { model_provider: 'ollama', originator: 'agent-lobby-local' }), prompt('local')]);
+  const all = await listCodexSessionsAsync(f.home, [project], 5);
+  assert.deepEqual(all.sessions.map(s => [s.id, s.provider]), [[LOCAL_SESSION_PREFIX + id(2), 'local'], [CODEX_SESSION_PREFIX + id(1), 'codex']]);
+  const official = await listCodexSessionsAsync(f.home, [project], 1, () => false, false);
+  assert.deepEqual(official.sessions.map(s => s.id), [CODEX_SESSION_PREFIX + id(1)]);
+});
 
 test('finds the first prompt beyond the 128 KiB session header', async t => {
   const f = fixture(t), project = path.resolve('/synthetic/big');

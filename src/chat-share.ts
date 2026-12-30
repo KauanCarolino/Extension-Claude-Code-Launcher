@@ -36,7 +36,7 @@ export async function readShare(file: string): Promise<SharedChat | undefined> {
 
 function readItem(value: unknown, index: number): ChatItem | undefined {
 	if (!isObject(value)) { return undefined; }
-	const by: ProviderId | undefined = value.by === 'claude' || value.by === 'codex' ? value.by : undefined;
+	const by: ProviderId | undefined = value.by === 'claude' || value.by === 'codex' || value.by === 'local' ? value.by : undefined;
 	if (!by) { return undefined; }
 	// Um id próprio: o de quem exportou poderia coincidir com o de uma resposta nova.
 	const base: Pick<ChatItem, 'by' | 'imported'> = { by, imported: true }, id = `import:${index}`, text = str(value.text);
