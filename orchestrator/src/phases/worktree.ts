@@ -83,9 +83,28 @@ export async function jobContext(ctx: Context, job: Job): Promise<Context | unde
 			}
 		}
 		job.worktree = dir;
+		await noteIgnored(work, job);
 		save(ctx, job);
 	}
 	return work;
+}
+
+/**
+ * Guarda o que o projeto gera e o git ignora, para não confundir com arquivo da pessoa.
+ * shortcut: um arquivo ignorado salvo pela pessoa enquanto o teste roda entra na lista; comparar datas se acontecer.
+ */
+export async function noteIgnored(ctx: Context, job: Job): Promise<void> {
+	if (ctx.store) job.ignored = await g.ignoredFiles(ctx.cwd);
+}
+
+/** O que há na worktree da tarefa e seria perdido com ela: sem commit, ou ignorado que o projeto não gerou. */
+export async function strayFiles(root: string, job: Job, worktreeRoot?: string): Promise<string[]> {
+	const dir = job.worktree;
+	// Só a pasta da própria tarefa: o caminho vem de um arquivo que pode ter chegado com o repositório.
+	if (!dir || !fs.existsSync(dir) || samePath(dir) !== samePath(worktreePath({ cwd: root, worktreeRoot }, job.id))) return [];
+	const known = new Set(job.ignored);
+	const ignored = job.ignored ? (await g.ignoredFiles(dir)).filter((file) => !known.has(file)) : [];
+	return [...(await g.changedFiles(dir)), ...ignored];
 }
 
 /** Tira a worktree da tarefa, se houver. O branch fica. Chamado no fim da tarefa, ao descartar e ao arquivar. */

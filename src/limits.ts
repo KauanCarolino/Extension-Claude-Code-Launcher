@@ -10,6 +10,8 @@ const PROVIDERS = [
 /** Cada leitura abre um processo de cada agente; abrir a view várias vezes não repete isso. */
 const FRESH = 5 * 60_000;
 const RETRY = 60_000;
+/** Depois de tantas falhas seguidas, tentar a cada minuto só gasta processo. */
+const MAX_QUICK_RETRIES = 3;
 /** Daqui em diante a barra muda de cor. */
 const HIGH = 80;
 
@@ -39,6 +41,7 @@ export class LimitsController implements vscode.Disposable {
 	/** `undefined` enquanto nada foi lido. */
 	report: ProviderLimits[] | undefined;
 	private freshUntil = 0;
+	private failures = 0;
 	private pending: Promise<void> | undefined;
 	private manual: Promise<void> | undefined;
 	private disposed = false;
@@ -92,7 +95,8 @@ export class LimitsController implements vscode.Disposable {
 		}));
 		if (this.disposed) { return; }
 		this.report = found.filter((item): item is ProviderLimits => !!item);
-		this.freshUntil = Date.now() + (failed || !this.report.length ? RETRY : FRESH);
+		this.failures = failed ? this.failures + 1 : 0;
+		this.freshUntil = Date.now() + (failed && this.failures <= MAX_QUICK_RETRIES || !this.report.length ? RETRY : FRESH);
 		this.render();
 	}
 

@@ -204,6 +204,8 @@ export interface Job {
 	};
 	lastTest?: TestRecord;
 	baselineTest?: BaselineTest;
+	/** O que o git ignorava na worktree depois do `setup` ou do último teste; o que passar disso é da pessoa. */
+	ignored?: string[];
 	/** A calibração só conta a primeira rodada de teste de cada tarefa. */
 	calibrationRecorded: boolean;
 	/** Pedido com `--pr`: depois do teste verde, o orquestrador envia o branch e abre o PR. */

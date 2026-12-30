@@ -1379,7 +1379,7 @@ export class ChangesController implements
 			const days = vscode.workspace.getConfiguration('claudeCodeLauncher').get<number>('historyRetentionDays', 30);
 			// A limpeza pausa a captura: sem nenhuma edição que possa sair do log, ela pausaria à toa a cada atualização.
 			const prunable = prunableEntries(store.get());
-			if (!entries.some((entry) => prunable(entry.id)) || !store.nearTextBudget && entries.length <= MAX_LOG_ENTRIES && !retentionCandidates(entries, days, Date.now(), prunable).length) { continue; }
+			if (!entries.some((entry) => prunable(entry.id)) || !store.nearTextBudget(prunable) && entries.length <= MAX_LOG_ENTRIES && !retentionCandidates(entries, days, Date.now(), prunable).length) { continue; }
 			try { const changed = await withCaptureMaintenance(store, () => this.pruneReviewedLog(folder, store, false)); if (changed) { this.refreshAgain = true; } }
 			catch (error) { this.coverageMessage = t('Retenção adiada: {0}. Pendências preservadas.', explain(error)); }
 		}

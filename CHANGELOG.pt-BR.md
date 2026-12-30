@@ -8,6 +8,7 @@ O projeto segue [Versionamento Semântico](https://semver.org/lang/pt-BR/) a par
 
 - **Recusar com formatação ao salvar.** A recusa não trava mais quando salvar muda o texto restaurado. Se uma operação interrompida não fecha mais, aceitar o arquivo inteiro a descarta.
 - **Orquestrador: nada é apagado em definitivo.** Os arquivos que uma tentativa descartada não copia (protegidos, grandes ou além do limite) agora são movidos para a pasta da tarefa em vez de removidos.
+- **Orquestrador: seus arquivos na worktree.** A worktree de uma tarefa com arquivos sem commit ou ignorados novos não é mais removida junto com eles: a tarefa pronta a mantém, descartar é recusado e arquivar os guarda antes, inclusive repositórios aninhados.
 - **Arquivos grandes.** As edições revisadas mais antigas saem do histórico antes que os textos encham o limite de armazenamento da revisão.
 - **Reduzir movimento.** Os ícones de carregamento param de girar em todas as telas, não só no chat.
 - **Configurações do orquestrador.** Salvar troca o arquivo do projeto de uma vez, então uma gravação interrompida não o deixa pela metade.

@@ -1,5 +1,6 @@
 // Uma worktree por tarefa (`worktree` no projeto): a árvore da pessoa fica como está durante e depois da tarefa.
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -106,6 +107,9 @@ test('worktree: archiving copies what the worktree had uncommitted, and waits fo
 	const dir = worktreePath({ cwd, worktreeRoot }, job.id);
 	fs.writeFileSync(path.join(dir, 'wip.txt'), 'half done\n');
 	fs.writeFileSync(path.join(dir, '.env'), 'SECRET=1\n');
+	// Um repositório dentro da worktree aparece no git como uma pasta só.
+	execFileSync('git', ['init', '--quiet', path.join(dir, 'nested')]);
+	fs.writeFileSync(path.join(dir, 'nested', 'mine.txt'), 'nested work\n');
 
 	// Outro processo (o terminal) com a tarefa: a worktree não sai debaixo dele.
 	const running = acquireLock(cwd, job.id);
@@ -123,6 +127,8 @@ test('worktree: archiving copies what the worktree had uncommitted, and waits fo
 	assert.ok(closed.saved?.startsWith(`.orquestra/jobs/archive/${job.id}.runs/`), closed.saved);
 	assert.equal(read(cwd, `${closed.saved}/wip.txt`), 'half done\n', 'the copy went to the archive with the job');
 	assert.notEqual(read(cwd, `${closed.saved}/.env`), null, 'a deny-listed file is moved there, not deleted');
+	assert.equal(read(cwd, `${closed.saved}/nested/mine.txt`), 'nested work\n', 'a nested repository is moved, not deleted');
+	assert.ok(closed.job.events.some((e) => e.note?.startsWith(`moved to ${closed.saved}/`)), 'the job log names the archived folder');
 	assert.ok(fs.existsSync(path.join(cwd, '.orquestra', 'jobs', 'archive', `${job.id}.json`)));
 });
 
@@ -161,4 +167,19 @@ test('worktree: an uncommitted project.json still stops a new job', async () => 
 	fs.writeFileSync(path.join(cwd, '.orquestra', 'project.json'), '{"worktree":true}\n');
 	const ctx = context(cwd, [writer()], project(['a.txt=A'], { worktree: true }), { worktreeRoot });
 	await assert.rejects(createJob(ctx, 'write a'), (err: unknown) => err instanceof DirtyTreeError && /Commit \.orquestra\/project\.json first/.test((err as Error).message));
+});
+
+test('worktree: an ignored file the person saved there keeps drop from deleting it, and archive moves it out', async () => {
+	const { cwd, worktreeRoot } = setupRepo();
+	fs.appendFileSync(path.join(cwd, '.git', 'info', 'exclude'), 'mine.local\n');
+	const ctx = context(cwd, [writer()], project(['a.txt=A'], { worktree: true }), { worktreeRoot, confirmPlan: async () => false });
+	const job = await createJob(ctx, 'write a');
+	await runJob(ctx, job);
+	const dir = worktreePath({ cwd, worktreeRoot }, job.id);
+	fs.writeFileSync(path.join(dir, 'mine.local'), 'keep me\n');
+
+	await assert.rejects(closeJob(ctx, job.id, 'drop'), /would be lost \(mine\.local\)/);
+	const closed = await closeJob(ctx, job.id, 'archive');
+	assert.equal(read(cwd, `${closed.saved}/mine.local`), 'keep me\n');
+	assert.equal(fs.existsSync(dir), false);
 });

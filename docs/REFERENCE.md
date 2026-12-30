@@ -387,7 +387,7 @@ The history holds local copies in plain text, without encryption of its own. The
 | `claudeCodeLauncher.historyRetentionDays` | `30` | Retention of the reviewed history; `0` turns off cleanup by age |
 | `claudeCodeLauncher.historyMaxStorageMB` | `128` | Local budget, in MiB; when the limit is reached, new captures are paused |
 
-When the stored texts pass half of the 64 MB limit, the older half of the reviewed edits leaves the history, before the retention days are up. Pending items, partial decisions and references needed for recovery are not discarded to meet the budget. A partial read or an invalid record prevents claiming that the whole history was processed. The diagnostics of invalid entries avoid copying their content into reports again.
+When the stored texts pass half of the 64 MB limit and the reviewed ones take at least an eighth of it, the older half of the reviewed edits leaves the history, before the retention days are up. Pending items, partial decisions and references needed for recovery are not discarded to meet the budget. A partial read or an invalid record prevents claiming that the whole history was processed. The diagnostics of invalid entries avoid copying their content into reports again.
 
 ### Data cleanup
 
@@ -485,7 +485,7 @@ A red test gets up to two repairs, the second one on the other model. When a mod
 The orchestrator settings have two switches, saved in `.orquestra/project.json`:
 
 - **Cross review** (`review`): after a green test, the other model reviews the branch without editing it. Its problems become one repair and the test runs again. Problems left over show on the card, go into the PR, and hold an automatic PR until you open it with **Open PR**.
-- **One worktree per job** (`worktree`): the job runs in its own git worktree under `~/.orquestra/worktrees/`, so your checkout stays on its branch and your uncommitted edits do not block the job. `setup` in the project file (such as `npm ci`) prepares the new worktree; a setup that fails stops the job (**needs you**). The card shows the folder, with a button that opens it in a new window, and the worktree goes away when the job passes, is discarded or is archived. Jobs still run one at a time per repository.
+- **One worktree per job** (`worktree`): the job runs in its own git worktree under `~/.orquestra/worktrees/`, so your checkout stays on its branch and your uncommitted edits do not block the job. `setup` in the project file (such as `npm ci`) prepares the new worktree; a setup that fails stops the job (**needs you**). The card shows the folder, with a button that opens it in a new window, and the worktree goes away when the job passes, is discarded or is archived. It never goes away with files that would be lost (uncommitted, or ignored ones that neither `setup` nor the test created): a finished job keeps the worktree, discarding is refused and archiving saves them first. Jobs still run one at a time per repository.
 
 The settings also pick a model per stage (planning, short steps, full steps, repairs and review) for each provider, saved in `models`. A stage left on **CLI default** uses the provider's own default; a review without a model uses the planning one. For Claude the choice is Haiku, Sonnet or Opus. For Codex the list is the one the Codex CLI shows for your account, read from its cache (`~/.codex/models_cache.json`, or `$CODEX_HOME`), and **Other model…** takes a name typed by hand; before Codex has ever run, the stage is a text box.
 

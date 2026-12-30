@@ -845,5 +845,21 @@ test('reviewed edits leave the log before their texts fill the store budget', as
 	});
 	await f.controller.applyRetention();
 	assert.deepEqual(readLog(f).map((row) => row.id), ['e2', 'e3'], 'the oldest half leaves, long before the 400-entry limit');
-	assert.equal(store.nearTextBudget, false);
+	assert.equal(store.nearTextBudget(() => true), false);
+});
+
+test('large pending edits do not push a just accepted one out of the log', async (t) => {
+	const f = fixture(t, { storeOptions: { maxMaterializedBytes: 12000 } }), store = await f.store(); f.policy();
+	const rows = Array.from({ length: 5 }, (_, i) => {
+		const snapshot = (value) => ({ exists: true, large: false, text: value + i + 'x'.repeat(i ? 1000 : 10) });
+		return { ...entry(f.root, 'e' + i, i + '.txt', new Date(Date.now() - 1e6 + i * 1000).toISOString()), before: snapshot('before'), after: snapshot('after') };
+	});
+	writeLog(f, rows); f.controller.entries = rows;
+	for (const row of rows) { f.controller.entryFolder.set(row.id, f.folder.uri.toString()); }
+	await store.update((state) => {
+		ingestEntries(state, rows);
+		state.statuses.e0 = 'accepted'; state.reviews[rows[0].file][0].phase = 'complete';
+	});
+	await f.controller.applyRetention();
+	assert.equal(readLog(f).length, 5);
 });

@@ -347,8 +347,26 @@ export class ReviewStore {
 		for (const [id, status] of Object.entries(state.statuses)) { if (status === 'accepted' || status === 'rejected') { result[id] = status; } }
 		return `${JSON.stringify(result)}\n`;
 	}
-	/** Os textos guardados passaram de metade do orçamento: hora de tirar o que já foi revisado. */
-	get nearTextBudget(): boolean { return this.encodedBytes > (this.options.maxMaterializedBytes ?? 64 * 1024 * 1024) / 2; }
+	/**
+	 * Os textos guardados passaram de metade do orçamento e o que já foi revisado ocupa uma parte que vale tirar.
+	 * Sem a segunda condição, só pendências grandes fariam cada edição aceita sair na hora.
+	 */
+	nearTextBudget(removable: (id: string) => boolean): boolean {
+		const budget = this.options.maxMaterializedBytes ?? 64 * 1024 * 1024;
+		if (this.encodedBytes <= budget / 2) { return false; }
+		const texts = new Set<string>();
+		const collect = (value: unknown): void => {
+			if (!value || typeof value !== 'object') { return; }
+			const obj = value as Record<string, unknown>;
+			if (obj.kind === 'text' && typeof obj.text === 'string') { texts.add(obj.text); return; }
+			Object.values(obj).forEach(collect);
+		};
+		for (const list of Object.values(this.state.reviews)) { for (const review of list) { if (review.phase === 'complete' && review.ids.every(removable)) { collect(review); } } }
+		for (const op of Object.values(this.state.operations)) { if (op.stage === 'complete' && op.ids.every(removable)) { collect(op); } }
+		let bytes = 0;
+		for (const text of texts) { bytes += BufferImpl.byteLength(text, 'utf8'); }
+		return bytes > budget / 8;
+	}
 	private writeCanonical(next: ReviewState): void {
 		this.validate(next);
 		this.options.fault?.('state');

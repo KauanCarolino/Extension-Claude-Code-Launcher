@@ -112,6 +112,11 @@ export async function switchToBranch(cwd: string, branch: string, startPoint: st
 	await git(cwd, ['switch', '-c', branch, startPoint]);
 }
 
+/** Ignorados pelo git; uma pasta toda ignorada vem numa linha só, com `/` no fim. */
+export async function ignoredFiles(cwd: string): Promise<string[]> {
+	return (await git(cwd, ['ls-files', '--others', '--ignored', '--exclude-standard', '--directory', '-z'])).stdout.split('\0').filter(Boolean);
+}
+
 /** Devolve a árvore ao último commit. Só é chamada quando a árvore estava limpa antes do worker. */
 export async function discardChanges(cwd: string): Promise<void> {
 	await git(cwd, ['reset', '--hard', '--quiet', 'HEAD']);
