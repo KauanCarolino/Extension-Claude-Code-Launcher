@@ -94,7 +94,11 @@ function fixture(options = {}) {
       if (id === './catalog-view') return { registerCatalogs() {} };
       if (id === './orchestra-view') return { OrchestraController: class { dispose() {} } };
       if (id === './settings-view') return { SettingsController: class { dispose() {} } };
-      if (id === './limits') return { LimitsController: class { async refresh() {} async show() {} dispose() {} } };
+      if (id === './limits') return { LimitsController: class {
+        report = options.limitsReport;
+        async refresh(force) { await options.refreshLimits?.(force); }
+        dispose() {}
+      } };
       if (id === './login') return { LoginController: class { signedOut = []; onDidChange = event; async refresh() {} dispose() {} } };
       if (id === './chat') return { ChatController: class { dispose() {} } };
       if (id === './sessions') return { sessionsDir: () => '/fixture/sessions',
@@ -138,6 +142,22 @@ test('optional tabs use saved visibility and update independently without reopen
   f.changeSetting('claudeCodeLauncher', 'showPermissionsTab', true);
   assert.deepEqual(view.published.filter(message => message.type === 'tabVisibility')
     .map(({ tabs }) => [tabs.permissions, tabs.hooks]), [[false, true], [false, false], [true, false]]);
+});
+
+test('a home publica os limites mesmo enquanto a lista de conversas está pendente', async t => {
+  const calls = [];
+  const report = [{ id: 'claude', name: 'Claude', windows: [{ label: '5 h', percent: 42 }] }];
+  let finishListing;
+  const pending = new Promise(resolve => { finishListing = resolve; });
+  const f = fixture({ folder: true, listSessions: () => pending, limitsReport: report,
+    refreshLimits: (force) => { calls.push(force); } });
+  t.after(() => { f.dispose(); finishListing({ sessions: [], partial: false }); });
+  const view = f.createView();
+  await view.receive({ command: 'readLimits' });
+  await view.receive({ command: 'refreshLimits' });
+  assert.deepEqual(calls, [false, true]);
+  assert.deepEqual(view.published.map(({ type, providers, manual }) => [type, providers, manual]),
+    [['limits', report, false], ['limits', report, true]]);
 });
 
 test('launcher does not install a missing dependency without the user choosing installation', async t => {

@@ -1153,13 +1153,3 @@ body:is(.vscode-high-contrast, .vscode-high-contrast-light) :is(.ask, .band, .co
 body:is(.vscode-high-contrast, .vscode-high-contrast-light) .user {
 	outline: 1px solid var(--vscode-contrastBorder, var(--vscode-foreground));
 }
-
-@media (prefers-reduced-motion: reduce) {
-	.codicon-modifier-spin {
-		animation: none !important;
-	}
-
-	.codicon-loading.codicon-modifier-spin::before {
-		content: "\ea82"; /* Codicon clock */
-	}
-}

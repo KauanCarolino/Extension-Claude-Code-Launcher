@@ -13,11 +13,12 @@ const BACKUP_MAX_FILE_BYTES = 5 * 1024 * 1024;
 const BACKUP_MAX_BYTES = 50 * 1024 * 1024;
 
 /**
- * Copia para `.orquestra/jobs/<id>.runs/discarded-…/` o que está para ser descartado. A árvore é a mesma em
+ * Guarda em `.orquestra/jobs/<id>.runs/discarded-…/` o que está para ser descartado. A árvore é a mesma em
  * que a pessoa trabalha: um arquivo que ela salvou durante o passo não se perde no `reset`. Arquivos da deny
- * list não são copiados, para nenhum segredo ganhar uma cópia. Uma cópia que falha para o comando: nada é descartado.
+ * list (para nenhum segredo ganhar uma cópia), grandes ou além do limite são movidos para lá em vez de copiados.
+ * Uma falha para o comando: nada é descartado.
  */
-export function backupFiles(ctx: Context, job: Job, label: string, files: string[]): { dir?: string; skipped: string[] } {
+export function backupFiles(ctx: Context, job: Job, label: string, files: string[]): { dir?: string; moved: string[] } {
 	try {
 		const runs = path.join(jobsDir(storeOf(ctx)), `${job.id}.runs`);
 		const base = `discarded-${String(job.budget.calls).padStart(3, '0')}-${label}`;
@@ -26,10 +27,10 @@ export function backupFiles(ctx: Context, job: Job, label: string, files: string
 		const dir = path.join(runs, name);
 		let total = 0;
 		let copied = 0;
-		const skipped = files.slice(BACKUP_MAX_FILES);
+		const aside = files.slice(BACKUP_MAX_FILES);
 		for (const rel of files.slice(0, BACKUP_MAX_FILES)) {
 			if (isDenied(rel, ctx.project.deny)) {
-				if (fs.existsSync(path.join(ctx.cwd, rel))) skipped.push(rel);
+				aside.push(rel);
 				continue;
 			}
 			const source = path.join(ctx.cwd, rel);
@@ -40,7 +41,7 @@ export function backupFiles(ctx: Context, job: Job, label: string, files: string
 				continue;
 			}
 			if (!stat.isFile() || stat.size > BACKUP_MAX_FILE_BYTES || total + stat.size > BACKUP_MAX_BYTES) {
-				skipped.push(rel);
+				aside.push(rel);
 				continue;
 			}
 			const target = path.join(dir, rel);
@@ -49,10 +50,30 @@ export function backupFiles(ctx: Context, job: Job, label: string, files: string
 			total += stat.size;
 			copied++;
 		}
-		return { dir: copied ? path.relative(storeOf(ctx), dir).replace(/\\/g, '/') : undefined, skipped };
+		// Só depois das cópias: uma cópia que falha deixa a árvore como estava.
+		const moved = aside.filter((rel) => moveAside(path.join(ctx.cwd, rel), path.join(dir, rel)));
+		return { dir: copied || moved.length ? path.relative(storeOf(ctx), dir).replace(/\\/g, '/') : undefined, moved };
 	} catch (err) {
 		throw new Error(`could not copy the files about to be discarded, so nothing was discarded (${(err as Error).message}); solve it and run the command again`);
 	}
+}
+
+/**
+ * Move um arquivo ou link. Pastas (submódulo, repositório aninhado) ficam: o `reset` e o `clean` não as apagam.
+ * Devolve `false` quando não havia o que mover.
+ */
+function moveAside(source: string, target: string): boolean {
+	const stat = fs.lstatSync(source, { throwIfNoEntry: false });
+	if (!stat || stat.isDirectory()) return false;
+	fs.mkdirSync(path.dirname(target), { recursive: true });
+	try {
+		fs.renameSync(source, target);
+	} catch (err) {
+		if ((err as NodeJS.ErrnoException).code !== 'EXDEV') throw err;
+		// Worktree em outro disco: copia, e o descarte tira o original.
+		fs.cpSync(source, target, { recursive: true, verbatimSymlinks: true });
+	}
+	return true;
 }
 
 /** Tudo o que está sujo apareceu durante o teste na base. */
@@ -76,14 +97,18 @@ export function dirtyBeforePlanning(job: Job, dirty: string[]): DirtyTreeError {
 		: 'Commit or stash your work before planning.');
 }
 
+/** O que foi movido (lista de bloqueio, arquivo grande, limite) é dito pelo nome, para não sumir calado. */
+export function noteMoved(ctx: Context, job: Job, saved: { dir?: string; moved: string[] }): void {
+	if (saved.moved.length) note(ctx, job, `moved to ${saved.dir}/, not copied: ${saved.moved.slice(0, 20).join(', ')}${saved.moved.length > 20 ? ', …' : ''}`);
+}
+
 /** Devolve a árvore ao último commit, depois de guardar uma cópia do que sai dela. */
 export async function discard(ctx: Context, job: Job, label: string): Promise<void> {
 	const files = await g.changedFiles(ctx.cwd);
 	if (files.length) {
 		const saved = backupFiles(ctx, job, label, files);
 		if (saved.dir) log(ctx, `A copy of the discarded files is in ${saved.dir}/.`);
-		// O que não coube na cópia (lista de bloqueio, arquivo grande, limite) é dito pelo nome, para não sumir calado.
-		if (saved.skipped.length) note(ctx, job, `discarded without a copy: ${saved.skipped.slice(0, 20).join(', ')}${saved.skipped.length > 20 ? ', …' : ''}`);
+		noteMoved(ctx, job, saved);
 	}
 	await g.discardChanges(ctx.cwd);
 }

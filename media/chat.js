@@ -32,10 +32,11 @@
 	/** Os agentes e comandos em segundo plano de cada aba, e o que está aberto, com os detalhes. */
 	let tasks = /** @type {{ groups: any[], detail: any }} */ ({ groups: [], detail: null });
 	let openTask = /** @type {{ id: string, tab: string } | null} */ (null);
-	/** Menu aberto: 'add', 'model', 'commands', 'mode', 'find', 'tasks', 'context' ou 'limits'. */
+	/** Menu aberto: 'share', 'model', 'commands', 'mode', 'find', 'tasks', 'context' ou 'limits'. */
 	let menu = '';
 	/** Os limites das assinaturas; `undefined` enquanto são lidos. */
 	let limits;
+	let refreshingLimits = false;
 
 	// ---- Estrutura fixa --------------------------------------------------------------
 
@@ -53,7 +54,9 @@
 	const warning = el('p', 'chat-warning');
 	warning.setAttribute('role', 'alert');
 	warning.hidden = true;
-	const attach = tool('add', t('Anexar arquivos ou compartilhar contexto'), () => toggle('add'));
+	const attachFiles = () => { close(); send('attach'); };
+	const attach = tool('file-add', t('Anexar arquivos'), attachFiles);
+	const shareContext = tool('export', t('Compartilhar contexto'), () => toggle('share'));
 	const commands = tool('terminal', t('Comandos (/)'), () => toggle('commands'));
 	const model = tool('', t('Agente, modelo e intensidade'), () => toggle('model'));
 	const mode = tool('', t('Modo de permissão'), () => toggle('mode'));
@@ -76,9 +79,9 @@
 	}
 	meter.append(ring);
 	const usage = el('div', 'usage');
-	for (const opener of [attach, commands, model, mode, crew, meter]) { opener.setAttribute('aria-haspopup', 'dialog'); }
+	for (const opener of [shareContext, commands, model, mode, crew, meter]) { opener.setAttribute('aria-haspopup', 'dialog'); }
 	const bar = el('div', 'bar');
-	bar.append(attach, commands, model, crew, meter, el('span', 'spacer'), mode, halt, submit);
+	bar.append(attach, shareContext, commands, model, crew, meter, el('span', 'spacer'), mode, halt, submit);
 	composer.append(chips, linked, warning, input, bar);
 	const top = el('div', 'top'), tabs = el('nav', 'tabs');
 	tabs.setAttribute('aria-label', t('Conversas abertas'));
@@ -264,10 +267,17 @@
 	// ---- Limites das assinaturas -------------------------------------------------------
 
 	function limitsMenu() {
-		const head = el('div', 'usage-head'), again = el('button', null, t('Atualizar'));
+		const head = el('div', 'usage-head'), again = el('button', null, refreshingLimits ? t('Atualizando…') : t('Atualizar'));
 		again.type = 'button';
 		again.dataset.key = 'limits';
-		again.addEventListener('click', () => send('refreshLimits'));
+		again.setAttribute('aria-disabled', String(refreshingLimits));
+		again.addEventListener('click', () => {
+			if (refreshingLimits) { return; }
+			refreshingLimits = true;
+			again.textContent = t('Atualizando…');
+			again.setAttribute('aria-disabled', 'true');
+			send('refreshLimits', { tab: undefined });
+		});
 		head.append(el('p', 'heading', t('Limites das assinaturas')), again);
 		if (!limits) { return [head, el('p', 'note muted', t('Carregando…'))]; }
 		if (!limits.length) { return [head, el('p', 'note muted', t('Instale a extensão do Claude Code ou do Codex para ver os limites.'))]; }
@@ -286,6 +296,10 @@
 			return block;
 		})];
 	}
+
+	setInterval(() => {
+		if (menu === 'limits' && !document.hidden && !refreshingLimits) { send('readLimits', { tab: undefined }); }
+	}, 60_000);
 
 	// ---- Uso do contexto ---------------------------------------------------------------
 
@@ -594,10 +608,10 @@
 		if (name) { const first = /** @type {HTMLElement | null} */ (popup.querySelector('input[type="text"], .option[aria-checked="true"]') || popup.querySelector('button')); if (first) { first.focus(); } }
 	}
 	function renderMenu() {
-		for (const [name, opener] of /** @type {Array<[string, HTMLElement]>} */ ([['add', attach], ['commands', commands], ['model', model], ['mode', mode], ['tasks', crew], ['context', meter]])) { opener.setAttribute('aria-expanded', String(menu === name)); }
+		for (const [name, opener] of /** @type {Array<[string, HTMLElement]>} */ ([['share', shareContext], ['commands', commands], ['model', model], ['mode', mode], ['tasks', crew], ['context', meter]])) { opener.setAttribute('aria-expanded', String(menu === name)); }
 		popup.hidden = !menu || !state;
 		if (popup.hidden) { popup.replaceChildren(); return; }
-		popup.replaceChildren(...(menu === 'model' ? modelMenu() : menu === 'mode' ? modeMenu() : menu === 'find' ? findMenu() : menu === 'add' ? addMenu() : menu === 'tasks' ? taskMenu() : menu === 'context' ? contextMenu() : menu === 'limits' ? limitsMenu() : commandMenu()));
+		popup.replaceChildren(...(menu === 'model' ? modelMenu() : menu === 'mode' ? modeMenu() : menu === 'find' ? findMenu() : menu === 'share' ? shareMenu() : menu === 'tasks' ? taskMenu() : menu === 'context' ? contextMenu() : menu === 'limits' ? limitsMenu() : commandMenu()));
 	}
 	/** Redesenha o menu aberto quando o estado muda, sem tirar o foco nem o que foi digitado no filtro. */
 	function refreshMenu() {
@@ -667,14 +681,13 @@
 		}
 		return nodes;
 	}
-	function addMenu() {
+	function shareMenu() {
 		const pick = (command, name, description, iconName, disabled) => {
-			const node = option('add:' + command, name, description, undefined, () => { close(); send(command); }, iconName);
+			const node = option('share:' + command, name, description, undefined, () => { close(); send(command); }, iconName);
 			node.disabled = disabled;
 			return node;
 		};
-		return [pick('attach', t('Anexar arquivos'), '', 'file-add', false),
-			pick('import', t('Importar contexto'), t('Abre a conversa que outra pessoa exportou'), 'cloud-download', !state.hasFolder),
+		return [pick('import', t('Importar contexto'), t('Abre a conversa que outra pessoa exportou'), 'cloud-download', !state.hasFolder),
 			pick('export', t('Exportar contexto'), state.busy ? t('Espere a resposta terminar para exportar o contexto.') : t('Salva esta conversa em um arquivo para outra pessoa continuar'), 'export', state.busy || !items.length)];
 	}
 	function modeMenu() {
@@ -723,7 +736,7 @@
 		const actions = [
 			{ text: t('Buscar na conversa'), description: '', run: () => openMenu('find') },
 			{ text: t('Adicionar contexto à mensagem'), description: '@', run: () => { close(); send('mention'); } },
-			{ text: t('Anexar arquivos'), description: '', run: () => { close(); send('attach'); } },
+			{ text: t('Anexar arquivos'), description: '', run: attachFiles },
 			{ text: t('Importar contexto'), description: '', run: () => { close(); send('import'); } },
 			{ text: t('Exportar contexto'), description: '', run: () => { close(); send('export'); } },
 			{ text: t('Nova conversa'), description: '', run: () => { close(); send('new'); } },
@@ -1131,6 +1144,7 @@
 			renderTabs(); renderQueue(); renderBand(); renderBar(); renderCrew(); renderMeter(); refreshMenu(); keepingEnd(() => keepingFocus(log, renderEmpty));
 		} else if (data.type === 'limits') {
 			limits = data.providers;
+			if (data.manual) { refreshingLimits = false; }
 			if (data.open) { openMenu('limits'); } else if (menu === 'limits') { keepingFocus(popup, renderMenu); }
 		} else if (data.type === 'tasks') {
 			tasks = data;

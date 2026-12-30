@@ -9,6 +9,7 @@ const PROVIDERS = [
 ] as const;
 /** Cada leitura abre um processo de cada agente; abrir a view várias vezes não repete isso. */
 const FRESH = 5 * 60_000;
+const RETRY = 60_000;
 /** Daqui em diante a barra muda de cor. */
 const HIGH = 80;
 
@@ -33,16 +34,18 @@ export function limitRow({ minutes, percent, resetsAt }: UsageWindow): LimitRow 
 
 const bar = (percent: number): string => '█'.repeat(Math.round(percent / 10)) + '░'.repeat(10 - Math.round(percent / 10));
 
-/** Os limites das assinaturas, lidos sob demanda, e o botão deles na barra de status. */
+/** Compartilha a leitura dos limites entre as views e atualiza o botão da barra de status. */
 export class LimitsController implements vscode.Disposable {
 	/** `undefined` enquanto nada foi lido. */
 	report: ProviderLimits[] | undefined;
-	private readAt = 0;
+	private freshUntil = 0;
 	private pending: Promise<void> | undefined;
+	private manual: Promise<void> | undefined;
+	private disposed = false;
 	private readonly item = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 99);
 	private readonly subscriptions: vscode.Disposable[];
 
-	constructor(private readonly onChange: () => void) {
+	constructor() {
 		this.item.name = t('Limites das assinaturas');
 		this.item.command = 'claude-code-launcher.showLimits';
 		this.render();
@@ -53,29 +56,44 @@ export class LimitsController implements vscode.Disposable {
 
 	/** Sem `force`, uma leitura recente vale. */
 	refresh(force = false): Promise<void> {
-		if (!force && this.report && Date.now() - this.readAt < FRESH) { return Promise.resolve(); }
-		return this.pending ??= this.load().finally(() => { this.pending = undefined; });
+		if (this.disposed) { return Promise.resolve(); }
+		if (this.manual) { return this.manual; }
+		if (force) {
+			// Se uma leitura automática já começou, consulta de novo depois que ela terminar.
+			this.manual = (this.pending ?? Promise.resolve()).then(() => this.read())
+				.finally(() => { this.manual = undefined; });
+			return this.manual;
+		}
+		if (this.pending) { return this.pending; }
+		return Date.now() < this.freshUntil ? Promise.resolve() : this.read();
+	}
+
+	private read(): Promise<void> {
+		if (this.disposed) { return Promise.resolve(); }
+		return this.pending = this.load().finally(() => { this.pending = undefined; });
 	}
 
 	private async load(): Promise<void> {
+		let failed = false;
 		const found = await Promise.all(PROVIDERS.map(async ({ id, name, extension, find }): Promise<ProviderLimits | undefined> => {
 			// Só quem tem a extensão oficial: é com o login dela que o Agent Lobby conversa.
 			const extensionPath = vscode.extensions.getExtension(extension)?.extensionPath;
 			if (!extensionPath) { return undefined; }
 			try {
 				const bin = await find(extensionPath);
-				if (!bin) { return undefined; }
+				if (!bin) { throw new Error('CLI indisponível'); }
 				const windows = await readUsage(id, bin);
 				return windows ? { id, name, windows: windows.map(limitRow) } : { id, name, windows: [], note: t('Sem limites de assinatura') };
 			} catch {
+				failed = true;
 				// Sem número antigo no lugar: um limite desatualizado engana.
 				return { id, name, windows: [], note: t('Indisponível') };
 			}
 		}));
+		if (this.disposed) { return; }
 		this.report = found.filter((item): item is ProviderLimits => !!item);
-		this.readAt = Date.now();
+		this.freshUntil = Date.now() + (failed || !this.report.length ? RETRY : FRESH);
 		this.render();
-		this.onChange();
 	}
 
 	private lines(provider: ProviderLimits): Array<{ label: string; description: string }> {
@@ -94,5 +112,8 @@ export class LimitsController implements vscode.Disposable {
 		if (vscode.workspace.getConfiguration('claudeCodeLauncher').get<boolean>('showStatusBarItem', true)) { this.item.show(); } else { this.item.hide(); }
 	}
 
-	dispose(): void { this.subscriptions.forEach((item) => item.dispose()); }
+	dispose(): void {
+		this.disposed = true;
+		this.subscriptions.forEach((item) => item.dispose());
+	}
 }

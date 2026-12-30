@@ -272,10 +272,9 @@ async function main(argv: string[]): Promise<number> {
 		case 'archive': {
 			const id = required(args.positional[0], 'archive needs a job id');
 			// O branch fica; a worktree sai, para a pessoa poder trocar para o branch, e o que ela tinha sem commit é copiado.
-			const { job, saved, lost } = await closeJob(ctx, id, 'archive');
+			const { job, saved } = await closeJob(ctx, id, 'archive');
 			process.stdout.write(`Job ${id} archived in .orquestra/jobs/archive.${job.planConfirmed ? ` Branch ${job.branch} is untouched.` : ''}\n`);
-			if (saved) process.stdout.write(`The worktree had uncommitted changes; a copy is in ${saved}/.\n`);
-			if (lost.length) process.stdout.write(`Removed with the worktree, without a copy: ${lost.join(', ')}\n`);
+			if (saved) process.stdout.write(`The worktree had uncommitted changes; they are in ${saved}/.\n`);
 			return 0;
 		}
 		case 'providers': {

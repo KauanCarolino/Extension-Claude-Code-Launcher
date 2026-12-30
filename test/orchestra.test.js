@@ -463,3 +463,18 @@ test('codex models: the list the Codex CLI caches for the account, in its order,
 	assert.equal(o.codexHome({ CODEX_HOME: 'relative' }, '/home/me'), path.join('/home/me', '.codex'));
 	assert.equal(o.codexHome({}, '/home/me'), path.join('/home/me', '.codex'));
 });
+
+test('saving project settings keeps unknown keys and leaves no temporary file', async (t) => {
+	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'launcher-orq-save-'));
+	t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+	const file = path.join(root, '.orquestra', 'project.json');
+	const view = Object.assign(Object.create(controller({ workspace: {} }).prototype), { folderCache: [{ root, name: 'a' }], folderIndex: 0, schedulePost() {} });
+	const routes = { plan: '', cheap: '', full: '', repair: '', review: '' };
+	const input = JSON.stringify({ defaultProvider: 'codex', modelTimeoutSec: 60, maxRepairCycles: 1, models: { claude: routes, codex: routes } });
+	await view.saveProject(input);
+	fs.writeFileSync(file, JSON.stringify({ test: 'npm test', defaultProvider: 'claude' }));
+	await view.saveProject(input);
+	const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+	assert.deepEqual([saved.test, saved.defaultProvider, saved.modelTimeoutSec], ['npm test', 'codex', 60]);
+	assert.deepEqual(fs.readdirSync(path.dirname(file)), ['project.json']);
+});

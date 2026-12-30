@@ -8,6 +8,28 @@
 	const saved = readSaved();
 	let filter = saved.filter || '';
 	let limitsClosed = saved.limitsClosed === true;
+	let refreshingLimits = false;
+	let limits = [];
+	const chatHeader = el('div'), chatList = el('div');
+	const limitsCard = /** @type {HTMLDetailsElement} */ (el('details', 'limits'));
+	const limitsBody = el('div');
+	const limitsButton = /** @type {HTMLButtonElement} */ (el('button', 'btn-ghost btn-sm'));
+	const limitsLabel = el('span', null, t('Atualizar'));
+	limitsButton.type = 'button';
+	limitsButton.dataset.focusKey = 'refreshLimits';
+	limitsButton.append(icon('refresh'), limitsLabel);
+	limitsButton.addEventListener('click', () => {
+		if (refreshingLimits) { return; }
+		refreshingLimits = true;
+		updateLimitsButton();
+		send('refreshLimits');
+	});
+	limitsCard.open = !limitsClosed;
+	const limitsSummary = el('summary', 'limits-title', t('Limites'));
+	limitsSummary.dataset.focusKey = 'limits';
+	limitsCard.addEventListener('toggle', () => { limitsClosed = !limitsCard.open; save(); });
+	limitsCard.append(limitsSummary, limitsBody, limitsButton);
+	limitsCard.hidden = true;
 	let lastState = null;
 	let skillsState = null;
 	let orchestraState = null;
@@ -65,6 +87,11 @@
 		} else if (data.type === 'state') {
 			lastState = data;
 			if (tab === 'chats') { render(data); }
+		} else if (data.type === 'limits') {
+			limits = data.providers;
+			if (data.manual) { refreshingLimits = false; }
+			updateLimitsButton();
+			renderLimits();
 		} else if (data.type === 'skills') {
 			skillsState = data;
 			if (tab === 'skills') { renderPanelTab(); }
@@ -102,6 +129,7 @@
 		if (lastState && tab === 'chats') {
 			render(lastState);
 		}
+		if (tab === 'chats' && !document.hidden && !refreshingLimits) { send('readLimits'); }
 	}, 60 * 1000);
 
 	// Setas para cima e para baixo andam entre as linhas.
@@ -205,6 +233,7 @@
 			send(next + '.refresh');
 		} else if (lastState) {
 			render(lastState);
+			send('readLimits');
 		} else {
 			const focus = captureFocus();
 			root.replaceChildren(renderTabs());
@@ -235,21 +264,22 @@
 		const scroll = window.scrollY;
 		const focus = captureFocus();
 
-		root.replaceChildren();
-		root.append(renderTabs());
+		if (chatHeader.parentElement !== root) { root.replaceChildren(chatHeader, limitsCard, chatList); }
+		chatHeader.replaceChildren(renderTabs());
+		chatList.replaceChildren();
 		// Parte das conversas não pôde ser lida (transcript inacessível, por exemplo).
 		if (state.coverageMessage) {
-			root.append(renderHint('warning', state.coverageMessage, 'notice'));
+			chatHeader.append(renderHint('warning', state.coverageMessage, 'notice'));
 		}
+		limitsCard.hidden = !limits.length || !(state.installed || state.codexInstalled);
 		if (state.installed || state.codexInstalled) {
 			for (const id of state.signedOut || []) {
-				root.append(button({ className: 'btn-primary btn-wide', icon: 'sign-in', label: t('Fazer login no {0}', id === 'codex' ? 'Codex' : 'Claude Code'), command: 'login', extra: { key: id }, title: t('Entre com a sua conta para começar. O login é concluído no terminal e no navegador.'), focusKey: 'login:' + id }));
+				chatHeader.append(button({ className: 'btn-primary btn-wide', icon: 'sign-in', label: t('Fazer login no {0}', id === 'codex' ? 'Codex' : 'Claude Code'), command: 'login', extra: { key: id }, title: t('Entre com a sua conta para começar. O login é concluído no terminal e no navegador.'), focusKey: 'login:' + id }));
 			}
-			root.append(renderNew());
-			if (state.limits?.length) { root.append(renderLimits(state.limits)); }
+			chatHeader.append(renderNew());
 			renderConversations(state);
 		} else {
-			root.append(renderNotInstalled());
+			chatHeader.append(renderNotInstalled());
 		}
 
 		window.scrollTo(0, scroll);
@@ -365,15 +395,15 @@
 		return button({ className: 'new-chat', icon: 'add', label: t('Nova conversa'), command: 'newChat', focusKey: 'newChat' });
 	}
 
-	/** O uso de cada assinatura. Sem leitura ainda, o cartão não aparece. */
-	function renderLimits(providers) {
-		const card = /** @type {HTMLDetailsElement} */ (el('details', 'limits'));
-		card.open = !limitsClosed;
-		const summary = el('summary', 'limits-title', t('Limites'));
-		summary.dataset.focusKey = 'limits';
-		card.addEventListener('toggle', () => { limitsClosed = !card.open; save(); });
-		card.append(summary);
-		for (const provider of providers) {
+	function updateLimitsButton() {
+		limitsButton.setAttribute('aria-disabled', String(refreshingLimits));
+		limitsLabel.textContent = refreshingLimits ? t('Atualizando…') : t('Atualizar');
+	}
+
+	function renderLimits() {
+		limitsCard.hidden = !limits.length || !(lastState?.installed || lastState?.codexInstalled);
+		limitsBody.replaceChildren();
+		for (const provider of limits) {
 			const block = el('div', 'limits-provider ' + provider.id);
 			block.append(el('span', 'limits-name', provider.name));
 			if (provider.note) { block.append(el('span', 'muted', provider.note)); }
@@ -386,10 +416,8 @@
 				line.append(el('span', 'limits-label', row.label), meter, el('span', 'limits-percent', row.percent + '%'), el('span', 'muted limits-reset', row.reset));
 				block.append(line);
 			}
-			card.append(block);
+			limitsBody.append(block);
 		}
-		card.append(button({ className: 'btn-ghost btn-sm', icon: 'refresh', label: t('Atualizar'), command: 'refreshLimits', focusKey: 'refreshLimits' }));
-		return card;
 	}
 
 	function renderConversations(state) {
@@ -400,7 +428,7 @@
 		const recent = state.hasFolder ? state.sessions.filter((session) => !session.open && (session.provider === 'codex' || !openLabels.has(session.title))) : [];
 
 		if (tabs.length + recent.length > 6 || filter) {
-			root.append(renderSearch());
+			chatList.append(renderSearch());
 		}
 		const query = normalize(filter);
 		const match = (text) => !query || normalize(text).includes(query);
@@ -408,19 +436,19 @@
 		const shownRecent = recent.filter((session) => match(session.title));
 
 		if (shownTabs.length > 0) {
-			root.append(renderGroup(t('Abertas'), shownTabs.map(renderTab)));
+			chatList.append(renderGroup(t('Abertas'), shownTabs.map(renderTab)));
 		}
 
 		if (!state.hasFolder) {
-			root.append(renderHint('folder-opened', t('Abra uma pasta de projeto para ver as conversas dela.')));
+			chatList.append(renderHint('folder-opened', t('Abra uma pasta de projeto para ver as conversas dela.')));
 			return;
 		}
 		if (state.sessions.length === 0 && tabs.length === 0) {
-			root.append(renderHint('comment-discussion', t('Este projeto ainda não tem conversas. Inicie a primeira nos botões acima.')));
+			chatList.append(renderHint('comment-discussion', t('Este projeto ainda não tem conversas. Inicie a primeira nos botões acima.')));
 			return;
 		}
 		if (query && shownTabs.length === 0 && shownRecent.length === 0) {
-			root.append(el('p', 'hint muted', t('Nenhuma conversa com “{0}”.', filter)));
+			chatList.append(el('p', 'hint muted', t('Nenhuma conversa com “{0}”.', filter)));
 			return;
 		}
 
@@ -433,7 +461,7 @@
 			groups.get(label).push(renderSession(session));
 		}
 		for (const [label, rows] of groups) {
-			root.append(renderGroup(label, rows));
+			chatList.append(renderGroup(label, rows));
 		}
 	}
 

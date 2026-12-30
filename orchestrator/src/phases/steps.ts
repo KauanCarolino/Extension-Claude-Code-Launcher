@@ -12,7 +12,7 @@ import type { FlaggedRepair, Job, ProviderId, ReasonCode, RoutePath, RunResult, 
 import { runCommand } from '../verify';
 import { blockForQuota, callProvider, discardUsage, hitQuota, summaryOf } from './calls';
 import { firstLine, haltNoProvider, log, modelFor, note, nowOf, save, stopForHuman, type Context, type Outcome } from './context';
-import { backupFiles, checkoutMoved, discard, gitTouched } from './tree';
+import { backupFiles, checkoutMoved, discard, gitTouched, noteMoved } from './tree';
 
 /** Devolve ao que eram (com cópia) os arquivos mudados fora do passo e diz quais foram. */
 async function revertOutside(ctx: Context, job: Job, step: Step, changed: string[]): Promise<string[]> {
@@ -21,7 +21,7 @@ async function revertOutside(ctx: Context, job: Job, step: Step, changed: string
 	const saved = backupFiles(ctx, job, `outside-${step.id}`, outside);
 	await g.revertFiles(ctx.cwd, outside);
 	note(ctx, job, `step ${step.id}: reverted the changes outside the step (${outside.join(', ')})${saved.dir ? `; a copy is in ${saved.dir}/` : ''}`);
-	if (saved.skipped.length) note(ctx, job, `discarded without a copy: ${saved.skipped.slice(0, 20).join(', ')}${saved.skipped.length > 20 ? ', …' : ''}`);
+	noteMoved(ctx, job, saved);
 	return outside;
 }
 

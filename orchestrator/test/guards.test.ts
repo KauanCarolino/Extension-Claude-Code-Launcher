@@ -469,7 +469,8 @@ test('what the copy skips is named, the busy message keeps the whole owner, and 
 	const claude = new FakeProvider({ id: 'claude', script: (p) => (p.kind === 'plan' ? { output: plan } : ++n === 1 ? { files: { 'a.txt': 'A', 'big.bin': 'x'.repeat(6 * 1024 * 1024) } } : { files: { 'a.txt': 'A' } }) });
 	const ctx = context(cwd, [claude], project(['a.txt=A'], { baselineTest: false }));
 	const job = await runJob(ctx, await createJob(ctx, 'x'));
-	assert.ok(job.events.some((e) => /discarded without a copy: big\.bin/.test(e.note ?? '')));
+	const moved = job.events.map((e) => /^moved to (.+)\/, not copied: big\.bin$/.exec(e.note ?? '')).find(Boolean);
+	assert.equal(fs.statSync(path.join(cwd, moved![1], 'big.bin')).size, 6 * 1024 * 1024, 'nothing is deleted for good');
 
 	const other = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 20000)', 'orquestra-test-owner']);
 	try {
