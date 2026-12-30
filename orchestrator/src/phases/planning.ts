@@ -10,7 +10,7 @@ import type { Job, PlanStep, RunResult, Step } from '../types';
 import { verify } from '../verify';
 import { blockForQuota, callProvider, discardUsage, hitQuota } from './calls';
 import { firstLine, haltNoProvider, log, modelFor, note, nowOf, save, stopForHuman, type Context, type Outcome } from './context';
-import { jobContext } from './worktree';
+import { jobContext, noteIgnored } from './worktree';
 
 export const MAX_PLAN_ATTEMPTS = 2;
 
@@ -56,7 +56,7 @@ export function plannerReplied(ctx: Context, result: RunResult): boolean {
 	}
 }
 
-export function routeFor(ctx: Context, step: PlanStep, cal: Calibration): Step['route'] {
+export function routeFor(step: PlanStep, cal: Calibration): Step['route'] {
 	const route = choosePath(step, cal);
 	return { path: route, maxTurns: stepTurns(route, step, cal), ceiling: MAX_TURNS };
 }
@@ -85,6 +85,7 @@ export async function runBaseline(ctx: Context, job: Job): Promise<void> {
 	log(ctx, `Running the project test on the base commit, before any edit: ${commandLabel(ctx.project.test)}`);
 	const test = await verify(ctx.project.test, ctx.cwd, ctx.project.testTimeoutSec, () => nowOf(ctx));
 	job.timing.testMs += test.durationMs;
+	await noteIgnored(ctx, job);
 	const leftovers = await g.changedFiles(ctx.cwd);
 	job.baselineTest = leftovers.length ? { ...test, leftovers } : test;
 	note(
@@ -174,7 +175,7 @@ export async function planJob(ctx: Context, job: Job): Promise<Outcome> {
 			job.plan = reply.plan;
 			job.questions = undefined;
 			job.planTurnLimitHits = undefined;
-			job.steps = reply.plan.steps.map((s): Step => ({ ...s, status: 'pending', attempts: 0, route: routeFor(ctx, s, cal) }));
+			job.steps = reply.plan.steps.map((s): Step => ({ ...s, status: 'pending', attempts: 0, route: routeFor(s, cal) }));
 			note(ctx, job, `plan ready with ${reply.plan.steps.length} step(s)`);
 		} catch (err) {
 			discardUsage(job, result);

@@ -51,7 +51,7 @@ export async function pruneReviewedLog(store: ReviewStore, options: { clear: boo
 	const remove = new Set(options.clear ? candidates.filter((entry) => isEligible(entry.id)).map((entry) => entry.id) : retentionCandidates(candidates, options.retentionDays, Date.now(), isEligible));
 	let remaining = candidates.filter((entry) => !remove.has(entry.id)).length;
 	// Perto do orçamento de texto, sai também a metade mais antiga.
-	const target = store.nearTextBudget ? Math.floor(remaining / 2) : remaining > MAX_LOG_ENTRIES ? KEPT_LOG_ENTRIES : remaining;
+	const target = store.nearTextBudget(isEligible) ? Math.floor(remaining / 2) : remaining > MAX_LOG_ENTRIES ? KEPT_LOG_ENTRIES : remaining;
 	for (const entry of [...candidates].sort((a, b) => a.time.localeCompare(b.time))) { if (remaining <= target) { break; } if (isEligible(entry.id) && !remove.has(entry.id)) { remove.add(entry.id); remaining -= 1; } }
 	if (!remove.size) { return false; }
 	const kept = rows.filter((row) => !row.entry || !remove.has(row.entry.id)).map((row) => row.line).filter((line) => line.trim());

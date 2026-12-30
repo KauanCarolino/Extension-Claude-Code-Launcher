@@ -1,6 +1,5 @@
 // O dono do fluxo. Os modelos só executam o passo que ele entrega; quem commita e testa é ele.
 // As fases ficam em `phases/`: planejar, executar, testar, reparar, revisar e publicar. Aqui ficam as entradas.
-import * as fs from 'node:fs';
 import * as g from './git';
 import { acquireLock, archiveJob, dropJob, loadJob, newJob, releaseQuotaBlocks, saveJob } from './job';
 import { resolveAttachments } from './attach';
@@ -13,7 +12,7 @@ import { reviewOpen } from './phases/review';
 import { executeSteps, reconcile } from './phases/steps';
 import { verifyAndRepair } from './phases/testing';
 import { backupFiles, discard, dirtyBeforePlanning, noteMoved, onlyTestLeftovers, stopForTestLeftovers } from './phases/tree';
-import { jobContext, removeWorktree } from './phases/worktree';
+import { jobContext, removeWorktree, strayFiles } from './phases/worktree';
 
 export { DirtyTreeError, lockRepository, type Context } from './phases/context';
 export { summaryOf } from './phases/calls';
@@ -77,24 +76,30 @@ export async function closeJob(ctx: Context, id: string, action: 'archive' | 'dr
 		const job = loadJob(ctx.cwd, id);
 		if (action === 'drop') {
 			// Plano confirmado não sai (dropJob explica); a worktree fica para o arquivamento.
-			if (!job.planConfirmed) await removeWorktree(ctx.cwd, job, ctx.worktreeRoot);
+			if (!job.planConfirmed) {
+				// Apagar leva junto a pasta da tarefa: não há onde guardar, então quem guarda é o arquivamento.
+				const stray = await strayFiles(ctx.cwd, job, ctx.worktreeRoot);
+				if (stray.length) throw new Error(`The worktree of job ${id} has files that would be lost (${stray.slice(0, 10).join(', ')}): move them, or archive the job (orquestra archive ${id}), which keeps them`);
+				await removeWorktree(ctx.cwd, job, ctx.worktreeRoot);
+			}
 			dropJob(ctx.cwd, id, { locked: true });
 			return { job };
 		}
 		let saved: string | undefined;
 		const dir = job.worktree;
-		if (dir && fs.existsSync(dir)) {
-			const files = await g.changedFiles(dir);
+		if (dir) {
+			const files = await strayFiles(ctx.cwd, job, ctx.worktreeRoot);
 			if (files.length) {
-				const copy = backupFiles({ ...ctx, cwd: dir, store: ctx.cwd }, job, 'archive', files);
-				saved = copy.dir;
+				const copy = backupFiles({ ...ctx, cwd: dir, store: ctx.cwd }, job, 'archive', files, true);
+				// O arquivamento leva a pasta: a nota e a mensagem já dizem o caminho final.
+				saved = copy.dir?.replace(/^\.orquestra\/jobs\//, '.orquestra/jobs/archive/');
 				if (saved) note(ctx, job, `uncommitted worktree changes saved in ${saved}/`);
-				noteMoved(ctx, job, copy);
+				noteMoved(ctx, job, { ...copy, dir: saved });
 			}
 		}
 		if (await removeWorktree(ctx.cwd, job, ctx.worktreeRoot)) saveJob(ctx.cwd, job, nowOf(ctx));
 		archiveJob(ctx.cwd, id, { locked: true });
-		return { job, saved: saved && saved.replace(/^\.orquestra\/jobs\//, '.orquestra/jobs/archive/') };
+		return { job, saved };
 	} finally {
 		lock.release();
 	}
@@ -285,9 +290,15 @@ async function drive(ctx: Context, job: Job, opts: RunOptions): Promise<Job> {
 	// Tarefa pronta: o branch tem tudo, e a worktree só segurava o branch (a pessoa não conseguiria trocar para ele).
 	// `job.state` mudou dentro das chamadas acima; o TypeScript ainda o vê como antes delas.
 	const finished = ['passed', 'pr_open'].includes(job.state as string);
-	if (ctx.store && finished && (await removeWorktree(ctx.store, job, ctx.worktreeRoot))) {
-		note(ctx, job, `worktree removed; branch ${job.branch} is kept`);
-		save(ctx, job);
+	if (ctx.store && finished) {
+		const stray = await strayFiles(ctx.store, job, ctx.worktreeRoot);
+		if (stray.length) {
+			note(ctx, job, `worktree kept in ${job.worktree}, it has files that would be lost (${stray.slice(0, 10).join(', ')}); archive the job to keep them and remove it`);
+			save(ctx, job);
+		} else if (await removeWorktree(ctx.store, job, ctx.worktreeRoot)) {
+			note(ctx, job, `worktree removed; branch ${job.branch} is kept`);
+			save(ctx, job);
+		}
 	}
 	return job;
 }

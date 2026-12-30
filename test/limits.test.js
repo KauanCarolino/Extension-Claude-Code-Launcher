@@ -78,3 +78,18 @@ test('o clique durante uma leitura automática garante uma nova consulta e agrup
   assert.equal(limits.report[0].windows[0].percent, 55);
   limits.dispose();
 });
+
+test('depois de três novas tentativas rápidas, uma falha persistente passa a esperar cinco minutos', async () => {
+  let reads = 0;
+  const { limits, advance } = controller(async () => { reads += 1; throw new Error('Timeout'); });
+  await limits.refresh();
+  for (let i = 0; i < 3; i += 1) { advance(60_000); await limits.refresh(); }
+  assert.equal(reads, 4);
+  advance(60_000);
+  await limits.refresh();
+  assert.equal(reads, 4);
+  advance(240_000);
+  await limits.refresh();
+  assert.equal(reads, 5);
+  limits.dispose();
+});

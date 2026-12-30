@@ -10,6 +10,7 @@ import { verify } from '../verify';
 import { log, nowOf, save, stopForHuman, type Context, type Outcome } from './context';
 import { repairOnce } from './repair';
 import { reviewOpen, reviewWhenAsked } from './review';
+import { noteIgnored } from './worktree';
 
 export async function verifyAndRepair(ctx: Context, job: Job): Promise<Outcome> {
 	let runTest = true;
@@ -27,6 +28,7 @@ export async function verifyAndRepair(ctx: Context, job: Job): Promise<Outcome> 
 			log(ctx, `Running the project test: ${commandLabel(ctx.project.test)}`);
 			const test = await verify(ctx.project.test, ctx.cwd, ctx.project.testTimeoutSec, () => nowOf(ctx));
 			job.timing.testMs += test.durationMs;
+			await noteIgnored(ctx, job);
 			if ((await g.currentBranch(ctx.cwd)) !== job.branch) {
 				return stopForHuman(ctx, job, `the checkout moved away from ${job.branch} while testing; return to the job branch and resume`, { code: 'checkout_changed' });
 			}

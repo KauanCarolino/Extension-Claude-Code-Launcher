@@ -8,6 +8,7 @@ The project follows [Semantic Versioning](https://semver.org/) from 1.0.0 on. [V
 
 - **Rejecting with format on save.** A rejection no longer gets stuck when saving changes the restored text. If an interrupted operation can no longer finish, accepting the whole file discards it.
 - **Orchestrator: nothing deleted for good.** Files that a discarded attempt does not copy (protected, large or past the limit) are now moved to the job folder instead of being removed.
+- **Orchestrator: your files in a worktree.** A job worktree with uncommitted or newly ignored files is no longer removed with them: a finished job keeps it, discarding is refused, and archiving saves them first, nested repositories included.
 - **Large files.** Old reviewed edits now leave the history before their texts fill the review storage limit.
 - **Reduce motion.** Loading icons stop spinning on every screen, not only in the chat.
 - **Orchestrator settings.** Saving replaces the project file at once, so an interrupted save cannot leave it half written.
