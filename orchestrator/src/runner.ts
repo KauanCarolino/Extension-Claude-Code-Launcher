@@ -12,7 +12,7 @@ import { addDialog, choosePrBase, planJob, runBaseline, skipStep, startHere } fr
 import { reviewOpen } from './phases/review';
 import { executeSteps, reconcile } from './phases/steps';
 import { verifyAndRepair } from './phases/testing';
-import { backupFiles, discard, dirtyBeforePlanning, onlyTestLeftovers, stopForTestLeftovers } from './phases/tree';
+import { backupFiles, discard, dirtyBeforePlanning, noteMoved, onlyTestLeftovers, stopForTestLeftovers } from './phases/tree';
 import { jobContext, removeWorktree } from './phases/worktree';
 
 export { DirtyTreeError, lockRepository, type Context } from './phases/context';
@@ -61,10 +61,8 @@ export async function createJob(ctx: Context, request: string, provider?: Provid
 
 export interface Closed {
 	job: Job;
-	/** Pasta, relativa à raiz, com a cópia do que a worktree tinha sem commit. */
+	/** Pasta, relativa à raiz, com o que a worktree tinha sem commit. */
 	saved?: string;
-	/** O que saiu com a worktree sem cópia (lista de bloqueio, arquivo grande, limite). */
-	lost: string[];
 }
 
 /**
@@ -81,23 +79,22 @@ export async function closeJob(ctx: Context, id: string, action: 'archive' | 'dr
 			// Plano confirmado não sai (dropJob explica); a worktree fica para o arquivamento.
 			if (!job.planConfirmed) await removeWorktree(ctx.cwd, job, ctx.worktreeRoot);
 			dropJob(ctx.cwd, id, { locked: true });
-			return { job, lost: [] };
+			return { job };
 		}
 		let saved: string | undefined;
-		let lost: string[] = [];
 		const dir = job.worktree;
 		if (dir && fs.existsSync(dir)) {
 			const files = await g.changedFiles(dir);
 			if (files.length) {
 				const copy = backupFiles({ ...ctx, cwd: dir, store: ctx.cwd }, job, 'archive', files);
 				saved = copy.dir;
-				lost = copy.skipped;
-				note(ctx, job, `uncommitted worktree changes ${saved ? `copied to ${saved}/` : 'not copied'}${lost.length ? `; removed without a copy: ${lost.slice(0, 20).join(', ')}${lost.length > 20 ? ', …' : ''}` : ''}`);
+				if (saved) note(ctx, job, `uncommitted worktree changes saved in ${saved}/`);
+				noteMoved(ctx, job, copy);
 			}
 		}
 		if (await removeWorktree(ctx.cwd, job, ctx.worktreeRoot)) saveJob(ctx.cwd, job, nowOf(ctx));
 		archiveJob(ctx.cwd, id, { locked: true });
-		return { job, saved: saved && saved.replace(/^\.orquestra\/jobs\//, '.orquestra/jobs/archive/'), lost };
+		return { job, saved: saved && saved.replace(/^\.orquestra\/jobs\//, '.orquestra/jobs/archive/') };
 	} finally {
 		lock.release();
 	}

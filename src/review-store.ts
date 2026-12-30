@@ -347,6 +347,8 @@ export class ReviewStore {
 		for (const [id, status] of Object.entries(state.statuses)) { if (status === 'accepted' || status === 'rejected') { result[id] = status; } }
 		return `${JSON.stringify(result)}\n`;
 	}
+	/** Os textos guardados passaram de metade do orçamento: hora de tirar o que já foi revisado. */
+	get nearTextBudget(): boolean { return this.encodedBytes > (this.options.maxMaterializedBytes ?? 64 * 1024 * 1024) / 2; }
 	private writeCanonical(next: ReviewState): void {
 		this.validate(next);
 		this.options.fault?.('state');

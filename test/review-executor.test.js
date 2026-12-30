@@ -279,3 +279,13 @@ test('rejecting from one edit on restores the content before it, keeps the earli
 	await assert.rejects(executeDecision(f.store, file, { action: 'reject', since }, f.adapter), /externalChange/);
 	assert.deepEqual(f.disk.get(file), text('HUMAN\n'));
 });
+
+test('accepting the whole file discards an interrupted operation that can no longer finish', async t => {
+	const f = await fixture(t), file = await f.add('a', 'before', 'after'); const realWrite = f.adapter.write;
+	f.adapter.write = async (...args) => { await realWrite(...args); f.buffer.set(file, text('before;')); f.disk.set(file, text('before;')); };
+	await assert.rejects(executeDecision(f.store, file, { action: 'reject' }, f.adapter), /verificationFailed/);
+	await assert.rejects(executeDecision(f.store, file, { action: 'reject' }, f.adapter), /needsReconciliation/);
+	assert.equal(await executeDecision(f.store, file, { action: 'accept' }, f.adapter), 'committed');
+	assert.deepEqual(f.disk.get(file), text('before;')); assert.equal(f.store.get().statuses.a, 'accepted');
+	assert.deepEqual(Object.values(f.store.get().operations).map(op => op.stage), ['complete']);
+});

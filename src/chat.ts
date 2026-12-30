@@ -947,10 +947,11 @@ export class ChatController implements vscode.WebviewViewProvider, vscode.Dispos
 	}
 
 	private async postLimits(open: boolean, force = false): Promise<void> {
-		// Sem `providers` a página mostra que está lendo; uma leitura recente chega logo em seguida.
-		this.post({ type: 'limits', open });
+		const view = this.view;
+		if (!view) { return; }
+		if (open) { this.post({ type: 'limits', open, providers: this.limits?.report }); }
 		await this.limits?.refresh(force);
-		this.post({ type: 'limits', providers: this.limits?.report ?? [] });
+		if (this.view === view) { this.post({ type: 'limits', providers: this.limits?.report ?? [], manual: force }); }
 	}
 
 	has(tab: Conversation): boolean { return this.tabs.includes(tab); }
@@ -1109,7 +1110,7 @@ export class ChatController implements vscode.WebviewViewProvider, vscode.Dispos
 				this.checkLogin();
 				await this.active.ensureAgent();
 				return;
-			case 'refreshLimits': await this.postLimits(false, true); return;
+			case 'readLimits': case 'refreshLimits': await this.postLimits(false, message.command === 'refreshLimits'); return;
 			case 'login': if (key === 'claude' || key === 'codex') { await this.logins.signIn(key); } return;
 			case 'new': await this.open(this.create(undefined, undefined, undefined, tab.available ? tab.folder : this.folder())); return;
 			case 'folder': {

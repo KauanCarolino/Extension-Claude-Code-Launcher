@@ -2,6 +2,18 @@
 
 The project follows [Semantic Versioning](https://semver.org/) from 1.0.0 on. [Versão em português](https://github.com/KauanCarolino/Extension-Claude-Code-Launcher/blob/main/CHANGELOG.pt-BR.md).
 
+## 1.9.1 — 2026-12-30
+
+### Fixed
+
+- **Rejecting with format on save.** A rejection no longer gets stuck when saving changes the restored text. If an interrupted operation can no longer finish, accepting the whole file discards it.
+- **Orchestrator: nothing deleted for good.** Files that a discarded attempt does not copy (protected, large or past the limit) are now moved to the job folder instead of being removed.
+- **Large files.** Old reviewed edits now leave the history before their texts fill the review storage limit.
+- **Reduce motion.** Loading icons stop spinning on every screen, not only in the chat.
+- **Orchestrator settings.** Saving replaces the project file at once, so an interrupted save cannot leave it half written.
+- **Limits that stayed still.** The home screen and the chat panel now read the usage again while on screen, and **Refresh** shows **Refreshing…** until the new values arrive.
+- **Attach files.** The button now opens the file picker directly, for any file type. Importing and exporting a conversation moved to **Share context**.
+
 ## 1.9.0 — 2026-12-29
 
 ### Added

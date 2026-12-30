@@ -276,10 +276,12 @@ test('o botão dos limites foca o chat e abre o popup quando a página fica pron
   const sent = () => f.posted.filter((message) => message.type === 'limits');
   assert.equal(sent().length, 0);
   await f.receive({ command: 'ready' });
-  assert.deepEqual(sent(), [{ type: 'limits', open: true }, { type: 'limits', providers: [] }]);
+  assert.deepEqual(sent(), [{ type: 'limits', open: true, providers: [] }, { type: 'limits', providers: [], manual: false }]);
   await f.receive({ command: 'refreshLimits' });
+  await f.receive({ command: 'readLimits' });
   await f.receive({ command: 'ready' });
-  assert.deepEqual([sent().length, sent().slice(2).map((message) => message.open), forced], [4, [false, undefined], [false, true]]);
+  assert.deepEqual(sent().slice(2), [{ type: 'limits', providers: [], manual: true }, { type: 'limits', providers: [], manual: false }]);
+  assert.deepEqual(forced, [false, true, false]);
 });
 
 test('sem login, a view oferece o botão; depois dele o agente é reaberto', async () => {

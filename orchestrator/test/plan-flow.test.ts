@@ -281,7 +281,7 @@ test('a checkout moved during a step stops the job and discards nothing', async 
 	assert.equal(read(cwd, 'a.txt'), 'A', 'the edit is still in the working tree');
 });
 
-test('what is discarded is copied first, so a file saved by the person during a step survives; denied files are not copied', async () => {
+test('what is discarded is copied first, so a file saved by the person during a step survives; denied files are moved, not copied', async () => {
 	const cwd = makeRepo();
 	const plan = planJson([step('1', ['a.txt'])]);
 	let n = 0;
@@ -310,7 +310,8 @@ test('what is discarded is copied first, so a file saved by the person during a 
 	assert.equal(denied.reasonCode, 'denied_files');
 	const runs2 = path.join(cwd2, '.orquestra', 'jobs', `${denied.id}.runs`);
 	const [copy2] = fs.readdirSync(runs2).filter((d) => d.startsWith('discarded-'));
-	assert.equal(fs.existsSync(path.join(runs2, copy2, 'conf', '.env')), false, 'a secret never gets a copy');
+	assert.equal(fs.existsSync(path.join(cwd2, 'conf', '.env')), false, 'a secret never gets a second copy');
+	assert.equal(fs.readFileSync(path.join(runs2, copy2, 'conf', '.env'), 'utf8'), 'SECRET=1', 'but is not deleted for good');
 	assert.equal(fs.existsSync(path.join(runs2, copy2, 'a.txt')), true);
 });
 

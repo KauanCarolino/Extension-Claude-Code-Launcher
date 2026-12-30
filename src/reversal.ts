@@ -86,12 +86,25 @@ export async function reconcileResource(store: ReviewStore, file: string, adapte
 	return recovered;
 }
 
+/** Descarta as operações interrompidas do arquivo. A recuperação de uma recusa anterior continua guardada. */
+async function abandonOperations(store: ReviewStore, file: string): Promise<void> {
+	await store.update((state) => {
+		for (const op of Object.values(state.operations)) { if (op.file === file && op.stage !== 'complete') { delete state.operations[op.id]; } }
+		for (const item of state.undo) { if (item.file === file && item.phase === 'needsReconciliation') { item.phase = 'available'; } }
+	});
+}
+
 export async function executeDecision(store: ReviewStore, file: string, request: ReviewDecisionRequest, adapter: ResourceAdapter, options: { batchId?: string } = {}): Promise<'committed' | 'recovered'> {
 	return serialized(store, file, () => executeDecisionUnlocked(store, file, request, adapter, options));
 }
 async function executeDecisionUnlocked(store: ReviewStore, file: string, request: ReviewDecisionRequest, adapter: ResourceAdapter, options: { batchId?: string }): Promise<'committed' | 'recovered'> {
 		if (!store.writable) { throw new ReviewError(store.blockReason || 'readOnlyOwner'); }
-		if (await reconcileResource(store, file, adapter)) { return 'recovered' as const; }
+		try { if (await reconcileResource(store, file, adapter)) { return 'recovered' as const; } }
+		catch (error) {
+			// Aceitar o arquivo inteiro não toca nele: é a saída de uma operação que não fecha mais.
+			if (request.action !== 'accept' || request.index !== undefined || !['needsReconciliation', 'staleRevision'].includes(code(error))) { throw error; }
+			await abandonOperations(store, file);
+		}
 		const review = activeReview(store.get(), file); if (!review) { throw new ReviewError('missingReview'); }
 		const blind = planAcceptWithoutSnapshot(review, request);
 		if (blind) { await store.update((state) => commitReviewDecision(state, blind)); return 'committed' as const; }

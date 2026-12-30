@@ -2,6 +2,18 @@
 
 O projeto segue [Versionamento Semântico](https://semver.org/lang/pt-BR/) a partir da 1.0.0. [English version](https://github.com/KauanCarolino/Extension-Claude-Code-Launcher/blob/main/CHANGELOG.md).
 
+## 1.9.1 — 2026-12-30
+
+### Corrigido
+
+- **Recusar com formatação ao salvar.** A recusa não trava mais quando salvar muda o texto restaurado. Se uma operação interrompida não fecha mais, aceitar o arquivo inteiro a descarta.
+- **Orquestrador: nada é apagado em definitivo.** Os arquivos que uma tentativa descartada não copia (protegidos, grandes ou além do limite) agora são movidos para a pasta da tarefa em vez de removidos.
+- **Arquivos grandes.** As edições revisadas mais antigas saem do histórico antes que os textos encham o limite de armazenamento da revisão.
+- **Reduzir movimento.** Os ícones de carregamento param de girar em todas as telas, não só no chat.
+- **Configurações do orquestrador.** Salvar troca o arquivo do projeto de uma vez, então uma gravação interrompida não o deixa pela metade.
+- **Limites parados.** A tela inicial e o painel do chat agora consultam o uso de novo enquanto estão na tela, e **Atualizar** mostra **Atualizando…** até os valores chegarem.
+- **Anexar arquivos.** O botão agora abre direto o seletor de arquivos, para qualquer tipo. Importar e exportar uma conversa foram para **Compartilhar contexto**.
+
 ## 1.9.0 — 2026-12-29
 
 ### Adicionado

@@ -54,7 +54,8 @@ function page(memo = new Map()) {
 		get activeElement() { return host.all().includes(focused) ? focused : null; },
 	};
 	const window = {};
-	const context = vm.createContext({ window, document, Date: FakeDate, setInterval() {} });
+	const intervals = new Map();
+	const context = vm.createContext({ window, document, Date: FakeDate, setInterval(fn, ms) { intervals.set(ms, fn); } });
 	for (const name of ['l10n.js', 'orchestra.js']) { vm.runInContext(fs.readFileSync(path.resolve(__dirname, '../media', name), 'utf8'), context); }
 	const store = { get: (key) => memo.get(key), set: (key, value) => { if (value === undefined) { memo.delete(key); } else { memo.set(key, value); } } };
 	const messages = [];
@@ -63,13 +64,14 @@ function page(memo = new Map()) {
 		clock, memo, messages,
 		render(state) { host = new Element('main'); window.renderOrchestra(host, state, send, store); },
 		/** A view inteira, com a home.js: devolve a função que entrega um estado da extensão. */
-		home() {
+		home(tab = 'orchestra') {
 			let deliver;
 			Object.assign(window, { scrollY: 0, scrollTo() {}, addEventListener: (_, handler) => { deliver = handler; } });
-			context.acquireVsCodeApi = () => ({ getState: () => ({ tab: 'orchestra' }), setState() {}, postMessage() {} });
+			context.acquireVsCodeApi = () => ({ getState: () => ({ tab }), setState() {}, postMessage: ({ command }) => messages.push([command]) });
 			vm.runInContext(fs.readFileSync(path.resolve(__dirname, '../media/home.js'), 'utf8'), context);
 			return (data) => deliver({ data });
 		},
+		tick: (ms) => intervals.get(ms)(),
 		focused() { const node = document.activeElement; return node && (node.textContent || node.dataset.focusKey); },
 		hasFocus(key) { return document.activeElement === this.field(key); },
 		field(key) { const node = host.querySelector(`[data-focus-key="${key}"]`); assert.ok(node, key); return node; },
@@ -84,6 +86,28 @@ function page(memo = new Map()) {
 		},
 	};
 }
+
+test('o cartão de limites consulta enquanto aberto e mantém o botão durante atualizações da lista', () => {
+	const ui = page();
+	const deliver = ui.home('chats');
+	const state = { type: 'state', installed: true, hasFolder: true, sessions: [] };
+	const report = (percent, manual = false) => ({ type: 'limits', manual,
+		providers: [{ id: 'claude', name: 'Claude', windows: [{ label: '5 h', percent, reset: '' }] }] });
+	deliver(state);
+	deliver(report(25));
+	const refresh = ui.button('Atualizar');
+	assert.ok(refresh);
+	ui.tick(60_000);
+	assert.equal(ui.messages.at(-1)[0], 'readLimits');
+	deliver(state);
+	deliver(report(30));
+	assert.equal(ui.button('Atualizar'), refresh);
+	refresh.dispatch('click');
+	assert.equal(ui.messages.at(-1)[0], 'refreshLimits');
+	assert.equal(ui.button('Atualizando…'), refresh);
+	deliver(report(40, true));
+	assert.equal(ui.button('Atualizar'), refresh);
+});
 
 function job(extra = {}) {
 	return {

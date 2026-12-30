@@ -50,7 +50,7 @@ class LauncherViewProvider implements vscode.WebviewViewProvider, vscode.Disposa
 			if (webviewView.visible) {
 				this.postTabVisibility();
 				void this.logins.refresh();
-				void this.limits.refresh();
+				void this.postLimits(webviewView);
 				void this.postState();
 			}
 		}), webviewView.onDidDispose(() => {
@@ -72,10 +72,11 @@ class LauncherViewProvider implements vscode.WebviewViewProvider, vscode.Disposa
 					case 'ready':
 						this.postTabVisibility();
 						void this.logins.refresh();
-						void this.limits.refresh();
+						void this.postLimits(webviewView);
 						break;
+					case 'readLimits':
 					case 'refreshLimits':
-						await this.limits.refresh(true);
+						await this.postLimits(webviewView, message.command === 'refreshLimits');
 						return;
 					case 'login':
 						if (message.key === 'claude' || message.key === 'codex') { await this.logins.signIn(message.key); }
@@ -156,6 +157,14 @@ class LauncherViewProvider implements vscode.WebviewViewProvider, vscode.Disposa
 		void this.postRaw({ type: 'tabVisibility', tabs: optionalTabs() });
 	}
 
+	private async postLimits(view: vscode.WebviewView, manual = false): Promise<void> {
+		if (!manual && !view.visible) { return; }
+		await this.limits.refresh(manual);
+		if (!this.disposed && this.view === view && (manual || view.visible)) {
+			void view.webview.postMessage({ type: 'limits', providers: this.limits.report ?? [], manual });
+		}
+	}
+
 	private async postState(): Promise<void> {
 		if (this.disposed || !this.view?.visible) {
 			return;
@@ -188,7 +197,6 @@ class LauncherViewProvider implements vscode.WebviewViewProvider, vscode.Disposa
 			openTabs,
 			sessions,
 			signedOut: this.logins.signedOut,
-			limits: this.limits.report,
 		});
 	}
 
@@ -381,7 +389,7 @@ export function activate(context: vscode.ExtensionContext): void {
 	}, scope);
 	const logins = new LoginController();
 	// Antes do botão do chat: os dois ficam lado a lado, o do chat primeiro.
-	const limits = new LimitsController(() => provider?.refresh(0));
+	const limits = new LimitsController();
 	provider = new LauncherViewProvider(context, logins, limits);
 	context.subscriptions.push(limits);
 	context.subscriptions.push(logins, logins.onDidChange(() => provider?.refresh(0)));

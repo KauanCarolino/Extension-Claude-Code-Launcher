@@ -4,6 +4,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import * as vscode from 'vscode';
+import { writeTextIfUnchanged } from './catalog';
 import { t } from './i18n';
 import { findExecutable } from './node-runtime';
 import {
@@ -693,7 +694,8 @@ export class OrchestraController implements vscode.Disposable {
 		if (!Number.isInteger(input.modelTimeoutSec) || (input.modelTimeoutSec as number) < 1 || (input.modelTimeoutSec as number) > 86400) { throw new Error('Invalid model timeout'); }
 		if (!Number.isInteger(input.maxRepairCycles) || (input.maxRepairCycles as number) < 0 || (input.maxRepairCycles as number) > 2) { throw new Error('Invalid repair cycles'); }
 		const file = path.join(folder.root, '.orquestra', 'project.json');
-		const original = fs.existsSync(file) ? JSON.parse(await fs.promises.readFile(file, 'utf8')) as Record<string, unknown> : JSON.parse(projectTemplate(undefined)) as Record<string, unknown>;
+		const before = fs.existsSync(file) ? await fs.promises.readFile(file, 'utf8') : undefined;
+		const original = JSON.parse(before ?? projectTemplate(undefined)) as Record<string, unknown>;
 		if (!original || typeof original !== 'object' || Array.isArray(original)) { throw new Error('project.json must be an object'); }
 		const existingModels = original.models && typeof original.models === 'object' && !Array.isArray(original.models) ? original.models as Record<string, unknown> : {};
 		const nextModels = { ...existingModels };
@@ -707,8 +709,7 @@ export class OrchestraController implements vscode.Disposable {
 		const flags = Object.fromEntries(['review', 'worktree'].filter((key) => input[key] !== undefined).map((key) => [key, input[key]]));
 		const next = { ...original, defaultProvider: input.defaultProvider, modelTimeoutSec: input.modelTimeoutSec,
 			maxRepairCycles: input.maxRepairCycles, ...flags, models: nextModels };
-		await fs.promises.mkdir(path.dirname(file), { recursive: true });
-		await fs.promises.writeFile(file, `${JSON.stringify(next, null, 2)}\n`, 'utf8');
+		await writeTextIfUnchanged(file, before, `${JSON.stringify(next, null, 2)}\n`);
 		this.projectCache = undefined;
 		this.schedulePost(0);
 	}

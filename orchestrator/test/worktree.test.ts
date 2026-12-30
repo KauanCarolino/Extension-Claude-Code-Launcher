@@ -122,8 +122,7 @@ test('worktree: archiving copies what the worktree had uncommitted, and waits fo
 	assert.equal(worktrees(cwd), 1);
 	assert.ok(closed.saved?.startsWith(`.orquestra/jobs/archive/${job.id}.runs/`), closed.saved);
 	assert.equal(read(cwd, `${closed.saved}/wip.txt`), 'half done\n', 'the copy went to the archive with the job');
-	assert.deepEqual(closed.lost, ['.env'], 'a deny-listed file is named, not copied');
-	assert.equal(read(cwd, `${closed.saved}/.env`), null);
+	assert.notEqual(read(cwd, `${closed.saved}/.env`), null, 'a deny-listed file is moved there, not deleted');
 	assert.ok(fs.existsSync(path.join(cwd, '.orquestra', 'jobs', 'archive', `${job.id}.json`)));
 });
 

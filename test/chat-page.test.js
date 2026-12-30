@@ -57,20 +57,20 @@ function page() {
 		setRangeText(text) { this.value = text + this.value; }
 		scrollIntoView() {}
 	}
-	const root = new Element('main'), messages = [];
+	const root = new Element('main'), messages = [], intervals = new Map();
 	const document = {
 		documentElement: { lang: 'pt-BR' }, body: new Element('body'), getElementById: (id) => (id === 'root' ? root : null),
 		createElement: (tag) => new Element(tag), createElementNS: (_, tag) => new Element(tag), addEventListener() {},
 		get activeElement() { return focused; },
 	};
 	const window = { addEventListener(name, handler) { if (name === 'message') { listener = handler; } } };
-	const context = vm.createContext({ window, document, Intl, Event: class { constructor(type) { this.type = type; } }, setInterval() {}, setTimeout() {},
+	const context = vm.createContext({ window, document, Intl, Event: class { constructor(type) { this.type = type; } }, setInterval(fn, ms) { intervals.set(ms, fn); }, setTimeout() {},
 		HTMLDetailsElement: { [Symbol.hasInstance]: (node) => node.tagName === 'details' },
 		acquireVsCodeApi: () => ({ getState: () => memo, setState: (value) => { memo = JSON.parse(JSON.stringify(value)); }, postMessage: (message) => messages.push(JSON.parse(JSON.stringify(message))) }) });
 	for (const name of ['l10n.js', 'chat.js']) { vm.runInContext(fs.readFileSync(path.resolve(__dirname, '../media', name), 'utf8'), context); }
 	const send = (data) => listener({ data: JSON.parse(JSON.stringify(data)) });
 	const find = (selector) => root.querySelector(selector);
-	return { root, messages, send, find, input: find('textarea'), drafts: () => memo?.drafts, focused: () => focused,
+	return { root, messages, send, find, tick: (ms) => intervals.get(ms)(), input: find('textarea'), drafts: () => memo?.drafts, focused: () => focused,
 		state: (extra) => send({ type: 'state', tab: '1', tabs: [{ id: '1', title: '', provider: 'claude' }], provider: 'claude', models: [], commands: [], modes: [], choice: { mode: 'manual' },
 			files: [], queue: [], signedOut: [], hasFolder: true, folder: 'p', ...extra }),
 		items: (items = [], tab = '1') => send({ type: 'items', tab, items }),
@@ -110,6 +110,23 @@ test('o filtro de comandos continua com o texto e o foco quando os comandos do a
 	assert.doesNotMatch(ui.find('.popup').textContent, /Anexar/, 'a lista já abre filtrada');
 });
 
+test('o anexo abre direto do chat com os limites ou o compartilhamento visíveis', () => {
+	const ui = page();
+	ui.items(); ui.state();
+	ui.send({ type: 'limits', open: true });
+	ui.button('Anexar arquivos').dispatch('click');
+	assert.equal(ui.messages.at(-1).command, 'attach');
+	assert.equal(ui.find('.popup').hidden, true);
+
+	ui.button('Compartilhar contexto').dispatch('click');
+	ui.find('[data-key="share:import"]').dispatch('click');
+	assert.equal(ui.messages.at(-1).command, 'import');
+	ui.button('Compartilhar contexto').dispatch('click');
+	ui.button('Anexar arquivos').dispatch('click');
+	assert.equal(ui.messages.at(-1).command, 'attach');
+	assert.equal(ui.find('.popup').hidden, true);
+});
+
 test('o popup dos limites abre com as barras, pede releitura e não reabre depois de fechado', () => {
 	const ui = page();
 	ui.items(); ui.state();
@@ -120,11 +137,24 @@ test('o popup dos limites abre com as barras, pede releitura e não reabre depoi
 	assert.match(ui.find('.popup').textContent, /Claude5 h85%volta 18:00/);
 	assert.equal(ui.find('progress').value, 85);
 	assert.equal(ui.focused(), ui.button('Atualizar'));
+	ui.tick(60_000);
+	assert.equal(ui.messages.at(-1).command, 'readLimits');
 	ui.button('Atualizar').dispatch('click');
 	assert.equal(ui.messages.at(-1).command, 'refreshLimits');
+	assert.equal(ui.button('Atualizando…').attributes['aria-disabled'], 'true');
+	const sent = ui.messages.length;
+	ui.button('Atualizando…').dispatch('click');
+	ui.tick(60_000);
+	assert.equal(ui.messages.length, sent);
+	ui.send({ type: 'limits', providers, manual: false });
+	assert.ok(ui.button('Atualizando…'));
+	ui.send({ type: 'limits', providers, manual: true });
+	assert.ok(ui.button('Atualizar'));
 	ui.input.focus();
 	ui.send({ type: 'limits', providers });
 	assert.equal(ui.find('.popup').hidden, true);
+	ui.tick(60_000);
+	assert.equal(ui.messages.filter((message) => message.command === 'readLimits').length, 1);
 });
 
 test('o Markdown do agente vira títulos, citação, listas aninhadas, tarefas e tabela, sem tocar em caminhos', () => {

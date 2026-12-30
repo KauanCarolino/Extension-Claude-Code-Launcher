@@ -88,4 +88,10 @@ export async function writeResource(file: string, root: string, target: ReviewCo
 	const saved = await document.save();
 	if (isDisposed()) { throw new ReviewError('cancelledAfterEffect'); }
 	if (!saved) { throw new ReviewError('saveReturnedFalse'); }
+	// Ajustes ao salvar (formatOnSave, espaços no fim, linha final) mudam o texto. O disco recebe o pedido sem passar
+	// por eles, e o editor, sem alterações pendentes, relê o arquivo.
+	if (!document.isDirty && document.getText() !== text) {
+		await nodeFs.promises.writeFile(file, target.text);
+		for (let wait = 0; wait < 100 && document.getText() !== text; wait += 1) { await new Promise((done) => setTimeout(done, 50)); }
+	}
 }

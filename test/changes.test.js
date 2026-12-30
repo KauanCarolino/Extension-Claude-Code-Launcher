@@ -820,3 +820,30 @@ test('Codex alone can register, detect, repair and remove turn hooks in auto mod
 	assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), {});
 	assert.equal(await f.controller.hooksEnabled(), false);
 });
+
+test('a formatter running on save does not change what a decision writes', async (t) => {
+	const f = fixture(t), file = path.join(f.root, 'format.txt');
+	fs.writeFileSync(file, 'after\n');
+	f.editor.beforeSave = (document) => { document.content += ';'; };
+	// O editor de verdade relê do disco um documento sem alterações pendentes.
+	f.editor.afterSave = (document) => { setTimeout(() => { document.content = fs.readFileSync(file, 'utf8'); }, 100); };
+	await f.controller.resourceAdapter({ root: f.root }).write(file, { kind: 'text', text: 'before\n' }, { kind: 'text', text: 'after\n' });
+	assert.equal(fs.readFileSync(file, 'utf8'), 'before\n');
+	assert.equal(f.documents.get(file).getText(), 'before\n');
+});
+
+test('reviewed edits leave the log before their texts fill the store budget', async (t) => {
+	const f = fixture(t, { storeOptions: { maxMaterializedBytes: 12000 } }), store = await f.store(); f.policy();
+	const snapshot = (value) => ({ exists: true, large: false, text: value + 'x'.repeat(1000) });
+	const rows = Array.from({ length: 4 }, (_, i) => ({ ...entry(f.root, 'e' + i, i + '.txt', new Date(Date.now() - 1e6 + i * 1000).toISOString()),
+		before: snapshot('before' + i), after: snapshot('after' + i) }));
+	writeLog(f, rows); f.controller.entries = rows;
+	for (const row of rows) { f.controller.entryFolder.set(row.id, f.folder.uri.toString()); }
+	await store.update((state) => {
+		ingestEntries(state, rows);
+		for (const row of rows) { state.statuses[row.id] = 'accepted'; state.reviews[row.file][0].phase = 'complete'; }
+	});
+	await f.controller.applyRetention();
+	assert.deepEqual(readLog(f).map((row) => row.id), ['e2', 'e3'], 'the oldest half leaves, long before the 400-entry limit');
+	assert.equal(store.nearTextBudget, false);
+});

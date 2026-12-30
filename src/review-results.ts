@@ -68,6 +68,7 @@ const reasonText: Partial<Record<ReviewResultReason, string>> = {
 	trashUnavailable: m('A lixeira não está disponível neste ambiente, e o Agent Lobby nunca apaga em definitivo. Apague o arquivo à mão para concluir a recusa.'),
 };
 function guidance(result: ReviewItemResult): string {
+	if (result.reason === 'needsReconciliation') { return t('Aceite o arquivo inteiro para manter o conteúdo atual e descartar a operação interrompida.'); }
 	if (result.reason === 'purgeNeedsRecovery') { return t('Use Apagar todos os dados locais de revisão para concluir a limpeza; não remova o marcador manualmente.'); }
 	return result.reason === 'legacyProjectionPending' && result.decision === 'persisted'
 		? t('Use Atualizar mudanças para recuperar a projeção de compatibilidade; a decisão canônica já foi concluída.')

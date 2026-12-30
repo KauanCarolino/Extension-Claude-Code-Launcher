@@ -92,7 +92,7 @@ exports.run = async () => {
           __testHomeProvider: 'LauncherViewProvider', __testLoginController: 'LoginController', __testLimitsController: 'LimitsController',
         });
       const logins = new LoginController();
-      const limits = new LimitsController(() => provider.refresh(0));
+      const limits = new LimitsController();
       const provider = new Home(componentContext, logins, limits);
       let wrapped;
       const viewId = 'launcher-contract-driver.home' + index;
