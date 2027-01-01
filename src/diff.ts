@@ -34,6 +34,7 @@ export interface DiffResult {
 type Op = '=' | '-' | '+';
 
 const MAX_CELLS = 4_000_000; // acima disso, as linhas são comparadas em bloco
+const MAX_WORD_CELLS = 10_000; // por par de linhas: o pareamento compara centenas de pares, e uma linha longa travaria o editor
 const MAX_LINES_SHOWN = 1500; // limite de linhas mostradas no painel
 const MIN_PAIR_SIMILARITY = 0.4; // quão parecidas duas linhas precisam ser para virar "modificada"
 const MAX_PAIR_CANDIDATES = 2500; // acima disso, o pareamento é feito por posição
@@ -94,7 +95,7 @@ function splitLines(text: string): string[] {
 	return lines;
 }
 
-function diffOps<T>(a: readonly T[], b: readonly T[]): { ops: Op[]; approximate: boolean } {
+function diffOps<T>(a: readonly T[], b: readonly T[], maxCells = MAX_CELLS): { ops: Op[]; approximate: boolean } {
 	let start = 0;
 	while (start < a.length && start < b.length && a[start] === b[start]) {
 		start += 1;
@@ -111,7 +112,7 @@ function diffOps<T>(a: readonly T[], b: readonly T[]): { ops: Op[]; approximate:
 	const m = endB - start;
 	let approximate = false;
 
-	if (n > 0 && m > 0 && n * m <= MAX_CELLS) {
+	if (n > 0 && m > 0 && n * m <= maxCells) {
 		const width = m + 1;
 		const dp = new Uint32Array((n + 1) * width);
 		for (let x = n - 1; x >= 0; x -= 1) {
@@ -235,7 +236,7 @@ function wordSegments(oldText: string, newText: string): {
 } {
 	const a = oldText.match(TOKEN) ?? [];
 	const b = newText.match(TOKEN) ?? [];
-	const { ops } = diffOps(a, b);
+	const { ops } = diffOps(a, b, MAX_WORD_CELLS);
 	const oldSegments: Segment[] = [];
 	const newSegments: Segment[] = [];
 	let equalChars = 0;

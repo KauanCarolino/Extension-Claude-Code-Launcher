@@ -653,13 +653,14 @@
 	}
 	function localModelActions() {
 		const refresh = option('local:refresh', t('Atualizar modelos locais'), '', undefined, () => send('localModels'), 'refresh');
+		const context = el('p', 'muted note', t('O Codex precisa de pelo menos 64 mil tokens de contexto: inicie o Ollama com OLLAMA_CONTEXT_LENGTH=64000.'));
 		if (!state.localAvailable) {
-			return [el('p', 'muted note', t('Instale e inicie o Ollama em 127.0.0.1:11434 para usar o agente Local.')), refresh];
+			return [el('p', 'muted note', t('Instale e inicie o Ollama em 127.0.0.1:11434 para usar o agente Local.')), context, refresh];
 		}
 		const add = option('local:add', state.localDownloading ? t('Baixando modelo…') : t('Adicionar modelo'),
 			t('Baixe um modelo pelo nome, por exemplo qwen2.5:1.5b.'), undefined, () => send('pullLocalModel'), 'add');
 		add.disabled = state.localDownloading;
-		return [add, refresh];
+		return [context, add, refresh];
 	}
 	function modelMenu() {
 		const pick = (item) => option('model:' + item.id, item.name, item.description, item.id === state.choice.model, () => send('model', { key: item.id }));

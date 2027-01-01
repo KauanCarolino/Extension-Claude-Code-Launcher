@@ -4,7 +4,9 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { resolveOnPath, runFile, type ProcResult } from '../proc';
+import { firstLine } from '../text';
 import type { Provider, RunHooks, RunResult, WorkPacket } from '../types';
+import { newestInExtensions } from './bundled';
 import { createProgress, type Progress } from './progress';
 import { isQuotaResult, loadQuotaFixtures } from './quota';
 
@@ -36,11 +38,6 @@ export function workerEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.Process
 	return env;
 }
 
-function versionKey(dirName: string): number[] {
-	const m = /(\d+)\.(\d+)\.(\d+)/.exec(dirName);
-	return m ? m.slice(1).map(Number) : [0, 0, 0];
-}
-
 /** Binário que o adapter usa: variável, PATH, instalação nativa e, por fim, o que vem na extensão do editor. */
 export function findClaude(env: NodeJS.ProcessEnv = process.env): string | undefined {
 	if (env.ORQUESTRA_CLAUDE_BIN) return env.ORQUESTRA_CLAUDE_BIN;
@@ -49,23 +46,10 @@ export function findClaude(env: NodeJS.ProcessEnv = process.env): string | undef
 	const exe = process.platform === 'win32' ? 'claude.exe' : 'claude';
 	const native = path.join(os.homedir(), '.local', 'bin', exe);
 	if (fs.existsSync(native)) return native;
-	const bundled: { dir: string; key: number[] }[] = [];
-	for (const root of ['.vscode', '.cursor', '.vscode-insiders', '.windsurf']) {
-		const extDir = path.join(os.homedir(), root, 'extensions');
-		let names: string[] = [];
-		try {
-			names = fs.readdirSync(extDir);
-		} catch {
-			continue;
-		}
-		for (const name of names) {
-			if (!name.startsWith('anthropic.claude-code-')) continue;
-			const bin = path.join(extDir, name, 'resources', 'native-binary', exe);
-			if (fs.existsSync(bin)) bundled.push({ dir: bin, key: versionKey(name) });
-		}
-	}
-	bundled.sort((a, b) => b.key[0] - a.key[0] || b.key[1] - a.key[1] || b.key[2] - a.key[2]);
-	return bundled[0]?.dir;
+	return newestInExtensions('anthropic.claude-code-', (dir) => {
+		const bin = path.join(dir, 'resources', 'native-binary', exe);
+		return fs.existsSync(bin) ? bin : undefined;
+	});
 }
 
 /**
@@ -129,10 +113,6 @@ export function parseVersion(text: string): { parts: [number, number, number]; l
 function olderThan(a: readonly number[], b: readonly number[]): boolean {
 	const i = a.findIndex((n, k) => n !== b[k]);
 	return i >= 0 && a[i] < b[i];
-}
-
-function firstLine(text: string): string {
-	return (text.split(/\r?\n/).find((l) => l.trim()) ?? '').trim().slice(0, 200);
 }
 
 interface ClaudeJson {

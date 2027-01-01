@@ -29,7 +29,7 @@ function page(memo = new Map()) {
 		addEventListener(name, handler) { (this.events[name] = this.events[name] || []).push(handler); }
 		dispatch(name, event = {}) { for (const handler of this.events[name] || []) { handler({ stopPropagation() {}, preventDefault() {}, ...event }); } }
 		focus() { if (!this.disabled) { focused = this; } }
-		replaceChildren(...children) { this.children = []; this.append(...children); }
+		replaceChildren(...children) { for (const child of this.children) { child.parent = null; } this.children = []; this.append(...children); }
 		closest(selector) { return selector.split(', ').some((name) => this.classList.contains(name.slice(1))) ? this : this.parent && this.parent.closest(selector); }
 		setSelectionRange(start, end) { this.selectionStart = start; this.selectionEnd = end; }
 		querySelectorAll(selector) {
@@ -71,6 +71,7 @@ function page(memo = new Map()) {
 			vm.runInContext(fs.readFileSync(path.resolve(__dirname, '../media/home.js'), 'utf8'), context);
 			return (data) => deliver({ data });
 		},
+		root: () => host,
 		tick: (ms) => intervals.get(ms)(),
 		focused() { const node = document.activeElement; return node && (node.textContent || node.dataset.focusKey); },
 		hasFocus(key) { return document.activeElement === this.field(key); },
@@ -107,6 +108,26 @@ test('o cartão de limites consulta enquanto aberto e mantém o botão durante a
 	assert.equal(ui.button('Atualizando…'), refresh);
 	deliver(report(40, true));
 	assert.equal(ui.button('Atualizar'), refresh);
+});
+
+test('um acento em composição na busca segura o desenho até terminar, e trocar de aba não o deixa preso', () => {
+	const ui = page();
+	const deliver = ui.home('chats');
+	const state = (title) => ({ type: 'state', installed: true, hasFolder: true, sessions: [title, 'Outra 1', 'Outra 2', 'Outra 3', 'Outra 4', 'Outra 5', 'Outra 6'].map((name, index) => ({ id: String(index), title: name, updated: 1 })) });
+	deliver(state('Revisão'));
+	const box = ui.field('filter');
+	ui.root().dispatch('compositionstart');
+	box.value = 'revis~'; box.dispatch('input');
+	deliver(state('Revisão final'));
+	assert.equal(ui.field('filter'), box, 'a caixa continua a mesma no meio do acento');
+	box.value = 'revisã'; box.dispatch('input');
+	ui.root().dispatch('compositionend');
+	assert.notEqual(ui.field('filter'), box); assert.equal(ui.field('filter').value, 'revisã');
+	assert.match(ui.root().textContent, /Revisão final/); assert.doesNotMatch(ui.root().textContent, /Outra/);
+	ui.root().dispatch('compositionstart');
+	deliver({ type: 'tab', tab: 'orchestra' }); deliver({ type: 'tab', tab: 'chats' });
+	deliver(state('Revisão depois da troca'));
+	assert.match(ui.root().textContent, /depois da troca/);
 });
 
 function job(extra = {}) {

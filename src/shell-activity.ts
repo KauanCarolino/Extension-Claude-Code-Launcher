@@ -23,7 +23,7 @@ export interface ShellActivity {
 /** Programas que só leem. Na dúvida, um programa fica fora: o aviso a mais é o erro seguro. */
 const READ_ONLY_PROGRAMS = new Set([
 	'ls', 'll', 'dir', 'cat', 'head', 'tail', 'less', 'more', 'grep', 'egrep', 'fgrep', 'rg', 'ag', 'wc', 'pwd', 'echo', 'printf',
-	'which', 'where', 'whereis', 'type', 'file', 'stat', 'du', 'df', 'tree', 'date', 'env', 'printenv', 'whoami', 'id', 'uname',
+	'which', 'where', 'whereis', 'type', 'file', 'stat', 'du', 'df', 'tree', 'date', 'printenv', 'whoami', 'id', 'uname',
 	'hostname', 'true', 'false', 'test', '[', 'diff', 'cmp', 'uniq', 'cut', 'tr', 'column', 'jq', 'basename', 'dirname', 'realpath',
 	'readlink', 'nl', 'od', 'hexdump', 'xxd', 'md5sum', 'sha1sum', 'sha256sum', 'shasum', 'ps', 'uptime', 'free', 'cd', 'sleep',
 	// PowerShell
@@ -80,7 +80,7 @@ function readOnlySegment(segment: string): boolean {
 	}
 	if (program === 'sed') { return !words.some((word) => /^-[a-zA-Z]*i/.test(word) || word.startsWith('--in-place')); }
 	if (program === 'find') { return !words.some((word) => ['-delete', '-exec', '-execdir', '-ok', '-okdir', '-fprint', '-fprintf', '-fls'].includes(word)); }
-	if (program === 'sort') { return !words.some((word) => word === '-o' || word.startsWith('--output')); }
+	if (program === 'sort') { return !words.some((word) => /^-[a-zA-Z]*o/.test(word) || word.startsWith('--output')); }
 	return READ_ONLY_PROGRAMS.has(program);
 }
 

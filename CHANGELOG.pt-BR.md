@@ -8,6 +8,19 @@ O projeto segue [Versionamento Semântico](https://semver.org/lang/pt-BR/) a par
 
 - **Modelos locais no Chat do Agent Lobby.** Escolha Local no seletor para baixar ou selecionar um modelo do Ollama. Use-o em sessão própria e troque manualmente para Codex ou Claude Code para continuar na mesma aba. Modelos do Hugging Face (`hf.co/...`) também podem ser baixados.
 
+### Corrigido
+
+- **Mudanças de comandos entre edições.** Quando um comando mudava um arquivo e o Claude o editava depois, na mesma resposta, a mudança do comando sumia da revisão. Agora as duas aparecem, na ordem.
+- **Orquestrador: tarefas que vêm no repositório.** Uma tarefa commitada num repositório clonado não é mais retomada, nem sozinha quando a cota volta.
+- **Orquestrador: repositório criado fora do passo.** Quando o modelo cria um repositório git fora dos arquivos do passo, a pasta vai para a cópia da tarefa em vez de derrubar a execução.
+- **Orquestrador no Windows.** Um texto com `%NOME%` passado a um comando `.cmd` chega como foi escrito, sem virar o valor da variável.
+- **Arquivos com linhas muito longas.** Comparar arquivos minificados não trava mais o editor.
+- **Revisão depois de uma queda.** Uma queda no meio de uma gravação não deixa mais a revisão bloqueada nem a captura pausada, e um registro de posse vazio pode ser recuperado. Cada recuperação mantém só os três backups mais recentes.
+- **Apagar todos os dados locais de revisão.** Os arquivos temporários que uma queda deixa também são apagados.
+- **Busca com acentos.** Um estado novo no meio de um acento não troca mais a caixa de texto do painel.
+- **Aviso de comandos de terminal.** `env` com um programa e `sort -uo` agora contam como comandos que podem mudar arquivos.
+- **Pastas sem lixeira.** Quando o sistema não consegue mandar um arquivo para a lixeira, o aviso agora diz isso, cita a outra causa possível (outro programa usando o arquivo) e o que fazer. Nada é apagado em definitivo.
+
 ## 1.9.1 — 2026-12-30
 
 ### Corrigido

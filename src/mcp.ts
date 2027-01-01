@@ -1,6 +1,6 @@
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { readText, type TextRead } from './catalog';
+import { clip, isObject, parseForEdit, readText, serialize, strings, type Json, type TextRead } from './catalog';
 import { m, t } from './i18n';
 import { realFolder } from './sessions';
 
@@ -73,10 +73,6 @@ export function globalConfigFile(env: NodeJS.ProcessEnv = process.env, home = os
 	return path.join(env.CLAUDE_CONFIG_DIR || home, '.claude.json');
 }
 
-type Json = Record<string, unknown>;
-const isObject = (value: unknown): value is Json => value !== null && typeof value === 'object' && !Array.isArray(value);
-const strings = (value: unknown): string[] => Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : [];
-
 function parseRead(read: TextRead, label: string, problems: string[]): Json | undefined {
 	if (read.kind === 'absent') { return undefined; }
 	try {
@@ -134,8 +130,6 @@ export function redactUrl(url: string): string {
 	// `mongodb://usuario:senha@a:1,b:2/banco` não é uma URL válida para o Node: a senha sai antes, até o último `@`.
 	} catch { return url.replace(/\/\/.*@/, '//').replace(/[?#].*$/, '?…').slice(0, 200); }
 }
-
-function clip(text: string, max = 200): string { return text.length > max ? `${text.slice(0, max - 1)}…` : text; }
 
 /** Transporte e alvo de uma entrada, ou o motivo de ela não poder funcionar. */
 export function describeEntry(value: unknown): { transport: string; target: string; problem?: string } {
@@ -239,16 +233,6 @@ export async function loadMcp(loc: McpLocations): Promise<McpListing> {
 
 /** Mesma regra do `claude mcp add`: letras, números, hífens e sublinhados. */
 export const validServerName = (name: string): boolean => /^[A-Za-z0-9_-]{1,64}$/.test(name);
-
-function parseForEdit(text: string | undefined, label: string): Json {
-	if (text === undefined) { return {}; }
-	let value: unknown;
-	try { value = JSON.parse(text.replace(/^﻿/, '')); } catch { throw new Error(t('{0} não é um JSON válido. Corrija o arquivo antes.', label)); }
-	if (!isObject(value)) { throw new Error(t('{0} não contém um objeto JSON.', label)); }
-	return value;
-}
-
-const serialize = (value: Json) => `${JSON.stringify(value, null, 2)}\n`;
 
 /** Aprova (`enable`) ou recusa um servidor do `.mcp.json` no `settings.local.json`, tirando-o da outra lista. */
 export function planApproval(text: string | undefined, name: string, enable: boolean): string {

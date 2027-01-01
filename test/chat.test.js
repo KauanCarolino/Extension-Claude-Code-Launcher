@@ -3,6 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 const vm = require('node:vm');
@@ -93,6 +94,7 @@ test('Ollama lista modelos locais no loopback e exclui os modelos de nuvem', asy
     return { ok: true, json: async () => ({ models: [
       { name: 'qwen3:4b' }, { name: 'qwen3:4b' }, { name: 'qwen:cloud' },
       { name: 'alias', remote_host: 'https://ollama.com' }, { name: 'copied', remote_model: 'remote' },
+      { name: 'nomic-embed-text:latest', details: { family: 'nomic-bert' } }, { name: 'bge-m3:latest', details: { family: 'bert' } },
     ] }) };
   });
   assert.deepEqual(await ollamaModels(), ['qwen3:4b']);
@@ -101,28 +103,42 @@ test('Ollama lista modelos locais no loopback e exclui os modelos de nuvem', asy
 });
 
 test('Ollama baixa apenas o modelo solicitado e espera confirmação mesmo com linhas divididas', async (t) => {
-  const abort = new AbortController();
-  const fetch = t.mock.method(globalThis, 'fetch', async (url, options) => {
-    assert.equal(url, 'http://127.0.0.1:11434/api/pull');
-    assert.equal(options.method, 'POST');
-    assert.equal(options.signal, abort.signal);
-    assert.deepEqual(JSON.parse(options.body), { model: 'qwen2.5:1.5b', stream: true });
-    return new Response(new ReadableStream({ start(controller) {
-      const encoder = new TextEncoder();
-      controller.enqueue(encoder.encode('{"status":"pulling","total":10,"completed":5}\n{"status":'));
-      controller.enqueue(encoder.encode('"success"}\n'));
-      controller.close();
-    } }));
+  let answer, asked = 0;
+  const server = http.createServer((request, response) => {
+    let body = ''; request.on('data', (chunk) => { body += chunk; }).on('end', () => { asked += 1; assert.equal(request.method, 'POST'); answer(response, JSON.parse(body)); });
   });
-  const messages = [];
-  await pullOllamaModel('qwen2.5:1.5b', abort.signal, (message) => messages.push(message));
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const request = http.request;
+  t.mock.method(http, 'request', (url, ...rest) => {
+    assert.equal(url, 'http://127.0.0.1:11434/api/pull');
+    return request(`http://127.0.0.1:${server.address().port}/`, ...rest);
+  });
+  const abort = new AbortController(), messages = [];
+  const pull = (name = 'qwen2.5:1.5b', signal = abort.signal) => pullOllamaModel(name, signal, (message) => messages.push(message));
+  answer = (response, body) => {
+    assert.deepEqual(body, { model: 'qwen2.5:1.5b', stream: true });
+    response.write('{"status":"pulling","total":10,"completed":5}\n{"status":');
+    setTimeout(() => response.end('"success"}\n'), 20);
+  };
+  await pull();
   assert.match(messages[0], /50%/);
   assert.ok(validOllamaModel('hf.co/org/model:Q4_K_M'));
   assert.equal(validOllamaModel('example.com/org/model'), false);
-  await assert.rejects(pullOllamaModel('qwen:cloud', abort.signal, () => {}));
-  assert.equal(fetch.mock.callCount(), 1);
-  fetch.mock.mockImplementation(async () => new Response('{"error":"model not found"}\n'));
-  await assert.rejects(pullOllamaModel('qwen2.5:1.5b', abort.signal, () => {}), /model not found/);
+  await assert.rejects(pull('qwen:cloud'));
+  assert.equal(asked, 1);
+  answer = (response) => response.end('{"status":"success"}');
+  await pull();
+  answer = (response) => response.end('{"error":"model not found"}\n');
+  await assert.rejects(pull(), /model not found/);
+  answer = (response) => response.end('{"status":"pulling"}\n');
+  await assert.rejects(pull(), /sem confirmação/);
+  answer = (response) => response.writeHead(500).end('{"error":"disk full"}');
+  await assert.rejects(pull(), /disk full/);
+  answer = (response) => response.writeHead(302, { Location: 'https://example.com/' }).end();
+  await assert.rejects(pull(), /HTTP 302/);
+  answer = (response) => response.write('{"status":"pulling"}\n', () => abort.abort());
+  await assert.rejects(pull(), { name: 'AbortError' });
 });
 
 test('Local abre e retoma com Ollama e recusa um provedor divergente', { skip }, async (t) => {
@@ -130,25 +146,27 @@ test('Local abre e retoma com Ollama e recusa um provedor divergente', { skip },
 function receive(m) {
   if (m.method === 'model/list') throw new Error('catalog should come from Ollama');
   if (!m.id) return;
-  const result = ['thread/start', 'thread/resume'].includes(m.method)
-    ? { thread: { id: 'T', modelProvider: m.params.modelProvider }, model: 'test:4b' }
+  // Como o Codex: sem provedor no pedido, a conversa retomada volta com o provedor e o modelo dela.
+  const result = m.method === 'thread/start' ? { thread: { id: 'T', modelProvider: m.params.modelProvider }, model: m.params.model }
+    : m.method === 'thread/resume' ? { thread: { id: 'T', modelProvider: 'ollama' }, model: m.params.modelProvider ? 'gpt' : 'used:4b' }
     : {};
   out({ id: m.id, result });
 }`;
   for (const resume of [undefined, 'T']) {
-    const f = fake(t, source, agents.CodexAgent, { resume, ollamaModels: ['test:4b'] });
+    const f = fake(t, source, agents.CodexAgent, { resume, ollamaModels: ['test:4b', 'used:4b'] });
     const opened = await f.agent.start();
     const request = f.sent().find(line => line.method === (resume ? 'thread/resume' : 'thread/start'));
-    assert.equal(request.params.modelProvider, 'ollama');
+    assert.equal(request.params.modelProvider, resume ? undefined : 'ollama');
     assert.equal(request.params.threadId, resume);
-    assert.deepEqual(opened.models.map(model => [model.id, model.auto]), [['test:4b', false]]);
+    assert.equal(opened.choice.model, resume ? 'used:4b' : 'test:4b');
+    assert.deepEqual(opened.models.map(model => [model.id, model.auto]), [['test:4b', false], ['used:4b', false]]);
     await assert.rejects(f.agent.send({ text: 'test', files: [] }, { model: 'external', mode: 'manual' }));
     assert.equal(f.sent().some(line => line.method === 'turn/start'), false);
   }
-  const mismatch = fake(t, source.replace('modelProvider: m.params.modelProvider', 'modelProvider: "openai"'), agents.CodexAgent, { ollamaModels: ['test:4b'] });
+  const mismatch = fake(t, source.replace('modelProvider: m.params.modelProvider }', 'modelProvider: "openai" }'), agents.CodexAgent, { ollamaModels: ['test:4b'] });
   await assert.rejects(mismatch.agent.start(), /provedor diferente|provider other/);
   // Codex com Ollama escolhido no config.toml continua retomando a própria conversa.
-  const configured = fake(t, source.replace('modelProvider: m.params.modelProvider', 'modelProvider: "ollama"').replace("if (m.method === 'model/list') throw", "if (m.method === 'never') throw"), agents.CodexAgent, { resume: 'T' });
+  const configured = fake(t, source.replace("if (m.method === 'model/list') throw", "if (m.method === 'never') throw"), agents.CodexAgent, { resume: 'T' });
   await configured.agent.start();
 });
 
@@ -379,6 +397,31 @@ test('Local mantém sessão própria e passa o trabalho ao Codex só após a tro
   assert.equal(codex.options.ollamaModels, undefined);
   assert.equal(codex.options.resume, undefined);
   assert.match(codex.message.context, /Editei o primeiro arquivo/);
+});
+
+test('Local mantém o modelo escolhido quando o Ollama cai e volta, e não repete o erro de partida', async (t) => {
+  const f = controller({ saved: { provider: 'local' } });
+  t.after(() => f.chat.dispose());
+  const refresh = async (models) => { f.state.ollama = models; await f.receive({ command: 'localModels' }); await new Promise(setImmediate); };
+  f.state.ollama = ['big', 'small'];
+  await f.receive({ command: 'ready' });
+  // A troca de agente guarda `big` na aba; a escolha de depois é que vale.
+  await f.receive({ command: 'provider', key: 'codex' });
+  await f.receive({ command: 'provider', key: 'local' });
+  await refresh(['big', 'small']);
+  await f.receive({ command: 'model', key: 'small' });
+  await refresh(undefined);
+  assert.deepEqual(f.last().models, []);
+  await refresh(['big', 'small']);
+  assert.equal(f.last().choice.model, 'small');
+  await refresh(['big']);
+  assert.equal(f.last().choice.model, 'big');
+
+  f.state.failStart = true;
+  await f.receive({ command: 'provider', key: 'codex' });
+  await f.receive({ command: 'provider', key: 'local' });
+  for (let i = 0; i < 3; i++) { await refresh(['big']); }
+  assert.deepEqual(f.items().map((item) => [item.by, item.text]), [['codex', 'sem login'], ['local', 'sem login']]);
 });
 
 test('o botão dos limites foca o chat e abre o popup quando a página fica pronta', async () => {

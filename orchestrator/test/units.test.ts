@@ -1,15 +1,21 @@
 import assert from 'node:assert/strict';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import { test } from 'node:test';
 import { buildPacket, CAPS, estimateTokens, tailLines } from '../src/budget';
 import { bandIsDemoted, bandKey, isConfident, learnedTurns, recordOutcome, recordTurns, TURN_SAMPLES, type Calibration } from '../src/calibrate';
 import { newJob, slugify, transition, wallMs } from '../src/job';
 import { commitMessage, SUBJECT_MAX } from '../src/git';
+import type { Context } from '../src/phases/context';
+import { backupFiles } from '../src/phases/tree';
 import { parsePlan, parseReviewReply } from '../src/plan';
 import { DEFAULT_DENY, isAllowed, isDenied, parseProject } from '../src/project';
 import { FakeProvider } from '../src/providers/fake';
 import { isQuotaResult, loadQuotaFixtures, matchesQuotaFixtures, quotaFixture } from '../src/providers/quota';
 import { baseTurns, choosePath, MAX_TURNS, pickProvider, stepTurns } from '../src/router';
 import { formatStatus } from '../src/status';
+import type { Job } from '../src/types';
 import { step } from './helpers';
 
 const empty = (): Calibration => ({ version: 1, bands: {} });
@@ -282,4 +288,25 @@ test('commit message: a long title is cut at a whole word and kept whole in the 
 	const word = 'x'.repeat(100);
 	assert.equal(commitMessage(word, 'j1', '3').split('\n')[0], `${'x'.repeat(SUBJECT_MAX - 1)}…`);
 	assert.equal(commitMessage('  \n ', 'j1', '4').split('\n')[0], 'Step 4');
+});
+
+test('backup: folders stay in the tree unless asked; a nested repository outside the step moves whole, a submodule does not', () => {
+	const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'orquestra-backup-'));
+	try {
+		for (const file of ['nested/mine.txt', 'submodule/theirs.txt', 'a.txt']) {
+			fs.mkdirSync(path.dirname(path.join(cwd, file)), { recursive: true });
+			fs.writeFileSync(path.join(cwd, file), file);
+		}
+		const ctx = { cwd, project: { deny: [] } } as unknown as Context;
+		const job = { id: 'j', budget: { calls: 1 } } as Job;
+		const files = ['nested/', 'submodule', 'a.txt'];
+		assert.deepEqual(backupFiles(ctx, job, 'discard', files).moved, []);
+		const saved = backupFiles(ctx, job, 'outside-1', files, (rel) => rel.endsWith('/'));
+		assert.deepEqual(saved.moved, ['nested/']);
+		assert.equal(fs.readFileSync(path.join(cwd, saved.dir!, 'nested', 'mine.txt'), 'utf8'), 'nested/mine.txt');
+		assert.equal(fs.existsSync(path.join(cwd, 'nested')), false);
+		assert.ok(fs.existsSync(path.join(cwd, 'submodule', 'theirs.txt')) && fs.existsSync(path.join(cwd, 'a.txt')));
+	} finally {
+		fs.rmSync(cwd, { recursive: true, force: true });
+	}
 });

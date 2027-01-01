@@ -68,3 +68,13 @@ test('splitText e joinText preservam a quebra de linha final', () => {
 	assert.equal(joinText(splitText('a\nb')), 'a\nb');
 	assert.deepEqual(splitText('').lines, []);
 });
+
+test('linhas muito longas continuam comparadas linha a linha, sem travar', () => {
+	const row = (line, value) => Array.from({ length: 950 }, (_, i) => `${line}x${i === 400 ? value : i}`).join(',');
+	const text = (value) => Array.from({ length: 50 }, (_, line) => row(line, value)).join('\n') + '\n';
+	const started = Date.now();
+	const diff = computeDiff(text('antes'), text('depois'));
+	// Sem o teto por par de linhas, isto levava dezenas de segundos.
+	assert.ok(Date.now() - started < 5000, `${Date.now() - started} ms`);
+	assert.equal(diff.modified, 50);
+});

@@ -17,3 +17,8 @@ export function firstTextLine(text: string, max: number): string {
 	const line = text.split(/\r?\n/).find((l) => l.trim()) ?? '';
 	return clipAtWord(line.replace(/^\s*(?:[-*•]|\d+[.)])\s+/, ''), max);
 }
+
+/** Primeira linha com texto da saída de um comando, para caber numa mensagem de erro. */
+export function firstLine(text: string): string {
+	return (text.split(/\r?\n/).find((l) => l.trim()) ?? '').trim().slice(0, 200);
+}

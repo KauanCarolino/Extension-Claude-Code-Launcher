@@ -18,7 +18,7 @@ const BACKUP_MAX_BYTES = 50 * 1024 * 1024;
  * list (para nenhum segredo ganhar uma cópia), grandes ou além do limite são movidos para lá em vez de copiados.
  * Uma falha para o comando: nada é descartado.
  */
-export function backupFiles(ctx: Context, job: Job, label: string, files: string[], moveDirs = false): { dir?: string; moved: string[] } {
+export function backupFiles(ctx: Context, job: Job, label: string, files: string[], moveDir: (rel: string) => boolean = () => false): { dir?: string; moved: string[] } {
 	try {
 		const runs = path.join(jobsDir(storeOf(ctx)), `${job.id}.runs`);
 		const base = `discarded-${String(job.budget.calls).padStart(3, '0')}-${label}`;
@@ -51,7 +51,7 @@ export function backupFiles(ctx: Context, job: Job, label: string, files: string
 			copied++;
 		}
 		// Só depois das cópias: uma cópia que falha deixa a árvore como estava.
-		const moved = aside.filter((rel) => moveAside(path.join(ctx.cwd, rel), path.join(dir, rel), moveDirs));
+		const moved = aside.filter((rel) => moveAside(path.join(ctx.cwd, rel), path.join(dir, rel), moveDir(rel)));
 		return { dir: copied || moved.length ? path.relative(storeOf(ctx), dir).replace(/\\/g, '/') : undefined, moved };
 	} catch (err) {
 		throw new Error(`could not copy the files about to be discarded, so nothing was discarded (${(err as Error).message}); solve it and run the command again`);
@@ -60,12 +60,12 @@ export function backupFiles(ctx: Context, job: Job, label: string, files: string
 
 /**
  * Move um arquivo ou link. Pastas (submódulo, repositório aninhado) ficam, porque o `reset` e o `clean` não as
- * apagam; com `moveDirs`, para quando a worktree inteira vai sair, vão junto.
+ * apagam; com `moveDir`, para quando a worktree inteira vai sair ou a pasta está fora do passo, vão junto.
  * Devolve `false` quando não havia o que mover.
  */
-function moveAside(source: string, target: string, moveDirs: boolean): boolean {
+function moveAside(source: string, target: string, moveDir: boolean): boolean {
 	const stat = fs.lstatSync(source, { throwIfNoEntry: false });
-	if (!stat || (stat.isDirectory() && !moveDirs)) return false;
+	if (!stat || (stat.isDirectory() && !moveDir)) return false;
 	fs.mkdirSync(path.dirname(target), { recursive: true });
 	try {
 		fs.renameSync(source, target);

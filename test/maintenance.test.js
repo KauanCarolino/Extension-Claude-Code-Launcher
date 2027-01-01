@@ -88,6 +88,17 @@ test('recovery never removes a guard owned by a live process', async t => {
   assert.equal(fs.readFileSync(f.guard, 'utf8'), original);
 });
 
+test('an empty guard left by a crash is recovered on request; an unreadable one is refused and kept', async t => {
+  const f = await fixture(t);
+  fs.writeFileSync(f.guard, '{"pid":');
+  await assert.rejects(maintenance.recoverCaptureMaintenance(f.store), { code: 'ambiguousCaptureMaintenance' });
+  assert.equal(fs.readFileSync(f.guard, 'utf8'), '{"pid":');
+  fs.writeFileSync(f.guard, '');
+  await assert.rejects(maintenance.withCaptureMaintenance(f.store, async () => undefined), { code: 'captureMaintenanceLocked' });
+  await maintenance.recoverCaptureMaintenance(f.store);
+  assert.equal(await maintenance.withCaptureMaintenance(f.store, async () => 'ran'), 'ran');
+});
+
 test('two recovery requests serialize and preserve a backup of a proven exited producer', async t => {
   const f = await fixture(t);
   const child = spawnSync(process.execPath, ['-e', ''], { encoding: 'utf8' });

@@ -246,9 +246,10 @@ test('Local aparece com o Ollama parado e permite adicionar modelos quando ele r
 	ui.find('.popup').querySelector('[data-key="provider:local"]').dispatch('click');
 	assert.equal(ui.messages.at(-1).key, 'local');
 	ui.state({ provider: 'local', localAvailable: false });
-	assert.match(ui.find('.popup').textContent, /Instale e inicie o Ollama/);
+	assert.match(ui.find('.popup').textContent, /Instale e inicie o Ollama.*OLLAMA_CONTEXT_LENGTH=64000/);
 	assert.equal(ui.find('.popup').querySelector('[data-key="local:add"]'), null);
 	ui.state({ provider: 'local', localAvailable: true });
+	assert.match(ui.find('.popup').textContent, /OLLAMA_CONTEXT_LENGTH=64000/);
 	ui.find('.popup').querySelector('[data-key="local:add"]').dispatch('click');
 	assert.equal(ui.messages.at(-1).command, 'pullLocalModel');
 	const model = { id: 'qwen3:4b', name: 'qwen3:4b', efforts: [], auto: false };

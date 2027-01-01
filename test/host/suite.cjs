@@ -151,6 +151,8 @@ exports.run = async () => {
     if (report.artifactSha256) {
       await require('./unsupported-resources.cjs').verifyUnsupportedResources(workspace, checks);
       await require('./encoding.cjs').verifyEncoding(workspace, checks);
+      // macOS has no equivalent to a file held by another program: an open file still goes to the trash.
+      if (process.platform !== 'darwin') await require('./locked-file.cjs').verifyLockedFile(workspace, checks);
       await require('./orchestrator.cjs').verifyOrchestrator(extension, checks);
       const hookPath = path.join(extension.extensionPath, 'hooks/record-change.js');
       const installedHookSha256 = sha256(await fs.readFile(hookPath));

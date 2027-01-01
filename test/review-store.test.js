@@ -257,6 +257,15 @@ test('owned writes: swap atomically, refuse concurrent or doubtful content, and 
 	// Cancelado antes do efeito: nada é gravado.
 	await assert.rejects(writeOwnedFile(store, file, 'five', 'concurrent', { cancelled: () => true }), /cancelledBeforeEffect|unsafeOrReadOnlyStorage/);
 	assert.equal(fs.readFileSync(file, 'utf8'), 'concurrent');
+	// Cancelado ou sem a posse entre a cópia e a troca: o arquivo fica como estava, sem temporário.
+	let stop = false, turns = 0;
+	await assert.rejects(writeOwnedFile(store, file, 'six', 'concurrent', { cancelled: () => stop, assertPermits: async () => { stop = ++turns === 2; } }), /cancelledBeforeEffect/);
+	turns = 0;
+	await assert.rejects(writeOwnedFile(store, file, 'seven', 'concurrent', { cancelled: none, assertPermits: async () => { if (++turns === 2) { await store.close(); } } }), /cancelledBeforeEffect/);
+	assert.equal(fs.readFileSync(file, 'utf8'), 'concurrent'); assert.deepEqual(temps(), []);
+	turns = 0;
+	await assert.rejects(writeOwnedFile(store, file, 'eight', 'concurrent', { cancelled: none, assertPermits: async () => { turns += 1; } }), /unsafeOrReadOnlyStorage/);
+	assert.equal(turns, 0, 'sem a posse, nem começa');
 });
 
 test('owned writes keep the permissions of the replaced file; a new file is private', { skip: process.platform === 'win32' }, async t => {
@@ -303,4 +312,67 @@ test('a snapshot copy whose name matches but whose bytes differ is refused on wr
 	fs.writeFileSync(blob, 'tampered');
 	await assert.rejects(store.update(s => { s.statuses.x = 'accepted'; }), /invalidSnapshot/);
 	assert.equal(fs.readFileSync(blob, 'utf8'), 'tampered'); assert.equal(store.get().statuses.x, undefined);
+});
+
+test('a crash while creating a lock or a copy leaves only a temporary, and the next session goes on', async t => {
+	const root = await fixture(t), script = path.join(root, 'crash.cjs'), e = entry(root, 'a', 'before', 'after');
+	const directory = path.join(root, '.claude', 'launcher-changes'), blobs = path.join(directory, 'review-blobs/v1');
+	// The process dies before the content of the first file matching the name is written.
+	fs.writeFileSync(script, `const fs=require('node:fs');const {ReviewStore}=require(${JSON.stringify(require.resolve('../out/review-store.js'))});
+const {ingestEntries}=require(${JSON.stringify(require.resolve('../out/review.js'))});const [,,root,mark,entry]=process.argv;
+const open=fs.openSync,write=fs.writeFileSync;let armed;
+fs.openSync=(file,...rest)=>{const fd=open(file,...rest);if(String(file).includes(mark)&&rest[0]==='wx'){armed=fd;}return fd;};
+fs.writeFileSync=(target,...rest)=>{if(armed!==undefined&&target===armed){process.exit(7);}return write(target,...rest);};
+(async()=>{const s=await ReviewStore.open(root);await s.update(d=>ingestEntries(d,[JSON.parse(entry)]));})();`);
+	const crash = mark => assert.equal(spawnSync(process.execPath, [script, root, mark, JSON.stringify(e)], { stdio: 'ignore' }).status, 7, mark);
+	crash('review-writer.lock');
+	assert.equal(fs.existsSync(path.join(directory, 'review-writer.lock')), false);
+	crash('review-blobs');
+	assert.deepEqual(fs.readdirSync(blobs).filter(name => name.endsWith('.txt')), []);
+	const store = await ReviewStore.open(root); t.after(() => store.close());
+	assert.equal(store.writerExited(), true); assert.equal(await store.recoverWriter(), true);
+	await store.update(s => ingestEntries(s, [e]));
+	assert.equal(activeReview(store.get(), e.file).base.text, 'before');
+	const leftover = fs.readdirSync(blobs).filter(name => name.endsWith('.tmp')); assert.equal(leftover.length, 1);
+	assert.equal(await store.collectUnreferencedBlobs(), 0);
+	const old = new Date(Date.now() - 3600000); fs.utimesSync(path.join(blobs, leftover[0]), old, old);
+	assert.equal(await store.collectUnreferencedBlobs(), 1); assert.deepEqual(fs.readdirSync(blobs).filter(name => name.endsWith('.tmp')), []);
+});
+
+test('an empty writer lock left by an older version is recoverable by an explicit request; other contents are not', async t => {
+	const root = await fixture(t), directory = path.join(root, '.claude', 'launcher-changes'), lock = path.join(directory, 'review-writer.lock');
+	fs.mkdirSync(directory, { recursive: true }); fs.writeFileSync(lock, '');
+	const store = await ReviewStore.open(root); t.after(() => store.close());
+	assert.equal(store.writable, false);
+	fs.writeFileSync(lock, '{"pid":'); assert.equal(store.writerExited(), false);
+	await assert.rejects(store.recoverWriter(), error => error.code === 'ambiguousOwner'); assert.equal(fs.readFileSync(lock, 'utf8'), '{"pid":');
+	fs.writeFileSync(lock, ''); assert.equal(store.writerExited(), true);
+	assert.equal(await store.recoverWriter(), true); assert.equal(store.writable, true);
+	assert.equal(fs.existsSync(path.join(directory, 'review-recovery.lock')), false);
+});
+
+test('without hard links a lock and a copy are still created exclusively', async t => {
+	const root = await fixture(t), link = fs.linkSync; t.after(() => { fs.linkSync = link; });
+	fs.linkSync = () => { throw Object.assign(new Error('unsupported'), { code: 'EPERM' }); };
+	const store = await ReviewStore.open(root), reader = await ReviewStore.open(root); t.after(() => store.close()); t.after(() => reader.close());
+	assert.equal(store.writable, true); assert.equal(reader.blockReason, 'anotherWriter');
+	const e = entry(root, 'a', 'before', 'after'); await store.update(s => ingestEntries(s, [e]));
+	await reader.reload(); assert.equal(activeReview(reader.get(), e.file).expected.text, 'after');
+});
+
+test('a recovery keeps the three newest backups and everything it did not write', async t => {
+	const root = await fixture(t), store = await ReviewStore.open(root), parent = path.join(store.directory, 'review-migration-backups');
+	await store.close(); fs.rmSync(parent, { recursive: true });
+	const id = n => `00000000-0000-4000-8000-00000000000${n}`, place = (name, file, hours) => {
+		const dir = path.join(parent, name), time = new Date(Date.now() - hours * 3600000);
+		fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(path.join(dir, file), '{}'); fs.utimesSync(dir, time, time);
+	};
+	for (let n = 1; n <= 5; n += 1) { place(id(n), 'manifest.json', n); }
+	place(id(6), 'my-notes.txt', 9); place('manual-backup', 'review-state.v1.json', 9);
+	const maintenance = `capture-maintenance-${id(7)}.json`; fs.writeFileSync(path.join(parent, maintenance), '{}');
+	const gone = spawnSync(process.execPath, ['-e', ''], { stdio: 'ignore' });
+	fs.writeFileSync(path.join(store.directory, 'review-writer.lock'), JSON.stringify({ schemaVersion: 1, token: 'gone', pid: gone.pid }));
+	const next = await ReviewStore.open(root); t.after(() => next.close()); assert.equal(await next.recoverWriter(), true);
+	const names = fs.readdirSync(parent), fresh = names.filter(name => !/^0{8}-|^manual|^capture/.test(name));
+	assert.equal(fresh.length, 1); assert.deepEqual(names.filter(name => name !== fresh[0]).sort(), [id(1), id(2), id(6), 'manual-backup', maintenance].sort());
 });

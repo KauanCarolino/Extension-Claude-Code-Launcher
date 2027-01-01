@@ -8,6 +8,19 @@ The project follows [Semantic Versioning](https://semver.org/) from 1.0.0 on. [V
 
 - **Local models in Agent Lobby Chat.** Choose Local in the model picker to download or select an Ollama model. Keep it in its own session and switch manually to Codex or Claude Code to continue in the same tab. Hugging Face models (`hf.co/...`) can be downloaded too.
 
+### Fixed
+
+- **Command changes between edits.** When a command changed a file and Claude edited it later in the same reply, the command's change was lost from the review. Now both show up, in order.
+- **Orchestrator: jobs that come with the repository.** A job committed in a cloned repository is no longer resumed, not even by itself when the quota resets.
+- **Orchestrator: a repository created outside the step.** When the model creates a git repository outside the step's files, the folder goes to the job's copy instead of crashing the run.
+- **Orchestrator on Windows.** Text with `%NAME%` passed to a `.cmd` command arrives as written, instead of turning into the variable's value.
+- **Files with very long lines.** Comparing minified files no longer freezes the editor.
+- **Review after a crash.** A crash in the middle of a write no longer leaves the review blocked or the capture paused, and an empty ownership record can be recovered. Each recovery keeps only the three newest backups.
+- **Delete All Local Review Data.** The temporary files a crash leaves behind are deleted too.
+- **Search with accents.** A new state in the middle of an accent no longer replaces the panel's text box.
+- **Terminal command notice.** `env` with a program and `sort -uo` now count as commands that may change files.
+- **Folders without a trash.** When the system cannot move a file to the trash, the notice now says so, names the other possible cause (another program using the file) and what to do. Nothing is deleted permanently.
+
 ## 1.9.1 — 2026-12-30
 
 ### Fixed

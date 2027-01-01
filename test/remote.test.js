@@ -36,9 +36,13 @@ test('revelar usa o gerenciador local, o Explorer na janela remota, ou copia o c
 
 test('sem lixeira, a exclusão não acontece e a mensagem explica; erro de permissão continua sendo outra coisa', async () => {
 	const { api } = remoteModule('dev-container');
-	await assert.rejects(api.deleteToTrash({ fsPath: '/projeto/a' }), /lixeira não está disponível/);
+	await assert.rejects(api.deleteToTrash({ fsPath: '/projeto/a' }), /mover para a lixeira: ela não está disponível.*outro programa.*Nada foi apagado/);
 	assert.equal(api.isTrashUnavailable(Object.assign(new Error('trash failed: unsupported'), { code: 'EACCES' })), false);
 	assert.equal(api.isTrashUnavailable(new Error('ordinary failure')), false);
+	// Erro real do VS Code 1.151 em /tmp no Linux; num editor traduzido só o código é igual.
+	assert.equal(api.isTrashUnavailable(Object.assign(new Error("Failed to move 'a.txt' to the trash (Failed to move item to trash)"), { code: 'Unknown' })), true);
+	assert.equal(api.isTrashUnavailable(Object.assign(new Error("Falha ao mover 'a.txt' para a lixeira"), { code: 'Unknown' })), true);
+	assert.equal(api.isTrashUnavailable(Object.assign(new Error('sem permissão'), { code: 'NoPermissions' })), false);
 });
 
 test('recusar a criação de um arquivo sem lixeira fica bloqueado com o motivo, sem apagar em definitivo', async (t) => {

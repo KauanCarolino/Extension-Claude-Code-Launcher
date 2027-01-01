@@ -5,7 +5,7 @@ import * as g from './git';
 import { resolveOnPath, runFile } from './proc';
 import { concernText } from './repair-check';
 import { formatDuration } from './status';
-import { clipAtWord } from './text';
+import { clipAtWord, firstLine } from './text';
 import type { Job } from './types';
 
 export interface Publisher {
@@ -83,10 +83,6 @@ export function parsePrUrl(stdout: string): string | undefined {
 		.map((l) => l.trim())
 		.reverse()
 		.find((l) => /^https?:\/\/\S+$/.test(l));
-}
-
-function firstLine(text: string): string {
-	return (text.split(/\r?\n/).find((l) => l.trim()) ?? '').trim().slice(0, 200);
 }
 
 export class GhPublisher implements Publisher {

@@ -1,6 +1,7 @@
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { validKebabName } from './catalog';
 import { parseFrontmatter, yamlQuoted } from './frontmatter';
 import { t } from './i18n';
 
@@ -83,10 +84,8 @@ export async function setSkillEnabled(skill: SkillInfo, enabled: boolean): Promi
 	await fs.rename(from, to);
 }
 
-export const validSkillName = (name: string): boolean => /^[a-z0-9]+(-[a-z0-9]+)*$/.test(name) && name.length <= 64;
-
 export async function createSkill(root: string, name: string, description: string): Promise<string> {
-	if (!validSkillName(name)) { throw new Error(t('Use letras minúsculas, números e hífens (ex.: minha-skill).')); }
+	if (!validKebabName(name)) { throw new Error(t('Use letras minúsculas, números e hífens (ex.: minha-skill).')); }
 	const dir = path.join(root, name);
 	await fs.mkdir(root, { recursive: true });
 	await fs.mkdir(dir); // falha se já existir: nunca sobrescreve

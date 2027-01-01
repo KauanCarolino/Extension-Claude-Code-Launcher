@@ -77,8 +77,7 @@ async function performMaintenance<T>(store: ReviewStore, work: () => Promise<T>,
 	const guard = path.join(store.directory, CAPTURE_MAINTENANCE_FILE);
 	if (!(await assessStoragePath(guard, store.root)).allowed) { throw new ReviewError('unsafeStorageType'); }
 	const token = crypto.randomUUID();
-	try { await fs.promises.writeFile(guard, JSON.stringify({ schemaVersion: 1, token, pid: runtime.pid }), { flag: 'wx', mode: 0o600 }); }
-	catch (error) { if ((error as { code?: string }).code === 'EEXIST') { throw new ReviewError('captureMaintenanceLocked'); } throw error; }
+	if (!store.createExclusive(guard, JSON.stringify({ schemaVersion: 1, token, pid: runtime.pid }))) { throw new ReviewError('captureMaintenanceLocked'); }
 	try {
 		await reapStaleProducers(store);
 		const deadline = Date.now() + timeoutMs; let quiet = false;
@@ -101,10 +100,13 @@ async function recoverGuard(store: ReviewStore): Promise<void> {
 	const guard = path.join(store.directory, CAPTURE_MAINTENANCE_FILE);
 	if (!(await assessStoragePath(guard, store.root)).allowed) { throw new ReviewError('unsafeStorageType'); }
 	let original: string; try { original = await fs.promises.readFile(guard, 'utf8'); } catch (error) { if ((error as { code?: string }).code === 'ENOENT') { return; } throw error; }
-	const record = JSON.parse(original);
-	if (!Number.isSafeInteger(record.pid) || record.pid <= 0 || typeof record.token !== 'string') { throw new ReviewError('ambiguousCaptureMaintenance'); }
-	try { runtime.kill(record.pid, 0); throw new ReviewError('captureMaintenanceStillAlive'); }
-	catch (error) { if ((error as { code?: string }).code !== 'ESRCH') { throw error; } }
+	// Empty: an older version crashed while creating it, and it names no one. This runs only on an explicit recovery.
+	if (original !== '') {
+		let record; try { record = JSON.parse(original); } catch { throw new ReviewError('ambiguousCaptureMaintenance'); }
+		if (!Number.isSafeInteger(record?.pid) || record.pid <= 0 || typeof record.token !== 'string') { throw new ReviewError('ambiguousCaptureMaintenance'); }
+		try { runtime.kill(record.pid, 0); throw new ReviewError('captureMaintenanceStillAlive'); }
+		catch (error) { if ((error as { code?: string }).code !== 'ESRCH') { throw error; } }
+	}
 	const backup = path.join(store.directory, 'review-migration-backups'); if (!(await assessStoragePath(backup, store.root)).allowed) { throw new ReviewError('unsafeStorageType'); }
 	await fs.promises.mkdir(backup, { recursive: true, mode: 0o700 });
 	await fs.promises.writeFile(path.join(backup, 'capture-maintenance-' + crypto.randomUUID() + '.json'), original, { flag: 'wx', mode: 0o600 });

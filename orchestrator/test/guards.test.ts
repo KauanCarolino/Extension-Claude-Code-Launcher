@@ -839,3 +839,33 @@ test('a secret renamed to an allowed name in the branch still keeps the PR from 
 	const files = await filesChangedSince(cwd, base, 'job');
 	assert.ok(files.includes('.env') && files.includes('config.txt'), files.join(', '));
 });
+
+test('a job that came committed with the repository never runs: resume refuses it until the person untracks it', async () => {
+	const cwd = makeRepo();
+	const claude = new FakeProvider({ id: 'claude', script: (p) => (p.kind === 'plan' ? { output: planJson([step('1', ['a.txt'])]) } : { files: { 'a.txt': 'A' } }) });
+	const ctx = context(cwd, [claude], project(['a.txt=A']), { confirmPlan: async () => false });
+	const planned = await runJob(ctx, await createJob(ctx, 'x'));
+	const file = `.orquestra/jobs/${planned.id}.json`;
+	const calls = claude.calls.length;
+	const yes = { ...ctx, confirmPlan: async () => true };
+	git(cwd, 'add', '-f', file);
+	await assert.rejects(resumeJob(yes, planned.id), /is committed in this repository/);
+	assert.equal(claude.calls.length, calls, 'no model was called');
+	git(cwd, 'rm', '--cached', '--quiet', file);
+	const job = await resumeJob(yes, planned.id);
+	assert.equal(job.state, 'passed', job.reason);
+});
+
+test('a repository the worker creates outside the step is moved to the copy, and the step still commits its file', async () => {
+	const cwd = makeRepo();
+	const claude = new FakeProvider({ id: 'claude', script: (p) => {
+		if (p.kind === 'plan') return { output: planJson([step('1', ['a.txt'])]) };
+		git(p.cwd, 'init', '--quiet', 'nested');
+		return { files: { 'a.txt': 'A', 'nested/mine.txt': 'nested work' } };
+	} });
+	const ctx = context(cwd, [claude], project(['a.txt=A']));
+	const job = await runJob(ctx, await createJob(ctx, 'x'));
+	assert.equal(job.state, 'passed', job.reason);
+	assert.equal(fs.existsSync(path.join(cwd, 'nested')), false);
+	assert.equal(read(cwd, `.orquestra/jobs/${job.id}.runs/discarded-002-outside-1/nested/mine.txt`), 'nested work');
+});

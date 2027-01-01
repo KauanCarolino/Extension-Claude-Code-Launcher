@@ -39,6 +39,16 @@ test('purge inventory plans only known data, preserves controls and unknowns, an
 	for (const marker of [f.root, 'ordinary private fixture', 'user-note', 'unmanaged-private-name', uuid, sha1, sha256]) assert.equal(JSON.stringify(report).includes(marker), false);
 });
 
+test('the temporaries a crash leaves behind are purged with their data; lookalikes stay', async t => {
+	const f = await fixture(t), sha256 = 'b'.repeat(64), uuid = '12345678-1234-1234-1234-123456789abc';
+	const leftovers = ['log.jsonl', 'meta.json', 'review-state.v1.json', 'review-state.v1.json.prev', 'status.json', 'review-writer.lock', 'purge-state.v1.json', `review-blobs/v1/${sha256}.txt`].map(name => `${name}.${uuid}.tmp`);
+	const unknown = [`notes.txt.${uuid}.tmp`, 'log.jsonl.tmp', `log.jsonl.${uuid}.tmp.${uuid}.tmp`, `review-blobs/v1/note.txt.${uuid}.tmp`];
+	for (const relative of [...leftovers, ...unknown]) { await f.put(relative); }
+	const before = await f.scan(), planned = plan(before, { owned: true, quiescent: true });
+	assert.deepEqual(planned.items.filter(item => item.kind === 'file').map(item => item.relativePath).sort(), [...leftovers].sort());
+	assert.equal(before.unknown.length, unknown.length);
+});
+
 test('partial purge reports removed and retained categories with redacted reasons and explicit memory state', async t => {
 	const f = await fixture(t); await f.put('log.jsonl'); await f.put('meta.json');
 	const before = await f.scan({ memory: { undoCount: 2, cacheCount: 3, complete: true } });

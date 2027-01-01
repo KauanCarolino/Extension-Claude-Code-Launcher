@@ -15,12 +15,12 @@ const toolUse = (name, command, id = 'toolu_' + Math.random().toString(16).slice
 test('leitura conhecida não conta como possível escrita; redirecionamento, encadeamento e programas desconhecidos contam', () => {
 	for (const command of ['ls -la', 'git status --short', 'git diff HEAD -- src', 'cat a.txt | grep -E "x|y" | wc -l', 'cd src && rg foo',
 		'rg x 2>&1 >/dev/null; pwd', 'sed -n 1,20p file', 'find . -name "*.ts"', 'echo "a > b"', 'FOO=1 head -n 3 x', 'Get-ChildItem | Select-Object Name',
-		'git log --oneline 2>&1 | head']) {
+		'git log --oneline 2>&1 | head', 'sort -u --key=2 a.txt', 'printenv HOME']) {
 		assert.equal(shell.mayWriteFiles(command), false, command);
 	}
 	for (const command of ['npm install', 'echo x > out.txt', 'cat a >> b', 'sed -i s/a/b/ f', 'git checkout -- .', 'ls && rm -rf build',
 		'find . -name "*.tmp" -delete', 'python3 script.py', 'echo $(touch x)', 'grep x f | tee copy', 'sort -o f f', 'git -C other status',
-		'ls &> listing.txt']) {
+		'ls &> listing.txt', 'env rm a.txt', 'env FOO=1 node gen.js', 'sort -uo a a']) {
 		assert.equal(shell.mayWriteFiles(command), true, command);
 	}
 	assert.equal(shell.writingProgram('ls && /usr/bin/npm.exe run build'), 'npm');

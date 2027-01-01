@@ -180,6 +180,7 @@ test('proc: cmd.exe quoting and PATH lookup', () => {
 	assert.equal(quoteForCmd('plain-arg'), 'plain-arg');
 	assert.equal(quoteForCmd('a b'), '"a b"');
 	assert.equal(quoteForCmd('say "hi"'), '"say ""hi"""');
+	assert.equal(quoteForCmd('a %PATH%'), '"a %%cd:~,%PATH%%cd:~,%"', 'no variable is left for cmd.exe to expand');
 	for (const special of ['a&b', 'a|b', 'a<b', 'a>b', 'a^b', '50%', 'x=1', 'a,b', 'a;b', 'a!b', '(x)']) {
 		assert.ok(quoteForCmd(special).startsWith('"'), special);
 	}

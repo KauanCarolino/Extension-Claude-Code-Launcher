@@ -289,3 +289,22 @@ test('accepting the whole file discards an interrupted operation that can no lon
 	assert.deepEqual(f.disk.get(file), text('before;')); assert.equal(f.store.get().statuses.a, 'accepted');
 	assert.deepEqual(Object.values(f.store.get().operations).map(op => op.stage), ['complete']);
 });
+
+test('discarding the interrupted operation of one file keeps the one of another file', async t => {
+	const f = await fixture(t), file = await f.add('a', 'before', 'after'), other = await f.add('b', 'before', 'after', 'other.txt'); const realWrite = f.adapter.write;
+	f.adapter.write = async (...args) => { await realWrite(...args); f.buffer.set(args[0], text('before;')); f.disk.set(args[0], text('before;')); };
+	for (const each of [file, other]) { await assert.rejects(executeDecision(f.store, each, { action: 'reject' }, f.adapter), /verificationFailed/); }
+	const pending = () => Object.values(f.store.get().operations).filter(op => op.stage !== 'complete').map(op => op.file);
+	assert.deepEqual(pending().sort(), [file, other].sort());
+	await executeDecision(f.store, file, { action: 'accept' }, f.adapter);
+	assert.deepEqual(pending(), [other]); assert.equal(f.store.get().statuses.b, undefined);
+});
+
+test('after a decision on one hunk, rejecting from one edit on is refused: its recorded content no longer matches the file', async t => {
+	const f = await fixture(t), v0 = 'one\nkeep\nkeep\nkeep\ntwo\n', v1 = v0.replace('one', 'ONE'), v2 = v1.replace('two', 'TWO');
+	const file = await f.add('a', v0, v1); await f.add('b', v1, v2);
+	await executeDecision(f.store, file, { action: 'reject', index: 0, signature: groupSignature(groupsOf(diffLines(v0, v2).lines)[0]) }, f.adapter);
+	const partial = v2.replace('ONE', 'one'); assert.deepEqual(f.disk.get(file), text(partial));
+	await assert.rejects(executeDecision(f.store, file, { action: 'reject', since: { id: 'b', before: text(v1) } }, f.adapter), /staleRevision/);
+	assert.deepEqual(f.disk.get(file), text(partial));
+});

@@ -569,7 +569,8 @@ class Conversation {
 		this.models = this.agent.updateOllamaModels(models);
 		const saved = this.choices.local ?? this.host.saved().local;
 		const model = [this.choice.model, saved?.model].find((id) => id && models.includes(id)) ?? models[0];
-		this.choice = this.fit({ model, mode: this.choice.mode });
+		// Com o Ollama fora do ar a lista vem vazia: a escolha fica para quando ele voltar.
+		if (models.length) { this.choice = this.fit({ model, mode: this.choice.mode }); }
 		return true;
 	}
 
@@ -615,7 +616,11 @@ class Conversation {
 				this.sessions[provider] = undefined; this.replay = false; this.name = '';
 				return this.launch(current);
 			}
-			this.starting = undefined; this.fail(error); this.host.postState(); this.host.checkLogin();
+			this.starting = undefined;
+			// Abrir o menu do Local tenta de novo a cada vez: o mesmo erro não se repete na conversa.
+			const text = error instanceof Error ? error.message : String(error), last = this.items.at(-1);
+			if (last?.kind !== 'error' || last.by !== provider || last.text !== text) { this.fail(text); }
+			this.host.postState(); this.host.checkLogin();
 			return undefined;
 		}
 	}

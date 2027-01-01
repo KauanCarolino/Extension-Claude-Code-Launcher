@@ -15,6 +15,10 @@ function sameValue(a: unknown, b: unknown): boolean {
 	return keys.length === Object.keys(right).length && keys.every((key) => Object.hasOwn(right, key) && sameValue(left[key], right[key]));
 }
 
+const BACKUP_FILES = ['status.json', 'review-state.v1.json', 'review-state.v1.json.prev', 'review-writer.lock'];
+/** Each recovery copies the whole state; the copies also keep the blobs they mention from being collected. */
+const KEPT_BACKUPS = 3;
+
 export interface ReviewStoreOptions {
 	fault?: (stage: 'blob' | 'state' | 'projection' | 'backup') => void;
 	maxStateBytes?: number;
@@ -121,16 +125,28 @@ export class ReviewStore {
 		for (const digest of this.knownBlobs.keys()) { if (!used.has(digest)) { this.knownBlobs.delete(digest); } }
 		for (const [text, known] of this.textDigests) { if (!used.has(known.digest)) { this.textDigests.delete(text); } }
 	}
+	/**
+	 * Creates `file` whole or not at all; answers false, touching nothing, when it already exists. Written in
+	 * place, a crash would leave an empty lock or a truncated copy that every later session refuses.
+	 */
+	createExclusive(file: string, text: string): boolean {
+		const temp = `${file}.${crypto.randomUUID()}.tmp`;
+		const exists = (error: unknown): boolean => (error as { code?: string }).code === 'EEXIST';
+		try {
+			const fd = fs.openSync(temp, 'wx', 0o600);
+			try { fs.writeFileSync(fd, text, 'utf8'); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+			try { fs.linkSync(temp, file); return true; } catch (error) { if (exists(error)) { return false; } }
+			// shortcut: without hard links (exFAT, some network shares) the write is in place and a crash can still truncate it.
+			try { fs.writeFileSync(file, text, { encoding: 'utf8', flag: 'wx', mode: 0o600 }); return true; }
+			catch (error) { if (exists(error)) { return false; } throw error; }
+		} finally { try { fs.unlinkSync(temp); } catch { /* Never created, or left for the blob collection and the purge. */ } }
+	}
+	private ownerRecord(): string { return JSON.stringify({ schemaVersion: 1, token: this.token, pid: runtimeProcess.pid, started: new Date().toISOString() }); }
 	acquireWriter(): boolean {
 		if (this.owner) { this.assertOwner(); return true; }
 		this.ensureDirectories();
-		const file = this.file('review-writer.lock');
-		try {
-			const fd = fs.openSync(file, 'wx', 0o600);
-			try { fs.writeFileSync(fd, JSON.stringify({ schemaVersion: 1, token: this.token, pid: runtimeProcess.pid, started: new Date().toISOString() })); fs.fsyncSync(fd); }
-			finally { fs.closeSync(fd); }
-			this.owner = true; this.blockReason = undefined; return true;
-		} catch (error) { if ((error as { code?: string }).code === 'EEXIST') { this.blockReason = 'anotherWriter'; return false; } throw error; }
+		if (!this.createExclusive(this.file('review-writer.lock'), this.ownerRecord())) { this.blockReason = 'anotherWriter'; return false; }
+		this.owner = true; this.blockReason = undefined; return true;
 	}
 	private assertOwner(): void {
 		this.ensureDirectories();
@@ -140,12 +156,15 @@ export class ReviewStore {
 	}
 	/**
 	 * True only when the recorded writer is provably gone. A live process, an unreadable or
-	 * unrecognized lock and any other doubt answer false. It observes; it never takes the lock.
+	 * unrecognized lock and any other doubt answer false. An empty lock is what older versions left
+	 * when they crashed while creating it: it names no one. It observes; it never takes the lock.
 	 */
 	writerExited(): boolean {
 		if (this.owner) { return false; }
 		try {
-			const lock = JSON.parse(this.readOptional(this.file('review-writer.lock')) || 'null');
+			const text = this.readOptional(this.file('review-writer.lock'));
+			if (text === '') { return true; }
+			const lock = JSON.parse(text || 'null');
 			if (!lock || !Number.isSafeInteger(lock.pid) || lock.pid <= 0 || typeof lock.token !== 'string') { return false; }
 			try { runtimeProcess.kill(lock.pid, 0); return false; }
 			catch (error) { return (error as { code?: string }).code === 'ESRCH'; }
@@ -157,10 +176,7 @@ export class ReviewStore {
 		const file = this.file('review-writer.lock');
 		// Serialize cooperating recovery attempts, which otherwise could unlink a new owner's lock.
 		const guard = this.file('review-recovery.lock');
-		let fd: number;
-		try { fd = fs.openSync(guard, 'wx', 0o600); }
-		catch (error) {
-			if ((error as { code?: string }).code !== 'EEXIST') { throw error; }
+		if (!this.createExclusive(guard, this.ownerRecord())) {
 			const existing = JSON.parse(this.readOptional(guard) || 'null');
 			if (!existing || !Number.isSafeInteger(existing.pid) || existing.pid <= 0 || typeof existing.token !== 'string') { throw new ReviewError('ambiguousRecoveryGuard'); }
 			try { runtimeProcess.kill(existing.pid, 0); throw new ReviewError('recoveryInProgress'); }
@@ -170,22 +186,23 @@ export class ReviewStore {
 			}
 		}
 		try {
-			fs.writeFileSync(fd, JSON.stringify({ schemaVersion: 1, token: this.token, pid: runtimeProcess.pid, started: new Date().toISOString() })); fs.fsyncSync(fd);
 			const original = this.readOptional(file);
 			if (original !== null) {
-				const lock = JSON.parse(original);
-				if (!lock || !Number.isSafeInteger(lock.pid) || lock.pid <= 0 || typeof lock.token !== 'string') { throw new ReviewError('ambiguousOwner'); }
-				try { runtimeProcess.kill(lock.pid, 0); throw new ReviewError('writerStillAlive'); }
-				catch (error) { if ((error as { code?: string }).code !== 'ESRCH') { throw error; } }
+				if (original !== '') {
+					let lock;
+					try { lock = JSON.parse(original); } catch { throw new ReviewError('ambiguousOwner'); }
+					if (!lock || !Number.isSafeInteger(lock.pid) || lock.pid <= 0 || typeof lock.token !== 'string') { throw new ReviewError('ambiguousOwner'); }
+					try { runtimeProcess.kill(lock.pid, 0); throw new ReviewError('writerStillAlive'); }
+					catch (error) { if ((error as { code?: string }).code !== 'ESRCH') { throw error; } }
+				}
 				this.backupLegacy();
 				if (this.readOptional(file) !== original) { throw new ReviewError('ownerChanged'); }
 				fs.unlinkSync(file);
 			}
 			const acquired = this.acquireWriter();
-			if (acquired) { await this.reload(); }
+			if (acquired) { await this.reload(); this.pruneBackups(); }
 			return acquired;
 		} finally {
-			fs.closeSync(fd);
 			if (JSON.parse(this.readOptional(guard) || 'null')?.token === this.token) { fs.unlinkSync(guard); }
 		}
 	}
@@ -305,12 +322,8 @@ export class ReviewStore {
 			// The first reference in this instance writes the blob or compares an existing one byte
 			// for byte. Later updates only confirm that the verified file is still the same.
 			if (this.trustedBlob(digest) !== obj.text) {
-				try { const fd = fs.openSync(file, 'wx', 0o600); try { fs.writeFileSync(fd, obj.text, 'utf8'); fs.fsyncSync(fd); } finally { fs.closeSync(fd); } }
-				catch (error) {
-					if ((error as { code?: string }).code !== 'EEXIST') { throw error; }
-					// A copy with the same name but other bytes is corruption; it is refused, never overwritten.
-					if (this.readOptional(file) !== obj.text) { throw new ReviewError('invalidSnapshot'); }
-				}
+				// A copy with the same name but other bytes is corruption; it is refused, never overwritten.
+				if (!this.createExclusive(file, obj.text) && this.readOptional(file) !== obj.text) { throw new ReviewError('invalidSnapshot'); }
 				this.rememberBlob(digest, obj.text);
 			}
 			return { kind: 'text', contentRef: { algorithm: 'sha256', digest }, byteLength: size, encoding: 'utf8', bom: obj.text.startsWith('\uFEFF'), eol: identity.eol, finalNewline: obj.text.endsWith('\n') };
@@ -337,10 +350,21 @@ export class ReviewStore {
 		if (!fs.lstatSync(parent).isDirectory() || fs.lstatSync(parent).isSymbolicLink()) { throw new ReviewError('unsupportedStore'); }
 		const dir = path.join(parent, crypto.randomUUID()); fs.mkdirSync(dir, { mode: 0o700 });
 		const manifest: Record<string, { sha256: string | null; byteLength: number }> = {};
-		for (const name of ['status.json', 'review-state.v1.json', 'review-state.v1.json.prev', 'review-writer.lock']) {
+		for (const name of BACKUP_FILES) {
 			const content = this.readOptional(this.file(name)); if (content !== null) { fs.writeFileSync(path.join(dir, name), content, { flag: 'wx', mode: 0o600 }); manifest[name] = { sha256: this.hash(content), byteLength: BufferImpl.byteLength(content, 'utf8') }; }
 		}
 		fs.writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify(manifest) + '\n', { flag: 'wx', mode: 0o600 });
+	}
+	/** Keeps the newest backups after a recovery that worked. Anything not written by backupLegacy stays. */
+	private pruneBackups(): void {
+		const parent = this.file('review-migration-backups');
+		try {
+			const dirs = fs.readdirSync(parent).filter((name) => /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(name)).map((name) => path.join(parent, name))
+				.map((dir) => ({ dir, stat: fs.lstatSync(dir) })).filter(({ stat }) => stat.isDirectory()).sort((a, b) => b.stat.mtimeMs - a.stat.mtimeMs);
+			for (const { dir } of dirs.slice(KEPT_BACKUPS)) {
+				if (fs.readdirSync(dir).every((name) => name === 'manifest.json' || BACKUP_FILES.includes(name))) { fs.rmSync(dir, { recursive: true }); }
+			}
+		} catch { /* An extra backup is harmless; the recovery already succeeded. */ }
 	}
 	private projection(state: ReviewState): string {
 		const result: Record<string, string> = {};
@@ -438,8 +462,9 @@ export class ReviewStore {
 			const directory = this.file('review-blobs/v1'), now = Date.now();
 			let removed = 0;
 			for (const name of fs.readdirSync(directory)) {
-				const digest = /^([a-f0-9]{64})\.txt$/.exec(name)?.[1];
-				if (!digest || referenced.has(digest)) { continue; }
+				// A temporary of createExclusive is never referenced: an old one is what a crash left behind.
+				const [, digest, temporary] = /^([a-f0-9]{64})\.txt(\.[a-f0-9-]{36}\.tmp)?$/.exec(name) ?? [];
+				if (!digest || !temporary && referenced.has(digest)) { continue; }
 				const file = path.join(directory, name), stat = fs.lstatSync(file);
 				if (!stat.isFile() || stat.isSymbolicLink() || now - stat.mtimeMs <= graceMs) { continue; }
 				fs.unlinkSync(file); this.knownBlobs.delete(digest); removed += 1;

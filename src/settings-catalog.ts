@@ -1,5 +1,5 @@
 import * as path from 'node:path';
-import { readText } from './catalog';
+import { clip, isObject, parseForEdit, readText, serialize, strings, type Json } from './catalog';
 import { HOOK_NAME } from './hooks';
 import { m, t } from './i18n';
 import { redactArgs } from './mcp';
@@ -53,9 +53,6 @@ export interface HookHandlerInfo {
 	note: string;
 }
 
-type Json = Record<string, unknown>;
-const isObject = (value: unknown): value is Json => value !== null && typeof value === 'object' && !Array.isArray(value);
-const strings = (value: unknown): string[] => Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : [];
 const MAX_SETTINGS = 2 * 1024 * 1024;
 const RANK: Record<PermissionKind, number> = { allow: 0, ask: 1, deny: 2 };
 const KIND_LABEL: Record<PermissionKind, string> = { allow: m('permitir'), ask: m('perguntar'), deny: m('negar') };
@@ -108,8 +105,6 @@ export function isLauncherHook(handler: Json): boolean {
 	if (args.length === 2 && args[0].replace(/\\/g, '/').endsWith(`/${HOOK_NAME}`) && LAUNCHER_PHASES.includes(args[1])) { return true; }
 	return handler.args === undefined && typeof handler.command === 'string' && LEGACY_LAUNCHER_COMMAND.test(handler.command.replace(/\\/g, '/'));
 }
-
-function clip(text: string, max = 200): string { return text.length > max ? `${text.slice(0, max - 1)}…` : text; }
 
 /** A linha de comando sem segredos aparentes, mantendo as aspas. */
 function redactCommand(command: string): string {
@@ -172,14 +167,6 @@ export function validPermissionRule(rule: string): boolean {
 	return rule.length > 0 && rule.length <= 512 && !/[\u0000-\u001f\u007f]/.test(rule) && /^[A-Za-z_][\w.*-]*(?:\(.+\))?$/.test(rule.trim()) && rule === rule.trim();
 }
 
-function parseForEdit(text: string | undefined, label: string): Json {
-	if (text === undefined) { return {}; }
-	let value: unknown;
-	try { value = JSON.parse(text.replace(/^﻿/, '')); } catch { throw new Error(t('{0} não é um JSON válido. Corrija o arquivo antes.', label)); }
-	if (!isObject(value)) { throw new Error(t('{0} não contém um objeto JSON.', label)); }
-	return value;
-}
-
 function permissionList(settings: Json, kind: PermissionKind, label: string): string[] {
 	if (settings.permissions === undefined) { settings.permissions = {}; }
 	if (!isObject(settings.permissions)) { throw new Error(t('"permissions" em {0} não é um objeto.', label)); }
@@ -189,8 +176,6 @@ function permissionList(settings: Json, kind: PermissionKind, label: string): st
 	}
 	return (current as string[] | undefined) ?? [];
 }
-
-const serialize = (value: Json) => `${JSON.stringify(value, null, 2)}\n`;
 
 export function planAddPermission(text: string | undefined, label: string, kind: PermissionKind, rule: string): string {
 	if (!validPermissionRule(rule)) { throw new Error(t('Use o formato do Claude Code, por exemplo Bash(npm test:*) ou Read(./src/**).')); }

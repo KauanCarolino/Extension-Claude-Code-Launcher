@@ -18,7 +18,8 @@ import { backupFiles, checkoutMoved, discard, gitTouched, noteMoved } from './tr
 async function revertOutside(ctx: Context, job: Job, step: Step, changed: string[]): Promise<string[]> {
 	const outside = step.files.length ? changed.filter((f) => !isAllowed(f, step.files)) : [];
 	if (!outside.length) return outside;
-	const saved = backupFiles(ctx, job, `outside-${step.id}`, outside);
+	// `pasta/`, com a barra, é um repositório que apareceu ali: o git não o devolve nem o apaga. Um submódulo vem sem ela e volta pelo checkout.
+	const saved = backupFiles(ctx, job, `outside-${step.id}`, outside, (rel) => rel.endsWith('/'));
 	await g.revertFiles(ctx.cwd, outside);
 	note(ctx, job, `step ${step.id}: reverted the changes outside the step (${outside.join(', ')})${saved.dir ? `; a copy is in ${saved.dir}/` : ''}`);
 	noteMoved(ctx, job, saved);

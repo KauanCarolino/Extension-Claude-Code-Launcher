@@ -25,11 +25,13 @@ export async function revealPath(file: string): Promise<void> {
 	void vscode.window.showInformationMessage(t('Numa janela remota ({0}), o arquivo fica na outra máquina. O caminho foi copiado: {1}', remote, file));
 }
 
-/** Erro do editor quando o sistema de arquivos não tem lixeira (contêineres e alguns hosts remotos). */
+/** Erro de uma exclusão com `useTrash` quando o sistema de arquivos não tem lixeira (contêineres, alguns hosts remotos, `/tmp`). */
 export function isTrashUnavailable(error: unknown): boolean {
 	// Um erro do sistema (EACCES, ENOSPC…) é outra falha, mesmo que a mensagem cite a lixeira.
 	const code = (error as { code?: unknown } | null)?.code;
 	if (typeof code === 'string' && /^E[A-Z]+$/.test(code)) { return false; }
+	// shortcut: o editor traduz a mensagem e só dá `Unknown` quando o sistema recusa a lixeira; um arquivo preso por outro programa cai aqui também, por isso os avisos citam os dois casos.
+	if (code === 'Unknown') { return true; }
 	const message = error instanceof Error ? error.message : String(error);
 	return /trash|recycle/i.test(message) && /support|unable|unavailable|not available/i.test(message);
 }
@@ -38,7 +40,7 @@ export function isTrashUnavailable(error: unknown): boolean {
 export async function deleteToTrash(uri: vscode.Uri, recursive = false): Promise<void> {
 	try { await vscode.workspace.fs.delete(uri, recursive ? { recursive: true, useTrash: true } : { useTrash: true }); }
 	catch (error) {
-		if (isTrashUnavailable(error)) { throw new Error(t('A lixeira não está disponível neste ambiente (comum em contêineres e janelas remotas). Nada foi apagado; apague à mão se quiser.')); }
+		if (isTrashUnavailable(error)) { throw new Error(t('Não foi possível mover para a lixeira: ela não está disponível neste ambiente, ou outro programa está usando o arquivo. Nada foi apagado; feche o programa e tente de novo, ou apague à mão.')); }
 		throw error;
 	}
 }

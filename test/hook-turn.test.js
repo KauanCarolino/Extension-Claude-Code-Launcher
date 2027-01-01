@@ -88,6 +88,56 @@ test('edições já capturadas pelo Edit/Write não se repetem; um comando depoi
 	assert.equal(blob(root, command.after.hash), 'y formatado\n');
 });
 
+test('um comando antes de outra edição do mesmo arquivo não se perde: a linha do tempo fica completa', (t) => {
+	const root = project(t); let clock = 0;
+	const command = (relative, text) => write(root, relative, text, later(clock += 5));
+	const edit = (relative, text, id) => {
+		const input = { session_id: SESSION, cwd: root, tool_name: 'Write', tool_use_id: id, tool_input: { file_path: path.join(root, relative), content: text } };
+		assert.equal(hook.run('pre', input, { env: { CLAUDE_PROJECT_DIR: root } }).state, 'prepared');
+		command(relative, text);
+		assert.equal(hook.run('post', input, { env: { CLAUDE_PROJECT_DIR: root } }).state, 'recorded');
+	};
+	const text = (side) => (side.exists ? blob(root, side.hash) : '(ausente)');
+	const timeline = (relative) => log(root).filter((entry) => entry.file === path.join(root, relative)).map((entry) => [entry.tool, text(entry.before), text(entry.after)].join(' '));
+	write(root, 'a.txt', 'original'); write(root, 'b.txt', 'b'); write(root, '.gitignore', 'fora.txt\n');
+	assert.equal(turn(root, 'turn-start').state, 'prepared');
+	command('a.txt', 'comando'); edit('a.txt', 'edit1', 'e1');
+	edit('a.txt', 'edit2', 'e2');
+	command('a.txt', 'comando2'); edit('a.txt', 'edit3', 'e3');
+	command('novo.txt', 'gerado'); edit('novo.txt', 'editado', 'e4');
+	fs.rmSync(path.join(root, 'b.txt')); edit('b.txt', 'b de novo', 'e5');
+	command('fora.txt', 'ignorado'); edit('fora.txt', 'ignorado editado', 'e6');
+	command('a.txt', 'comando3');
+	turn(root, 'turn-end');
+	assert.deepEqual(timeline('a.txt'), ['Command original comando', 'Write comando edit1', 'Write edit1 edit2', 'Command edit2 comando2', 'Write comando2 edit3', 'Command edit3 comando3']);
+	assert.deepEqual(timeline('novo.txt'), ['Command (ausente) gerado', 'Write gerado editado']);
+	assert.deepEqual(timeline('b.txt'), ['Command b (ausente)', 'Write (ausente) b de novo']);
+	assert.deepEqual(timeline('fora.txt'), ['Write ignorado ignorado editado']);
+});
+
+test('o registro antes da edição não toma por comando a edição que outro subagente ainda não terminou', (t) => {
+	const root = project(t), env = { env: { CLAUDE_PROJECT_DIR: root } };
+	const input = (relative, text) => ({ session_id: SESSION, cwd: root, tool_name: 'Write', tool_use_id: relative, tool_input: { file_path: path.join(root, relative), content: text } });
+	write(root, 'a.txt', 'a'); write(root, 'b.txt', 'b'); write(root, 'c.txt', 'c'); turn(root, 'turn-start');
+	hook.run('pre', input('b.txt', 'b editado'), env); write(root, 'b.txt', 'b editado', later(5));
+	write(root, 'a.txt', 'a comando', later(5)); write(root, 'c.txt', 'c comando', later(5));
+	hook.run('pre', input('a.txt', 'a editado'), env); write(root, 'a.txt', 'a editado', later(10));
+	hook.run('post', input('b.txt', 'b editado'), env); hook.run('post', input('a.txt', 'a editado'), env);
+	turn(root, 'turn-end');
+	assert.deepEqual(log(root).map((entry) => `${entry.tool} ${path.basename(entry.file)}`), ['Command a.txt', 'Write b.txt', 'Write a.txt', 'Command c.txt']);
+});
+
+test('sem comando entre as edições, ou sem o início do turno, nada além da edição é registrado', (t) => {
+	const root = project(t), file = write(root, 'a.txt', 'original');
+	const edit = (text, id) => { const input = { session_id: SESSION, cwd: root, tool_name: 'Write', tool_use_id: id, tool_input: { file_path: file, content: text } };
+		hook.run('pre', input, { env: { CLAUDE_PROJECT_DIR: root } }); write(root, 'a.txt', text, later(5)); hook.run('post', input, { env: { CLAUDE_PROJECT_DIR: root } }); };
+	write(root, 'a.txt', 'antes do turno', later(2)); edit('sem turno', 's1');
+	assert.deepEqual(log(root).map((entry) => entry.tool), ['Write']);
+	turn(root, 'turn-start');
+	edit('um', 's2'); edit('dois', 's3'); turn(root, 'turn-end');
+	assert.deepEqual(log(root).map((entry) => entry.tool), ['Write', 'Write', 'Write']);
+});
+
 test('controle de versão, dependências, .gitignore da raiz, exclusões de privacidade e binários ficam de fora', (t) => {
 	const root = project(t);
 	write(root, '.gitignore', '# saída\ndist/\n*.log\n/raiz-apenas.txt\n!importante.log\n');
@@ -158,6 +208,18 @@ test('as cópias do início do turno respeitam o orçamento e as antigas sem ref
 	write(small, 'c.txt', 'mudou\n', later(5));
 	assert.equal(turn(small, 'turn-end').changes, 1);
 	assert.deepEqual(log(small)[0].before, { exists: true, text: null, large: false }, 'sem cópia, o antes fica desconhecido em vez de inventado');
+});
+
+test('a coleta de uma conversa não leva a cópia que só o turno de outra conversa cita', (t) => {
+	const root = project(t), mirror = path.join(dir(root), 'turn-blobs');
+	write(root, 'a.txt', 'antes\n'); turn(root, 'turn-start');
+	write(root, 'a.txt', 'comando\n', later(5));
+	for (const name of fs.readdirSync(mirror)) { fs.utimesSync(path.join(mirror, name), new Date(1000), new Date(1000)); }
+	const index = path.join(dir(root), 'turns', 'index.json'), saved = JSON.parse(fs.readFileSync(index, 'utf8'));
+	fs.writeFileSync(index, JSON.stringify({ ...saved, collectedAt: saved.collectedAt - 60 * 60 * 1000 }));
+	assert.equal(turn(root, 'turn-start', { session_id: 'outra-conversa' }).state, 'prepared');
+	turn(root, 'turn-end');
+	assert.equal(blob(root, log(root)[0].before.hash), 'antes\n');
 });
 
 test('como processo, o hook do turno não escreve nada na saída (o UserPromptSubmit a mandaria ao Claude)', (t) => {

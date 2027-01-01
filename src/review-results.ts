@@ -65,7 +65,7 @@ const reasonText: Partial<Record<ReviewResultReason, string>> = {
 	storageFull: m('Não há espaço disponível para concluir a operação.'), undoCapacity: m('Não há capacidade para preservar a recuperação necessária.'),
 	legacyWriterConflict: m('Outro escritor alterou os dados de compatibilidade.'), legacyProjectionPending: m('A decisão canônica foi registrada; a projeção de compatibilidade continua pendente.'),
 	purgeNeedsRecovery: m('Uma limpeza interrompida precisa de recuperação antes de continuar a revisão.'),
-	trashUnavailable: m('A lixeira não está disponível neste ambiente, e o Agent Lobby nunca apaga em definitivo. Apague o arquivo à mão para concluir a recusa.'),
+	trashUnavailable: m('Não foi possível mover para a lixeira: ela não está disponível neste ambiente, ou outro programa está usando o arquivo. O Agent Lobby nunca apaga em definitivo. Feche o programa e tente de novo, ou apague o arquivo à mão para concluir a recusa.'),
 };
 function guidance(result: ReviewItemResult): string {
 	if (result.reason === 'needsReconciliation') { return t('Aceite o arquivo inteiro para manter o conteúdo atual e descartar a operação interrompida.'); }

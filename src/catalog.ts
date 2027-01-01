@@ -160,3 +160,21 @@ export async function writeTextIfUnchanged(file: string, expected: string | unde
 		await fs.unlink(temp).catch(() => undefined);
 	}
 }
+
+// ---- Arquivos JSON do Claude Code (MCP e settings) --------------------------------------
+
+export type Json = Record<string, unknown>;
+export const isObject = (value: unknown): value is Json => value !== null && typeof value === 'object' && !Array.isArray(value);
+export const strings = (value: unknown): string[] => Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : [];
+export function clip(text: string, max = 200): string { return text.length > max ? `${text.slice(0, max - 1)}…` : text; }
+
+/** Objeto do arquivo para alterar: vazio quando ele não existe; um conteúdo que não é objeto JSON recusa a alteração. */
+export function parseForEdit(text: string | undefined, label: string): Json {
+	if (text === undefined) { return {}; }
+	let value: unknown;
+	try { value = JSON.parse(text.replace(/^﻿/, '')); } catch { throw new Error(t('{0} não é um JSON válido. Corrija o arquivo antes.', label)); }
+	if (!isObject(value)) { throw new Error(t('{0} não contém um objeto JSON.', label)); }
+	return value;
+}
+
+export const serialize = (value: Json) => `${JSON.stringify(value, null, 2)}\n`;

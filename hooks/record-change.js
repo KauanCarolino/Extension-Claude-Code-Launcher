@@ -301,6 +301,30 @@ function pruneDiagnostics(own, directory, dir, io, now) {
 	}
 }
 
+/**
+ * Acrescenta `entries` ao log, conferindo antes que uma política nova ou uma limpeza não venceu esta captura.
+ * Devolve o motivo quando nada foi gravado.
+ */
+function appendLog(store, io, dir, generation, entries, stage = (_value) => {}) {
+	stage('policy');
+	try {
+		const latest = JSON.parse(store.read(path.join(dir, 'capture-policy.json'), 64 * 1024).replace(/^\uFEFF/, ''));
+		if (!validatePolicy(latest) || latest.paused || latest.generation !== generation) { return { state: 'paused', code: 'captureGenerationChanged' }; }
+	} catch (error) { if (!isMissing(error) || generation !== 'legacy-default') { throw error; } }
+	stage('maintenance');
+	if (maintenanceExists(store, dir, io)) { return { state: 'paused', code: 'captureMaintenance' }; }
+	stage('append');
+	const log = store.checked(path.join(dir, 'log.jsonl'));
+	const fd = io.openSync(log, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_APPEND
+		| (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0), 0o600);
+	try {
+		if (!io.fstatSync(fd).isFile()) { throw new Error('unsafeStorageType'); }
+		io.writeFileSync(fd, entries.map((entry) => `${JSON.stringify(entry)}\n`).join(''), 'utf8');
+		io.fsyncSync(fd);
+	} finally { io.closeSync(fd); }
+	return undefined;
+}
+
 function capture(phase, input, options = {}) {
 	if (!['pre', 'post'].includes(phase) || !plain(input) || !plain(input.tool_input)) { return { state: 'ignored' }; }
 	const io = options.fs || fs;
@@ -391,6 +415,11 @@ function capture(phase, input, options = {}) {
 			diagnostic.contentCoverage = snapshotCoverage([before]);
 			stage('pending');
 			store.writeNew(pendingFile, JSON.stringify({ before, schemaVersion: 1, generation: policy.generation }));
+			let byCommand = false;
+			try { byCommand = changedByCommand(store, io, dir, input.session_id, relative, absolute, before); }
+			catch { /* Sem prova de mudança por comando, a edição segue registrada como sempre. */ }
+			// Só este arquivo: outro subagente pode estar no meio de uma edição, que não é de comando.
+			if (byCommand) { runTurn('turn-end', input, { ...options, only: relative }); }
 			return { state: 'prepared' };
 		}
 		stage('pending');
@@ -419,22 +448,8 @@ function capture(phase, input, options = {}) {
 			transcript: string(input.transcript_path, 8192) ? input.transcript_path : null,
 			toolUseId: string(input.tool_use_id, 256) ? input.tool_use_id : null,
 		};
-		stage('policy');
-		try {
-			const latest = JSON.parse(store.read(path.join(dir, 'capture-policy.json'), 64 * 1024).replace(/^\uFEFF/, ''));
-			if (!validatePolicy(latest) || latest.paused || latest.generation !== policy.generation) { return { state: 'paused', code: 'captureGenerationChanged' }; }
-		} catch (error) { if (!isMissing(error) || policy.generation !== 'legacy-default') { throw error; } }
-		stage('maintenance');
-		if (maintenanceExists(store, dir, io)) { return { state: 'paused', code: 'captureMaintenance' }; }
-		stage('append');
-		const log = store.checked(path.join(dir, 'log.jsonl'));
-		const fd = io.openSync(log, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_APPEND
-			| (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0), 0o600);
-		try {
-			if (!io.fstatSync(fd).isFile()) { throw new Error('unsafeStorageType'); }
-			io.writeFileSync(fd, `${JSON.stringify(entry)}\n`, 'utf8');
-			io.fsyncSync(fd);
-		} finally { io.closeSync(fd); }
+		const refused = appendLog(store, io, dir, policy.generation, [entry], stage);
+		if (refused) { return refused; }
 		diagnostic.appendConfirmedAt = diagnosticTime(options);
 		stage('completion');
 		store.writeNew(completed, JSON.stringify({ id: key, time: entry.time }));
@@ -445,9 +460,7 @@ function capture(phase, input, options = {}) {
 		diagnostic.code = diagnosticErrorCode(error);
 		return { state: 'blocked', code: 'storageUnavailable' };
 	} finally {
-		for (const file of [processing]) {
-			if (file && store) { try { store.checked(file); io.unlinkSync(file); } catch { /* Preserve unknown recovery. */ } }
-		}
+		if (processing && store) { try { store.checked(processing); io.unlinkSync(processing); } catch { /* Preserve unknown recovery. */ } }
 	}
 }
 
@@ -503,9 +516,7 @@ function writeStatus(input, result, options, diagnostic = {}) {
 				for (const file of created) { try { own.checked(file); io.unlinkSync(file); } catch { /* Only own created events may be removed. */ } }
 			} } catch { /* Preserve unknown evidence. */ }
 		}
-		for (const file of [activeFile]) {
-			if (file && own) { try { own.checked(file); io.unlinkSync(file); } catch { /* Never remove another producer's lease. */ } }
-		}
+		if (activeFile && own) { try { own.checked(activeFile); io.unlinkSync(activeFile); } catch { /* Never remove another producer's lease. */ } }
 	}
 }
 function run(phase, input, options = {}) {
@@ -689,6 +700,9 @@ function walkProject(store, io, globs, deadline, now) {
 	return { files, complete };
 }
 
+const turnKey = (session) => crypto.createHash('sha256').update(session).digest('hex').slice(0, 32);
+const turnManifest = (dir, session) => path.join(dir, TURN_DIR, `${turnKey(session)}.json`);
+
 /** JSON próprio (manifesto, índice): `undefined` quando ausente, `null` quando ilegível ou grande demais. */
 function readOwnJson(store, file, maximum) {
 	try { return JSON.parse(store.read(file, maximum)); }
@@ -813,6 +827,26 @@ function turnBefore(ctx, previous, blobDir, created) {
 	return previous.size > MAX_FILE_BYTES ? { exists: true, text: null, large: true } : null;
 }
 
+/**
+ * Um comando mudou o arquivo depois do último estado que o turno conhece? Isso precisa entrar no log antes da edição
+ * que vem agora: no fim do turno, o "depois" dela esconderia a mudança e o texto original se perderia.
+ */
+function changedByCommand(store, io, dir, session, relative, absolute, before) {
+	if (!session || !before || before.exists && !before.hash) { return false; }
+	const manifest = readOwnJson(store, turnManifest(dir, session), TURN_LIMITS.manifestBytes);
+	if (!validManifest(manifest, session)) { return false; }
+	const edits = editsSince({ store, dir }, manifest.startedAt);
+	if (edits.has(absolute)) {
+		const last = edits.get(absolute);
+		return Boolean(last) && (last.exists !== before.exists || Boolean(last.hash) && last.hash !== before.hash);
+	}
+	const previous = manifest.files[relative];
+	if (!before.exists) { return previous !== undefined; }
+	const stat = io.lstatSync(absolute);
+	if (!previous) { return manifest.complete && stat.birthtimeMs >= Date.parse(manifest.startedAt) - CLOCK_SLACK_MS; }
+	return previous.hash !== before.hash && (previous.size !== stat.size || previous.mtimeMs !== stat.mtimeMs);
+}
+
 function turnEnd(ctx, input) {
 	const { store, io } = ctx;
 	const manifest = readOwnJson(store, ctx.manifestFile, TURN_LIMITS.manifestBytes);
@@ -833,6 +867,7 @@ function turnEnd(ctx, input) {
 		entries.push({ schemaVersion: 1, id, time, session: ctx.session, tool: 'Command', file: absolute, before, after, reason: null, transcript, toolUseId: null });
 	};
 	for (const [relative, stat] of walk.files) {
+		if (ctx.only && relative !== ctx.only) { continue; }
 		if (entries.length >= TURN_LIMITS.changes || ctx.now() > ctx.deadline + 2000) { limited = true; break; }
 		const previous = manifest.files[relative];
 		if (previous && previous.size === stat.size && previous.mtimeMs === stat.mtimeMs) { continue; }
@@ -860,7 +895,7 @@ function turnEnd(ctx, input) {
 	// Só um percurso completo prova que um arquivo do manifesto deixou de existir.
 	if (walk.complete) {
 		for (const [relative, previous] of Object.entries(manifest.files)) {
-			if (walk.files.has(relative) || entries.length >= TURN_LIMITS.changes) { continue; }
+			if (walk.files.has(relative) || ctx.only && relative !== ctx.only || entries.length >= TURN_LIMITS.changes) { continue; }
 			const absolute = store.checked(path.join(store.root, ...relative.split('/')));
 			try { io.lstatSync(absolute); continue; } catch (error) { if (!isMissing(error)) { continue; } }
 			delete next[relative];
@@ -869,22 +904,8 @@ function turnEnd(ctx, input) {
 			record(relative, absolute, edits.has(absolute) ? edit : turnBefore(ctx, previous, blobDir, false), { exists: false, text: null, large: false });
 		}
 	}
-	if (entries.length) {
-		// Same guards as an edit capture: a purge or a new policy generation wins over this turn.
-		try {
-			const latest = JSON.parse(store.read(path.join(ctx.dir, 'capture-policy.json'), 64 * 1024).replace(/^﻿/, ''));
-			if (!validatePolicy(latest) || latest.paused || latest.generation !== ctx.policy.generation) { return { state: 'paused', code: 'captureGenerationChanged' }; }
-		} catch (error) { if (!isMissing(error) || ctx.policy.generation !== 'legacy-default') { throw error; } }
-		if (maintenanceExists(store, ctx.dir, io)) { return { state: 'paused', code: 'captureMaintenance' }; }
-		const log = store.checked(path.join(ctx.dir, 'log.jsonl'));
-		const fd = io.openSync(log, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_APPEND
-			| (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0), 0o600);
-		try {
-			if (!io.fstatSync(fd).isFile()) { throw new Error('unsafeStorageType'); }
-			io.writeFileSync(fd, entries.map((entry) => `${JSON.stringify(entry)}\n`).join(''), 'utf8');
-			io.fsyncSync(fd);
-		} finally { io.closeSync(fd); }
-	}
+	const refused = entries.length ? appendLog(store, io, ctx.dir, ctx.policy.generation, entries) : undefined;
+	if (refused) { return refused; }
 	// Um segundo Stop no mesmo turno (outro hook pediu para continuar) compara a partir daqui.
 	writeOwnJson(store, io, ctx.manifestFile, { ...manifest, revision: manifest.revision + 1, limited, files: next });
 	return { state: entries.length ? 'recorded' : 'unchanged', changes: entries.length, limited };
@@ -913,11 +934,10 @@ function runTurn(phase, input, options = {}) {
 		store = storage(requestedRoot, io);
 		const dir = path.join(store.root, '.claude', 'launcher-changes');
 		store.checked(dir);
-		const sessionKey = crypto.createHash('sha256').update(input.session_id).digest('hex').slice(0, 32);
 		store.directory(dir);
 		const activeDir = path.join(dir, 'active'); store.directory(activeDir);
 		lease = path.join(activeDir, `${process.pid}-${crypto.randomBytes(8).toString('hex')}.json`);
-		store.writeNew(lease, JSON.stringify({ schemaVersion: 1, operation: sessionKey, pid: process.pid }));
+		store.writeNew(lease, JSON.stringify({ schemaVersion: 1, operation: turnKey(input.session_id), pid: process.pid }));
 		if (maintenanceExists(store, dir, io)) { return { state: 'paused', code: 'captureMaintenance' }; }
 		let policy = DEFAULT_POLICY;
 		try {
@@ -929,8 +949,8 @@ function runTurn(phase, input, options = {}) {
 		try { store.writeNew(path.join(dir, '.gitignore'), '*\n'); }
 		catch (error) { if (!error || error.code !== 'EEXIST') { throw error; } }
 		const turnsDir = path.join(dir, TURN_DIR), mirrorDir = path.join(dir, TURN_BLOB_DIR);
-		const ctx = { store, io, dir, turnsDir, mirrorDir, policy, session: input.session_id, now,
-			manifestFile: path.join(turnsDir, `${sessionKey}.json`), deadline: now() + TURN_LIMITS.millis,
+		const ctx = { store, io, dir, turnsDir, mirrorDir, policy, session: input.session_id, now, only: options.only,
+			manifestFile: turnManifest(dir, input.session_id), deadline: now() + TURN_LIMITS.millis,
 			globs: compileGlobs(policy.excludedPatterns), used: storageBytes(dir, io) };
 		return phase === 'turn-start' ? turnStart(ctx) : turnEnd(ctx, input);
 	} catch (error) {

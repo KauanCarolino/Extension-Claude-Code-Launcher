@@ -238,15 +238,18 @@ test('GC keeps unknown files, canonical namespaces and simulated links, removing
 	} };
 	const f = fixture(t, { nodeFs }); await f.store();
 	const blobs = path.join(f.dir, 'blobs'); fs.mkdirSync(blobs);
-	const old = 'a'.repeat(40), live = 'b'.repeat(40), linked = 'c'.repeat(40);
+	const old = 'a'.repeat(40), live = 'b'.repeat(40), linked = 'c'.repeat(40), capturing = 'e'.repeat(40);
 	simulatedLink = path.join(blobs, linked + '.txt');
-	for (const name of [old + '.txt', live + '.txt', linked + '.txt', 'ordinary-not-a-blob.txt']) {
+	// An edit still running: only its pending record mentions the copy of the content from before.
+	fs.mkdirSync(path.join(f.dir, 'pending'), { recursive: true });
+	fs.writeFileSync(path.join(f.dir, 'pending', 'f'.repeat(32) + '.json'), JSON.stringify({ before: { exists: true, text: null, large: false, hash: capturing }, schemaVersion: 1, generation: 'g' }));
+	for (const name of [old + '.txt', live + '.txt', linked + '.txt', capturing + '.txt', 'ordinary-not-a-blob.txt']) {
 		const file = path.join(blobs, name); fs.writeFileSync(file, 'ordinary snapshot'); fs.utimesSync(file, new Date(1000), new Date(1000));
 	}
 	const canonical = path.join(f.dir, 'review-blobs', 'v1', 'd'.repeat(64) + '.txt'); fs.writeFileSync(canonical, 'canonical recovery');
 	await f.module('housekeeping.js').collectBlobs(await f.store(), [JSON.stringify({ before: { hash: live } })], () => false);
 	assert.equal(fs.existsSync(path.join(blobs, old + '.txt')), false);
-	for (const name of [live + '.txt', linked + '.txt', 'ordinary-not-a-blob.txt']) { assert.equal(fs.existsSync(path.join(blobs, name)), true); }
+	for (const name of [live + '.txt', linked + '.txt', capturing + '.txt', 'ordinary-not-a-blob.txt']) { assert.equal(fs.existsSync(path.join(blobs, name)), true); }
 	assert.equal(fs.readFileSync(canonical, 'utf8'), 'canonical recovery');
 	assert.equal(fs.existsSync(path.join(f.dir, 'review-writer.lock')), true);
 });
@@ -293,8 +296,8 @@ test('above the log limit the capture only pauses when some entry can leave the 
 	const rows = Array.from({ length: MAX_LOG_ENTRIES + 1 }, (_, i) => ({ ...entry(f.root, 'e' + i, 'f.txt'), time: new Date(Date.now() - 1e6 + i * 1000).toISOString() }));
 	writeLog(f, rows); f.controller.entries = rows;
 	for (const row of rows) { f.controller.entryFolder.set(row.id, f.folder.uri.toString()); }
-	const guards = []; const writeFile = fs.promises.writeFile;
-	t.mock.method(fs.promises, 'writeFile', (file, ...rest) => { if (String(file).endsWith(history.CAPTURE_MAINTENANCE_FILE)) { guards.push(file); } return writeFile(file, ...rest); });
+	const guards = []; const link = fs.linkSync;
+	t.mock.method(fs, 'linkSync', (from, file) => { if (String(file).endsWith(history.CAPTURE_MAINTENANCE_FILE)) { guards.push(file); } return link(from, file); });
 	await f.controller.applyRetention(); assert.equal(guards.length, 0, 'nothing reviewed');
 	const undo = { id: 'u', operationId: 'o', file: rows[0].file, ids: ['e0'], previous: { kind: 'text', text: 'after' }, restored: { kind: 'text', text: 'before' }, phase: 'available' };
 	await store.update((state) => { state.statuses.e0 = 'rejected'; state.undo.push(undo); });

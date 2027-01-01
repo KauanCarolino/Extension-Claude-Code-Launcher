@@ -88,6 +88,16 @@ export async function changedFiles(cwd: string): Promise<string[]> {
 	return [...new Set(files)].filter((f) => !isOrquestraLocal(f));
 }
 
+/**
+ * O arquivo veio com o repositório? Olha o caminho real (um `.orquestra` que é link também conta), sem diferenciar
+ * maiúsculas (num disco que não diferencia, `.Orquestra/` é a mesma pasta) e dentro dos submódulos.
+ */
+export async function isTracked(cwd: string, file: string): Promise<boolean> {
+	const rel = path.relative(fs.realpathSync.native(cwd), fs.realpathSync.native(file));
+	if (rel.startsWith('..') || path.isAbsolute(rel)) return false;
+	return (await git(cwd, ['ls-files', '-z', '--recurse-submodules', '--', `:(icase,literal)${rel.split(path.sep).join('/')}`])).stdout !== '';
+}
+
 /** Caminho de um arquivo dentro do diretório do git desta árvore de trabalho (`.git/<nome>`, ou o do worktree). */
 export async function gitPath(cwd: string, name: string): Promise<string> {
 	const r = await git(cwd, ['rev-parse', '--git-path', name]);

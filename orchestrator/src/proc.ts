@@ -109,11 +109,15 @@ export function killTree(pid: number | undefined): void {
 	}
 }
 
-/** Aspas para uma linha do cmd.exe. Só usada com `.cmd`/`.bat`, que o Windows não executa direto. */
+/**
+ * Aspas para uma linha do cmd.exe. Só usada com `.cmd`/`.bat`, que o Windows não executa direto.
+ * As aspas não impedem `%VAR%` de virar o valor da variável, que pode até trazer uma aspa e abrir outro comando:
+ * `%cd:~,%` vale sempre vazio e, antes de cada `%`, impede que ele abra um nome.
+ */
 export function quoteForCmd(arg: string): string {
 	if (arg === '') return '""';
 	if (!/[\s"&|<>^(),;=!%]/.test(arg)) return arg;
-	return `"${arg.replace(/"/g, '""')}"`;
+	return `"${arg.replace(/"/g, '""').replace(/%/g, '%%cd:~,%')}"`;
 }
 
 function collector() {

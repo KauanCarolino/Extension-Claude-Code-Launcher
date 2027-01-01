@@ -4,7 +4,9 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { resolveOnPath, runFile, type ProcResult } from '../proc';
+import { firstLine } from '../text';
 import type { Provider, RunHooks, RunResult, WorkPacket } from '../types';
+import { newestInExtensions } from './bundled';
 import { createProgress, type Progress } from './progress';
 import { loadQuotaFixtures, matchesQuotaFixtures } from './quota';
 
@@ -25,11 +27,6 @@ export function codexEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessE
 	for (const k of NESTED_ENV) delete env[k];
 	if (base.ORQUESTRA_ALLOW_API_KEY !== '1') for (const k of API_KEY_ENV) delete env[k];
 	return env;
-}
-
-function versionKey(name: string): number[] {
-	const m = /(\d+)\.(\d+)\.(\d+)/.exec(name);
-	return m ? m.slice(1).map(Number) : [0, 0, 0];
 }
 
 /** Procura `codex` dentro de `bin/` da extensão, em qualquer subpasta de plataforma. */
@@ -63,23 +60,7 @@ export function findCodex(env: NodeJS.ProcessEnv = process.env): string | undefi
 	const onPath = resolveOnPath('codex', env.PATH ?? '');
 	if (onPath) return onPath;
 	const exe = process.platform === 'win32' ? 'codex.exe' : 'codex';
-	const bundled: { bin: string; key: number[] }[] = [];
-	for (const root of ['.vscode', '.cursor', '.vscode-insiders', '.windsurf']) {
-		const extDir = path.join(os.homedir(), root, 'extensions');
-		let names: string[] = [];
-		try {
-			names = fs.readdirSync(extDir);
-		} catch {
-			continue;
-		}
-		for (const name of names) {
-			if (!name.startsWith('openai.chatgpt-')) continue;
-			const bin = findInExtension(path.join(extDir, name), exe);
-			if (bin) bundled.push({ bin, key: versionKey(name) });
-		}
-	}
-	bundled.sort((a, b) => b.key[0] - a.key[0] || b.key[1] - a.key[1] || b.key[2] - a.key[2]);
-	return bundled[0]?.bin;
+	return newestInExtensions('openai.chatgpt-', (dir) => findInExtension(dir, exe));
 }
 
 /**
@@ -117,10 +98,6 @@ export function probeArgs(): string[] {
 
 export function parseVersion(text: string): string | undefined {
 	return /(\d+)\.(\d+)\.(\d+)/.exec(text)?.[0];
-}
-
-function firstLine(text: string): string {
-	return (text.split(/\r?\n/).find((l) => l.trim()) ?? '').trim().slice(0, 200);
 }
 
 interface CodexEvent {

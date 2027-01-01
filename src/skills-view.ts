@@ -1,7 +1,8 @@
 import * as os from 'node:os';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
-import { createSkill, DISABLED_FILE, globalSkillsRoot, scanSkills, scanSynced, setSkillEnabled, SKILL_FILE, validSkillName, type SkillInfo, type SkillScope } from './skills';
+import { validKebabName } from './catalog';
+import { createSkill, DISABLED_FILE, globalSkillsRoot, scanSkills, scanSynced, setSkillEnabled, SKILL_FILE, type SkillInfo, type SkillScope } from './skills';
 import { localCodexHome } from './codex-sessions';
 import { t } from './i18n';
 import { deleteToTrash, revealPath } from './remote';
@@ -101,7 +102,7 @@ export class SkillsController implements vscode.Disposable {
 		if (!root) { return; }
 		const name = await vscode.window.showInputBox({
 			prompt: scope === 'project' ? t('Nome da skill do projeto (minúsculas, números e hífens)') : t('Nome da skill global (minúsculas, números e hífens)'),
-			validateInput: (v) => validSkillName(v) ? undefined : t('Ex.: {0}', t('minha-skill')),
+			validateInput: (v) => validKebabName(v) ? undefined : t('Ex.: {0}', t('minha-skill')),
 		});
 		if (!name) { return; }
 		const description = await vscode.window.showInputBox({ prompt: t('Quando o Claude deve usar esta skill? (descrição)') });

@@ -1,7 +1,7 @@
 // O dono do fluxo. Os modelos só executam o passo que ele entrega; quem commita e testa é ele.
 // As fases ficam em `phases/`: planejar, executar, testar, reparar, revisar e publicar. Aqui ficam as entradas.
 import * as g from './git';
-import { acquireLock, archiveJob, dropJob, loadJob, newJob, releaseQuotaBlocks, saveJob } from './job';
+import { acquireLock, archiveJob, dropJob, jobFile, loadJob, newJob, releaseQuotaBlocks, saveJob } from './job';
 import { resolveAttachments } from './attach';
 import { validationChanges } from './repair-check';
 import type { Attachment, Job, ProviderId } from './types';
@@ -90,7 +90,7 @@ export async function closeJob(ctx: Context, id: string, action: 'archive' | 'dr
 		if (dir) {
 			const files = await strayFiles(ctx.cwd, job, ctx.worktreeRoot);
 			if (files.length) {
-				const copy = backupFiles({ ...ctx, cwd: dir, store: ctx.cwd }, job, 'archive', files, true);
+				const copy = backupFiles({ ...ctx, cwd: dir, store: ctx.cwd }, job, 'archive', files, () => true);
 				// O arquivamento leva a pasta: a nota e a mensagem já dizem o caminho final.
 				saved = copy.dir?.replace(/^\.orquestra\/jobs\//, '.orquestra/jobs/archive/');
 				if (saved) note(ctx, job, `uncommitted worktree changes saved in ${saved}/`);
@@ -310,6 +310,10 @@ export async function resumeJob(ctx: Context, id: string, opts: RunOptions = {})
 		const repo = await lockRepository(ctx.cwd, id);
 		try {
 			const job = loadJob(ctx.cwd, id);
+			// Uma tarefa é sempre local. A que veio num commit foi escrita por outra pessoa, já com o plano "confirmado".
+			if (await g.isTracked(ctx.cwd, jobFile(ctx.cwd, id))) {
+				throw new Error(`Job ${id} is committed in this repository, so it may not be yours; it will not run. If it is, run \`git rm --cached .orquestra/jobs/${id}.json\` and resume again`);
+			}
 			// Sem `gh`, um `--pr` recusado não deixa nada mudado (perguntas, cota, passo pulado).
 			if (opts.pr && job.state !== 'pr_open') await ensurePublisher(ctx);
 			if (job.state === 'pr_open' || (job.state === 'passed' && !(opts.pr || job.wantPr))) {

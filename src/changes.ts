@@ -1331,8 +1331,6 @@ export class ChangesController implements
 		return all.filter((entry) => !collisions.has(entry.id)).sort((a, b) => b.time.localeCompare(a.time) || (this.ordinals.get(b.id) ?? 0) - (this.ordinals.get(a.id) ?? 0));
 	}
 
-	/** Preenche o texto dos snapshots que o log guarda só como hash. */
-
 	/**
 	 * Depois de uma queda, o lock da janela anterior fica no disco e esta abre só para leitura.
 	 * A posse nunca é tomada sozinha (o processo pode estar vivo em outra máquina ou contêiner que

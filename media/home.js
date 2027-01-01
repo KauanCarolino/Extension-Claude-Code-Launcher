@@ -34,7 +34,7 @@
 	let skillsState = null;
 	let orchestraState = null;
 	let settingsState = null;
-	/** Um acento está sendo composto numa caixa de texto: o desenho da aba do orquestrador espera. */
+	/** Um acento está sendo composto numa caixa de texto: redesenhar trocaria a caixa no meio dele, então o desenho espera. */
 	let composing = false;
 	let pendingRender = false;
 	// Rascunhos da aba do orquestrador: a view é recriada quando some, e o texto digitado não pode ir junto.
@@ -97,10 +97,8 @@
 			if (tab === 'skills') { renderPanelTab(); }
 		} else if (data.type === 'orchestra') {
 			orchestraState = data;
-			// Só o log mudou: troca no lugar. Com um acento sendo composto, o desenho espera o fim da composição.
-			if (tab === 'orchestra' && !window.patchOrchestra(root, data)) {
-				if (composing) { pendingRender = true; } else { renderPanelTab(); }
-			}
+			// Só o log mudou: troca no lugar.
+			if (tab === 'orchestra' && !window.patchOrchestra(root, data)) { renderPanelTab(); }
 		} else if (data.type === 'settings') {
 			settingsState = data;
 			if (tab === 'settings') { renderPanelTab(); }
@@ -116,7 +114,9 @@
 	root.addEventListener('compositionstart', () => { composing = true; });
 	root.addEventListener('compositionend', () => {
 		composing = false;
-		if (pendingRender) { pendingRender = false; if (tab === 'orchestra') { renderPanelTab(); } }
+		if (!pendingRender) { return; }
+		pendingRender = false;
+		if (tab !== 'chats') { renderPanelTab(); } else if (lastState) { render(lastState); }
 	});
 
 	vscode.postMessage({ command: 'ready' });
@@ -225,6 +225,8 @@
 	function setTab(next, fromHost) {
 		if (tab === next || !visibleTabs().some(([id]) => id === next)) { return; }
 		tab = next;
+		// A caixa em que se compunha some com a aba, e o fim da composição pode não chegar aqui.
+		composing = pendingRender = false;
 		areasOpen = false;
 		save();
 		if (!fromHost) { send('showPanel', { key: next }); }
@@ -242,6 +244,7 @@
 	}
 
 	function renderPanelTab() {
+		if (composing) { pendingRender = true; return; }
 		const focus = captureFocus();
 		// A aba do orquestrador redesenha a cada linha de log, e a de configurações a cada opção: a rolagem não pode voltar ao topo.
 		const scroll = window.scrollY;
@@ -261,6 +264,7 @@
 	}
 
 	function render(state) {
+		if (composing) { pendingRender = true; return; }
 		const scroll = window.scrollY;
 		const focus = captureFocus();
 

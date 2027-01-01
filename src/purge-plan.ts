@@ -40,7 +40,14 @@ const rootFiles: Record<string, PurgeCategory> = { 'log.jsonl': 'history', 'stat
 const rootDirectories: Record<string, PurgeCategory> = { blobs: 'blobs', 'review-blobs': 'blobs', pending: 'capture', completed: 'capture',
 	'capture-diagnostics': 'capture', 'review-migration-backups': 'backups', 'settings-backups': 'backups', turns: 'capture', 'turn-blobs': 'blobs' };
 function own(value: object, key: string): boolean { return Object.hasOwn(value, key); }
+/** Temporário de uma troca atômica que uma queda deixou para trás: tem o mesmo dado, e a mesma categoria, do arquivo final. */
+const LEFTOVER = new RegExp(`\\.${UUID}\\.tmp$`);
 function rule(relative: string): { category: PurgeCategory; kind: PurgeItem['kind'] } | undefined {
+	const final = relative.replace(LEFTOVER, '');
+	if (final !== relative) {
+		if (control.has(final)) { return { category: 'canonical', kind: 'file' }; }
+		return own(rootFiles, final) || /^review-blobs\/v1\/[a-f0-9]{64}\.txt$/.test(final) ? rule(final) : undefined;
+	}
 	if (own(rootFiles, relative)) { return { category: rootFiles[relative], kind: 'file' }; }
 	if (own(rootDirectories, relative)) { return { category: rootDirectories[relative], kind: 'directory' }; }
 	// Cópias do hook e os temporários da troca atômica delas.

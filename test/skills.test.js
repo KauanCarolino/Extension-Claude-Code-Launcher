@@ -7,7 +7,8 @@ const os = require('node:os');
 const path = require('node:path');
 const vm = require('node:vm');
 const OUT = process.env.LAUNCHER_TEST_OUT || path.resolve(__dirname, '../out');
-const { scanSkills, scanSynced, createSkill, setSkillEnabled, parseFrontmatter, validSkillName, globalSkillsRoot, SKILL_FILE, DISABLED_FILE } = require(path.join(OUT, 'skills.js'));
+const { validKebabName } = require(path.join(OUT, 'catalog.js'));
+const { scanSkills, scanSynced, createSkill, setSkillEnabled, parseFrontmatter, globalSkillsRoot, SKILL_FILE, DISABLED_FILE } = require(path.join(OUT, 'skills.js'));
 
 function tempRoot(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'skills-'));
@@ -62,9 +63,9 @@ test('a descrição criada é YAML válido mesmo com barra invertida, aspas, que
 
 test('nomes de skill seguem o formato do Claude Code e nunca escapam da pasta', async (t) => {
   const root = tempRoot(t);
-  for (const ok of ['a', 'minha-skill', 'v2', 'a'.repeat(64)]) { assert.equal(validSkillName(ok), true, ok); }
+  for (const ok of ['a', 'minha-skill', 'v2', 'a'.repeat(64)]) { assert.equal(validKebabName(ok), true, ok); }
   for (const bad of ['', 'A', 'com espaço', '-a', 'a-', 'a--b', '../x', 'a/b', 'a\\b', '.oculta', 'a'.repeat(65), 'ção']) {
-    assert.equal(validSkillName(bad), false, bad);
+    assert.equal(validKebabName(bad), false, bad);
     await assert.rejects(createSkill(root, bad, ''), /minúsculas/);
   }
   assert.deepEqual(fs.readdirSync(root), []);

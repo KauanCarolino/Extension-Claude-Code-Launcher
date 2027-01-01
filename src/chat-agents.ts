@@ -734,7 +734,8 @@ export class CodexAgent extends JsonLinesAgent implements ChatAgent {
 
 	constructor(private readonly options: AgentOptions & { ollamaModels?: readonly string[] }) {
 		const local = options.ollamaModels !== undefined;
-		super(options, local ? ['-c', 'model_provider="ollama"', '-c', 'web_search="disabled"', 'app-server'] : ['app-server'],
+		// shortcut: janela fixa no mínimo que o Ollama recomenda para o Codex, sem consultar a real; leia `/api/ps` quando alguém precisar de mais.
+		super(options, local ? ['-c', 'model_provider="ollama"', '-c', 'web_search="disabled"', '-c', 'model_context_window=64000', 'app-server'] : ['app-server'],
 			local ? { ...cleanEnv(), CODEX_OSS_BASE_URL: OLLAMA_URL + '/v1' } : undefined);
 		this.provider = local ? 'local' : 'codex';
 		this.ponytailState = options.ponytail ?? new ChatPonytail();
@@ -752,12 +753,12 @@ export class CodexAgent extends JsonLinesAgent implements ChatAgent {
 		// O uso de tokens de uma conversa retomada pode chegar colado na resposta, antes de `opened`.
 		this.thread = this.options.resume ?? '';
 		const local = this.options.ollamaModels;
-		const routing = local ? { modelProvider: 'ollama' } : {};
 		const listedModels = local ? Promise.resolve<Json>({}) : this.call('model/list');
 		const [listed, skills, opened] = await Promise.all([
 			listedModels, this.call('skills/list', { cwds: [this.cwd] }).catch((): Json => ({})),
-			this.options.resume ? this.call('thread/resume', { ...routing, threadId: this.options.resume, cwd: this.cwd })
-				: this.call('thread/start', { ...routing, ...(local ? { model: local[0] } : {}), cwd: this.cwd }),
+			// Com o provedor no pedido, o Codex esquece o modelo da conversa e o /compact pediria ao Ollama um modelo da OpenAI.
+			this.options.resume ? this.call('thread/resume', { threadId: this.options.resume, cwd: this.cwd })
+				: this.call('thread/start', { ...(local ? { modelProvider: 'ollama', model: local[0] } : {}), cwd: this.cwd }),
 		]);
 		const engine = object(opened.thread).modelProvider ?? opened.modelProvider;
 		if (local && engine !== 'ollama') {
